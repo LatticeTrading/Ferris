@@ -7,6 +7,7 @@ use axum::{
 };
 use ferris_market_data_backend::{
     config::Config,
+    defillama::{self, DefiLlamaService},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
         perpl::PerplExchange,
@@ -63,6 +64,7 @@ async fn main() -> anyhow::Result<()> {
         .with_native(txflow);
 
     let state = AppState::new(Arc::new(registry), realtime);
+    let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -74,9 +76,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/fetchMarketStats", post(web::fetch_market_stats))
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
+        .with_state(state.clone())
+        .merge(defillama::router(defillama))
         .layer(TraceLayer::new_for_http())
-        .layer(CorsLayer::permissive())
-        .with_state(state.clone());
+        .layer(CorsLayer::permissive());
 
     info!(
         host = %config.host,

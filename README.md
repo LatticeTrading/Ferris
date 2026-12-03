@@ -43,6 +43,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `POST /v1/fetchMarkets`
   - `POST /v1/fetchMarketStats`
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
+- DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `marketstats`)
 - Realtime channel support:
@@ -760,6 +761,116 @@ No Ferris currency/contract conversion or missing-side price multiplication is p
 
 Primary field references: [Binance OI](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest), [Binance option contracts and units](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Exchange-Information), [option volume](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/24hr-Ticker-Price-Change-Statistics), [option OI](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Open-Interest), [Bybit OI units](https://bybit-exchange.github.io/docs/v5/market/open-interest), [Bybit option multiplier/quantity](https://www.bybit.com/en/learn/options/bybit-options-lesson-options-parameters-introduction), [Hyperliquid contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals), [Extended market statistics](https://api.docs.extended.exchange/#get-markets). These explain venue fields; the exact pinned stock mappings and unavailable members remain part of Ferris's contract.
 
+### DefiLlama TVL
+
+Protocol TVL from [DefiLlama](https://defillama.com), served from this backend so the frontend never calls DefiLlama itself. Both endpoints are `GET`, return USD amounts and millisecond timestamps, and carry `source`, `sourceUrl` (link back to DefiLlama for attribution), `fetchedAt`, and `stale`.
+
+The upstream is the free API (`https://api.llama.fi`, no key). Responses are cut down to chart and table fields and cached in memory for 30 minutes (`DEFILLAMA_CACHE_TTL_SECONDS`), so a value can be up to 30 minutes older than DefiLlama's, which itself recomputes TVL hourly. `fetchedAt` says when the served value was read. When a refresh fails, the last good value is served with `stale: true` for up to 6 hours. Upstream use is capped at 60 requests per minute; past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`.
+
+Responses are gzipped for clients that send `Accept-Encoding: gzip`, and browsers may reuse them for 5 minutes (`Cache-Control: public, max-age=300`).
+
+#### `GET /v1/defillama/protocols`
+
+Protocols sorted by TVL, largest first.
+
+| Query | Meaning |
+| --- | --- |
+| `category` | DefiLlama category, e.g. `Derivatives`, `Dexs`, `Bridge`, `CEX`, `Lending` |
+| `chain` | Chain the protocol is deployed on, e.g. `Arbitrum` |
+| `parent` | Parent protocol slug, e.g. `hyperliquid`; returns its products |
+| `slugs` | Comma-separated protocol slugs |
+| `search` | Text contained in the name, slug or token symbol |
+| `limit` | Rows returned, 1 to 10000, default 500 |
+
+Filters are case-insensitive and combine with AND. `total` counts the matches before `limit`.
+
+Every protocol DefiLlama lists is available, about 9,100 rows. `limit=10000` returns them all: 3.1 MB of JSON, 645 KB gzipped.
+
+```bash
+curl 'http://127.0.0.1:8787/v1/defillama/protocols?parent=hyperliquid&limit=1'
+```
+
+```json
+{
+  "source": "defillama",
+  "sourceUrl": "https://defillama.com",
+  "fetchedAt": 1795230809767,
+  "stale": false,
+  "total": 6,
+  "protocols": [
+    {
+      "slug": "hyperliquid-bridge",
+      "name": "Hyperliquid Bridge",
+      "symbol": "HYPE",
+      "category": "Bridge",
+      "chains": ["Hyperliquid L1", "Arbitrum"],
+      "logo": "https://icons.llamao.fi/icons/protocols/hyperliquid",
+      "url": "https://app.hyperliquid.xyz",
+      "tvl": 5632453075.521534,
+      "change1h": -0.2615418034313848,
+      "change1d": -1.4817852917619234,
+      "change7d": -5.991061973208716,
+      "mcap": null,
+      "parentSlug": "hyperliquid",
+      "listedAt": 1713225288000
+    }
+  ]
+}
+```
+
+`tvl` is `null` for a protocol DefiLlama lists without tracking its TVL (for example `hyperliquid-perps`, which only has volume data). `change*` are percent changes of `tvl`. `mcap` is the token's market cap.
+
+The rows are DefiLlama's individual products. A parent such as `hyperliquid` is not a row, and its TVL is not the sum of its products' rows; read it from the protocol endpoint.
+
+#### `GET /v1/defillama/protocol/{slug}`
+
+Current TVL and the full daily history of one protocol. `{slug}` is a `slug` or `parentSlug` from the list, case-insensitive. Any other slug gets `404 PROTOCOL_NOT_FOUND` without a request to DefiLlama.
+
+`?chains=true` adds `chainTvlHistory`, one series per chain.
+
+```bash
+curl 'http://127.0.0.1:8787/v1/defillama/protocol/perpl'
+```
+
+```json
+{
+  "source": "defillama",
+  "sourceUrl": "https://defillama.com/protocol/perpl",
+  "fetchedAt": 1795230809802,
+  "stale": false,
+  "protocol": {
+    "slug": "perpl",
+    "name": "Perpl",
+    "symbol": null,
+    "category": "Derivatives",
+    "chains": ["Monad"],
+    "logo": "https://icons.llamao.fi/icons/protocols/perpl",
+    "url": "https://perpl.xyz/",
+    "description": "Perpl is a perpetual futures exchange on Monad.",
+    "twitter": "perpltrade",
+    "geckoId": null,
+    "methodology": "TVL is the total AUSD collateral deposited in the Perpl Exchange contract.",
+    "mcap": null,
+    "parentSlug": null,
+    "isParent": false,
+    "relatedProtocols": []
+  },
+  "tvl": 2938369.0,
+  "chainTvls": { "Monad": 2938369.10957 },
+  "extraTvls": {},
+  "tvlHistory": [
+    [1795219200000, 2937689.0],
+    [1795224563000, 2938369.0]
+  ]
+}
+```
+
+- `tvlHistory` points are `[timestampMs, usd]`, one per UTC day, oldest first. The last point is the latest hourly reading, so its timestamp is not on a day boundary. `tvl` is that last value.
+- `chainTvls` is the current TVL per chain and adds up to `tvl`.
+- `extraTvls` holds amounts DefiLlama reports beside TVL and does not count in it: `borrowed`, `staking`, `pool2`, `vesting` and similar, alone or per chain (`Ethereum-borrowed`).
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
+
 ### Health
 
 `GET /healthz`
@@ -831,6 +942,8 @@ Defaults:
 - `TXFLOW_WS_URL` (default: the network's `wss://…/ws`)
 - `TXFLOW_API_WS_URL` (default: the network's `wss://…/api-ws`)
 - `TXFLOW_NETWORK` (`mainnet` | `testnet`; derived from the API host, required for custom hosts; mixed-network URLs fail at startup)
+- `DEFILLAMA_BASE_URL` (default: `https://api.llama.fi`; root of DefiLlama's TVL API. A paid plan uses `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths)
+- `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list and each protocol's TVL are reused before DefiLlama is asked again)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)

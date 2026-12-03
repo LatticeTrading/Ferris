@@ -1,4 +1,5 @@
 pub mod config;
+pub mod defillama;
 pub mod errors;
 pub mod exchanges;
 pub mod market_stats;
