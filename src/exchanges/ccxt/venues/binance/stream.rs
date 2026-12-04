@@ -157,7 +157,7 @@ pub(in crate::exchanges::ccxt) fn slots(
         .unwrap_or(50)
         .try_into()
         .ok();
-    if slots.is_none_or(|slots| slots <= 0) {
+    if slots.is_none_or(|slots| slots == 0) {
         return Err(ExchangeError::Internal(
             "invalid stock Binance stream allocator".into(),
         ));
