@@ -296,8 +296,6 @@ dependencies = [
 [[package]]
 name = "ccxt-common"
 version = "4.5.93"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4421f282e2373974d7f6fad4223a6f9d2cf61b93d929361be9549358cd53c0d9"
 dependencies = [
  "async-trait",
  "base64",

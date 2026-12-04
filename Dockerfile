@@ -4,6 +4,7 @@ WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY vendor ./vendor
 
 RUN cargo build --locked --release --bin ferris-market-data-backend -j 1
 

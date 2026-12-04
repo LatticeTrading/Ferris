@@ -28,5 +28,8 @@ mimalloc = { version = "0.1.52", default-features = false }
 [dev-dependencies]
 tokio = { version = "1.47.1", features = ["test-util"] }
 
+[patch.crates-io]
+ccxt-common = { path = "vendor/ccxt-common" }
+
 [profile.dev]
 debug = 0
