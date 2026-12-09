@@ -280,6 +280,10 @@ impl MarketDataExchange for VariationalExchange {
                     RealtimeMode::Polling,
                     Some(POLL_INTERVAL.as_millis() as u64),
                 ),
+                liquidations: RealtimeCapability::unsupported(
+                    crate::models::CapabilityReason::VenueDataUnavailable,
+                    "Variational does not expose public trades or liquidations",
+                ),
             },
         }
     }
@@ -344,10 +348,12 @@ impl MarketStatsSource for VariationalExchange {
             LastPrice,
             Volume24h,
             OpenInterest,
+            PriceChange24h,
         ]
         .into_iter()
         .map(|name| {
             let reason = match name {
+                PriceChange24h => Some("price-change-24h-not-published"),
                 IndexPrice => Some("index-price-not-published"),
                 LastPrice => Some("last-price-not-published"),
                 _ => None,
@@ -443,6 +449,10 @@ impl MarketStatsSource for VariationalExchange {
                 (
                     MarketStatsFieldName::OpenInterest,
                     open_interest_field(listing),
+                ),
+                (
+                    MarketStatsFieldName::PriceChange24h,
+                    unsupported("price-change-24h-not-published"),
                 ),
             ]
             .into_iter()

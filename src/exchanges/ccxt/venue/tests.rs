@@ -1,3 +1,5 @@
+mod liquidations;
+
 use super::*;
 use crate::exchanges::ccxt::{
     catalog::Catalog, live::LiveHub, owner::CatalogSnapshot, stream::prepare_live,

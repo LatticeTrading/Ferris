@@ -61,7 +61,9 @@ pub(in crate::exchanges::ccxt) fn unsubscribe_hash(spec: &LiveSpec) -> String {
         LiveChannel::Client(RealtimeChannel::Trades) => "trade",
         LiveChannel::Client(RealtimeChannel::OrderBook) => "orderbook",
         LiveChannel::Client(RealtimeChannel::Ohlcv) => "ohlcv",
-        LiveChannel::Statistics => return format!("unsubscribe:{}", spec.hash),
+        LiveChannel::Statistics | LiveChannel::Client(RealtimeChannel::Liquidations) => {
+            return format!("unsubscribe:{}", spec.hash)
+        }
     };
     match spec.timeframe.as_deref() {
         Some(timeframe) => format!("unsubscribe:{prefix}:{}:{timeframe}", spec.symbol),

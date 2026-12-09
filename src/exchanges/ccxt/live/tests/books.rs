@@ -46,12 +46,13 @@ fn book_watch_updates_semantics_without_seeding_stock_with_the_whole_catalog() {
         hash: "orderbook:BTC/USDC:USDC".into(),
         catalog: None,
         book_catalog: Some(watch.clone()),
+        liquidation: None,
         config: super::catalog::provider_config(Venue::Extended),
         candle_cache_key: None,
     });
     // A book metadata watch must not activate the statistics provider path.
     assert!(spec.catalog.is_none());
-    let (feed, _receiver) = new_feed(spec.clone(), Arc::new(Notify::new()));
+    let (feed, _receiver) = new_feed(spec.clone(), Arc::new(Notify::new()), false);
     let mut current = ActiveFeed::new(feed);
     let first = book_policy(&mut current, &spec).unwrap();
     assert_eq!(

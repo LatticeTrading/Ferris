@@ -73,6 +73,11 @@ impl NativeRealtimeOwner for PerplExchange {
         channel: RealtimeChannel,
         topic: RealtimeTopic,
     ) -> Result<Box<dyn NativeSubscriptionPlan>, ExchangeError> {
+        if channel == RealtimeChannel::Liquidations {
+            return Err(ExchangeError::UnsupportedFeature(
+                "perpl: trade rows carry no liquidation flag and there is no public liquidation stream".into(),
+            ));
+        }
         let mut topic = RealtimeTopic::from_client_request(
             Some(topic.exchange),
             Some(topic.symbol),
@@ -86,6 +91,7 @@ impl NativeRealtimeOwner for PerplExchange {
             RealtimeChannel::Trades => &[],
             RealtimeChannel::OrderBook => &["levels", "depth", "limit", "amountUnit"],
             RealtimeChannel::Ohlcv => &["timeframe", "interval"],
+            RealtimeChannel::Liquidations => unreachable!("rejected above"),
         };
         let amount_mode = BookAmountMode::parse(&topic.params)?;
         let params = topic.params.as_object().expect("normalized params");
@@ -148,6 +154,7 @@ impl NativeRealtimeOwner for PerplExchange {
             RealtimeChannel::Trades => format!("trades@{}", market.id),
             RealtimeChannel::OrderBook => format!("order-book@{}", market.id),
             RealtimeChannel::Ohlcv => format!("candles@{}*{}", market.id, resolution.unwrap()),
+            RealtimeChannel::Liquidations => unreachable!("rejected above"),
         };
         let feed_key =
             json!([self.network_key, market.id, channel.as_str(), resolution]).to_string();

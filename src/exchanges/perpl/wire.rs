@@ -230,6 +230,8 @@ impl State {
                 trade_type: None,
                 taker_or_maker: None,
                 fee: None,
+                // Perpl trade rows are {at, p, s, sd}: no liquidation flag.
+                forced: None,
             });
         }
         if snapshot {

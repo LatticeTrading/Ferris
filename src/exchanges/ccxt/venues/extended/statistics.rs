@@ -127,6 +127,21 @@ pub(in crate::exchanges::ccxt) fn observe(
                 }
             }
         }
+        MarketStatsFieldName::PriceChange24h => {
+            crate::exchanges::ccxt::statistics::fields::change_field(
+                EXTENDED_TICKERS,
+                ticker.row,
+                ticker.error,
+                ticker.receipt,
+                &crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                    percent: Some(("dailyPriceChangePercentage", "100")),
+                    high: Some("dailyHigh"),
+                    low: Some("dailyLow"),
+                    ..Default::default()
+                },
+                false,
+            )
+        }
         MarketStatsFieldName::LastSettledFunding => not_requested_pair(),
     }
 }
@@ -140,6 +155,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
         MarketStatsFieldName::LastSettledFunding,
         "last-settlement-not-provided",
     )],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::Estimate],
     hourly: true,
     percent: false,
@@ -147,7 +163,10 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     expire_funding_at_payment: false,
     live: None,
     live_perp_fields: &[],
-    limitations: &["stock-public-API-availability-limited"],
+    limitations: &[
+        "price-change-24h-no-open-price",
+        "stock-public-API-availability-limited",
+    ],
 };
 
 pub(in crate::exchanges::ccxt) fn catalog_products(

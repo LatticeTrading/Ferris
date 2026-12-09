@@ -134,6 +134,10 @@ struct PhoenixFill {
     timestamp: String,
     #[serde(default)]
     transaction_signature: Option<String>,
+    /// On-chain instruction that produced the fill, e.g. `PlaceMarketOrder` or
+    /// `LiquidateViaMarketOrder`. REST fills only; WS trades do not carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instruction_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -458,6 +462,11 @@ impl NativeRealtimeOwner for PhoenixExchange {
         channel: RealtimeChannel,
         topic: RealtimeTopic,
     ) -> Result<Box<dyn NativeSubscriptionPlan>, ExchangeError> {
+        if channel == RealtimeChannel::Liquidations {
+            return Err(ExchangeError::UnsupportedFeature(
+                "phoenix: the trades stream carries no instruction type; only REST fills identify liquidations".into(),
+            ));
+        }
         let mode = if channel == RealtimeChannel::OrderBook {
             validate_book_params(&topic.params)?
         } else {
@@ -598,6 +607,7 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
             RealtimeChannel::Ohlcv => {
                 json!({"channel":"candles", "symbol":feed.symbol, "timeframe":feed.timeframe.as_deref().unwrap_or("1m")})
             }
+            RealtimeChannel::Liquidations => unreachable!("rejected during preparation"),
         };
         if socket
             .send(Message::Text(
@@ -694,6 +704,7 @@ fn parse_live_message(
             }
             Ok(Some(RealtimeUpdate::Trades(Arc::new(trades))))
         }
+        RealtimeChannel::Liquidations => Ok(None),
         RealtimeChannel::Ohlcv => {
             let candle = value
                 .get("candle")
@@ -818,6 +829,9 @@ fn ws_trade(value: &Value) -> Result<CcxtTrade, String> {
         taker_or_maker: None,
         cost: Some(quote.abs()),
         fee: None,
+        // The `trades` stream carries no instruction type (unlike REST
+        // fills), so a live print cannot be attributed to the liquidator.
+        forced: None,
     })
 }
 fn json_string(value: Option<&Value>) -> Option<String> {
@@ -1116,6 +1130,10 @@ impl MarketStatsSource for PhoenixExchange {
                     MarketStatsFieldName::OpenInterest,
                     oi_field(row.open_interest, row.timestamp, wall),
                 ),
+                (
+                    MarketStatsFieldName::PriceChange24h,
+                    unsupported("phoenix-24h-price-change-not-published"),
+                ),
             ]
             .into_iter()
             .collect();
@@ -1179,6 +1197,10 @@ fn capabilities() -> ExchangeDataCapabilities {
                 RealtimeMode::Polling,
                 Some(POLL_INTERVAL.as_millis() as u64),
             ),
+            liquidations: RealtimeCapability::unsupported(
+                crate::models::CapabilityReason::VenueDataUnavailable,
+                "the Phoenix trades stream carries no instruction type; only REST fills (instructionType LiquidateViaMarketOrder) identify liquidations",
+            ),
         },
     }
 }
@@ -1192,6 +1214,7 @@ fn stats_capabilities() -> MarketStatsCapabilities {
         LastPrice,
         Volume24h,
         OpenInterest,
+        PriceChange24h,
     ]
     .into_iter()
     .map(|name| {
@@ -1212,6 +1235,7 @@ fn stats_capabilities() -> MarketStatsCapabilities {
                     }
                     LastPrice => Some("last-price-requires-trade-observation".into()),
                     Volume24h => Some("phoenix-stats-does-not-publish-24h-volume".into()),
+                    PriceChange24h => Some("phoenix-24h-price-change-not-published".into()),
                 },
             },
         )
@@ -1362,7 +1386,11 @@ fn fill_to_trade(fill: PhoenixFill) -> Result<CcxtTrade, ExchangeError> {
             "invalid Phoenix fill quantity".into(),
         ));
     }
+    // The fill's own on-chain instruction names the liquidation engine.
+    let forced = (fill.instruction_type.as_deref() == Some("LiquidateViaMarketOrder"))
+        .then_some(crate::models::ForcedTradeKind::Liquidation);
     Ok(CcxtTrade {
+        forced,
         info: json!(fill),
         amount: Some(base.abs()),
         datetime: timestamp.map(|t| {
@@ -1480,6 +1508,7 @@ mod tests {
             price: "100.0".into(),
             timestamp: "2026-01-01T00:00:00Z".into(),
             transaction_signature: Some("sig".into()),
+            instruction_type: None,
         })
         .unwrap();
         assert_eq!(trade.amount, Some(2.5));
@@ -1488,6 +1517,52 @@ mod tests {
         assert_eq!(trade.side.as_deref(), Some("sell"));
         assert_eq!(trade.symbol.as_deref(), Some("SOL/USD"));
         assert_eq!(trade.id.as_deref(), Some("sig"));
+        assert_eq!(trade.forced, None);
+        assert!(serde_json::to_value(&trade)
+            .unwrap()
+            .get("forced")
+            .is_none());
+    }
+
+    #[test]
+    fn rest_fill_instruction_type_marks_only_the_venues_liquidation() {
+        // Mainnet `/v1/trades/SOL/fills` rows, 2026-12-09.
+        let page: FillPage = serde_json::from_value(json!({"data": [
+            {"marketSymbol":"SOL","baseQty":"-4.8","quoteQty":"291.2155",
+             "price":"60.66989583333334","timestamp":"2026-12-09T19:36:13Z",
+             "transactionSignature":"3fForoEevDxwEut3g6S5TbSetFCt5DwnzhmjdqaFB1HTcDkX4SrUyer38GxPTweMn56RQuXSeptAFFoG2Ws8aYPP",
+             "instructionType":"LiquidateViaMarketOrder"},
+            {"marketSymbol":"SOL","baseQty":"3.21","quoteQty":"-199.7262",
+             "price":"62.220000000000006","timestamp":"2026-12-09T22:11:52Z",
+             "transactionSignature":"CCAWb2L1YSSA2weHjY9uHJmvUvq3rZWyweXPiFHnLc5o6EcyNzcYCQzA4j4NDEFerqEPnTwvZgNJ2ra6eHhzDvu",
+             "instructionType":"PlaceMarketOrder"},
+            {"marketSymbol":"SOL","baseQty":"-18.76","quoteQty":"1157.3093",
+             "price":"61.69026119402984","timestamp":"2026-12-09T21:40:27Z",
+             "transactionSignature":"G1ADmWcb16LqMpruPNxk8DVwSp5iaxTY72LN637K1PoLdaRkzDV9BxsQ2ksjaTV4yibTabqb8J6CMCCYbgstxX9",
+             "instructionType":"ExecuteConditionalOrders"}
+        ]}))
+        .unwrap();
+        let trades: Vec<_> = page
+            .data
+            .into_iter()
+            .map(|fill| fill_to_trade(fill).unwrap())
+            .collect();
+        assert_eq!(
+            trades[0].forced,
+            Some(crate::models::ForcedTradeKind::Liquidation)
+        );
+        let encoded = serde_json::to_value(&trades).unwrap();
+        assert_eq!(encoded[0]["forced"], "liquidation");
+        assert_eq!(encoded[0]["type"], "market");
+        assert_eq!(encoded[0]["side"], "sell");
+        assert_eq!(
+            encoded[0]["info"]["instructionType"],
+            "LiquidateViaMarketOrder"
+        );
+        // Stops and ordinary orders are not forced; the key is omitted.
+        for ordinary in [&encoded[1], &encoded[2]] {
+            assert!(ordinary.get("forced").is_none(), "{ordinary}");
+        }
     }
 
     #[test]

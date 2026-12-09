@@ -6,6 +6,7 @@ mod book;
 mod capabilities;
 mod catalog;
 mod convert;
+mod liquidations;
 mod live;
 mod owner;
 mod rest;

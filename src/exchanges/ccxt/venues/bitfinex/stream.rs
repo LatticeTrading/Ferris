@@ -18,6 +18,12 @@ use serde_json::{json, Value as JsonValue};
 
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
+
+/// No stock liquidation watcher; nothing is inferred from trades.
+pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
+    crate::exchanges::ccxt::stream::LiquidationSource::Unsupported(
+        "no qualified public liquidation source: stock CCXT Pro 4.5.93 has no liquidation watcher for this venue and its public prints carry no liquidation flag",
+    );
 pub(in crate::exchanges::ccxt) fn allows(_: RealtimeChannel, _: &str) -> bool {
     false
 }
@@ -49,6 +55,9 @@ fn interval(timeframe: &str) -> &str {
 pub(in crate::exchanges::ccxt) fn message_hash(spec: &LiveSpec) -> String {
     let id = spec.market["id"].as_str().expect("catalog id");
     match spec.channel {
+        LiveChannel::Client(RealtimeChannel::Liquidations) => {
+            unreachable!("liquidations never own a feed on this venue")
+        }
         LiveChannel::Client(RealtimeChannel::Trades) => format!("trades:{id}"),
         LiveChannel::Client(RealtimeChannel::OrderBook) => format!("book:{id}"),
         LiveChannel::Client(RealtimeChannel::Ohlcv) => format!(
@@ -179,7 +188,8 @@ impl Protocol for BitfinexControl {
         }
         let mut stored = ccxt::get_value(&by_timeframe, &timeframe);
         if stored == Value::Null {
-            let limit = core.safe_integer_k(core.options.clone(), "OHLCVLimit", &[Value::Int(1000)]);
+            let limit =
+                core.safe_integer_k(core.options.clone(), "OHLCVLimit", &[Value::Int(1000)]);
             stored = ArrayCacheByTimestamp::new(limit);
             ccxt::set_value(&mut by_timeframe, &timeframe, stored.clone());
         }

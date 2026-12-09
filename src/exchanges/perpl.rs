@@ -101,6 +101,9 @@ struct State {
     bid: Option<i64>,
     #[serde(default)]
     ask: Option<i64>,
+    /// Price 24h ago (Perpl market-state `prv`).
+    #[serde(default)]
+    prv: Option<i64>,
     #[serde(default)]
     dv: Option<i64>,
     #[serde(default)]
@@ -476,6 +479,10 @@ impl MarketDataExchange for PerplExchange {
                     RealtimeMode::Polling,
                     Some(30_000),
                 ),
+                liquidations: RealtimeCapability::unsupported(
+                    crate::models::CapabilityReason::VenueDataUnavailable,
+                    "Perpl trade rows carry no liquidation flag and there is no public liquidation stream",
+                ),
             },
         }
     }
@@ -718,6 +725,7 @@ impl MarketStatsSource for PerplExchange {
             LastPrice,
             Volume24h,
             OpenInterest,
+            PriceChange24h,
         ]
         .into_iter()
         .map(|n| {
@@ -726,7 +734,13 @@ impl MarketStatsSource for PerplExchange {
                 FeatureCapability {
                     state: if matches!(
                         n,
-                        Funding | MarkPrice | IndexPrice | LastPrice | Volume24h | OpenInterest
+                        Funding
+                            | MarkPrice
+                            | IndexPrice
+                            | LastPrice
+                            | Volume24h
+                            | OpenInterest
+                            | PriceChange24h
                     ) {
                         CapabilityState::Supported
                     } else {
@@ -734,7 +748,13 @@ impl MarketStatsSource for PerplExchange {
                     },
                     reason: if matches!(
                         n,
-                        Funding | MarkPrice | IndexPrice | LastPrice | Volume24h | OpenInterest
+                        Funding
+                            | MarkPrice
+                            | IndexPrice
+                            | LastPrice
+                            | Volume24h
+                            | OpenInterest
+                            | PriceChange24h
                     ) {
                         None
                     } else {
@@ -774,6 +794,7 @@ impl MarketStatsSource for PerplExchange {
             limitations: vec![
                 "ticker-is-acquired-once-for-all-markets".into(),
                 "volume-is-quote-ausd-and-base-size".into(),
+                "price-change-24h-open-price-only".into(),
             ],
         })
     }
@@ -944,6 +965,34 @@ fn stats_rows(ms: &[Market], data: &HashMap<String, State>, wall: u64) -> Vec<Ma
                         source: Some(SOURCE.into()),
                     },
                     None => unavailable("missing-open-interest"),
+                },
+            );
+            // `prv` is the venue's price 24h ago. Perpl publishes no change
+            // percentage or 24h high/low, and none is derived here.
+            fields.insert(
+                MarketStatsFieldName::PriceChange24h,
+                match s
+                    .and_then(|x| x.prv)
+                    .and_then(|v| scale(v, m.config.price_decimals))
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    Some(open) => MarketStatsField {
+                        state: MarketStatsFieldState::Available,
+                        value: Some(MarketStatsValue::PriceChange24h(
+                            crate::models::PriceChange24hValue {
+                                change_percent: None,
+                                high_price: None,
+                                low_price: None,
+                                open_price: Some(open),
+                                previous_close_price: None,
+                            },
+                        )),
+                        reason: None,
+                        exchange_timestamp: s.and_then(|x| x.at.as_ref()).and_then(|x| x.t),
+                        received_timestamp: Some(wall),
+                        source: Some(SOURCE.into()),
+                    },
+                    None => unavailable("missing-or-invalid-value"),
                 },
             );
             Some(MarketStatsRow {

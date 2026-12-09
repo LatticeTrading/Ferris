@@ -389,6 +389,11 @@ impl NativeRealtimeOwner for TxflowExchange {
         channel: RealtimeChannel,
         topic: RealtimeTopic,
     ) -> Result<Box<dyn NativeSubscriptionPlan>, ExchangeError> {
+        if channel == RealtimeChannel::Liquidations {
+            return Err(ExchangeError::UnsupportedFeature(
+                "txflow: public trades carry no liquidation flag and there is no public liquidation stream".into(),
+            ));
+        }
         let mut topic = RealtimeTopic::from_client_request(
             Some(topic.exchange),
             Some(topic.symbol),
@@ -402,6 +407,7 @@ impl NativeRealtimeOwner for TxflowExchange {
             RealtimeChannel::Trades => &[],
             RealtimeChannel::OrderBook => &["levels", "depth", "limit", "amountUnit"],
             RealtimeChannel::Ohlcv => &["timeframe", "interval"],
+            RealtimeChannel::Liquidations => unreachable!("rejected above"),
         };
         let amount_mode = BookAmountMode::parse(&topic.params)?;
         let params = topic.params.as_object().expect("normalized params");
@@ -478,6 +484,7 @@ impl NativeRealtimeOwner for TxflowExchange {
                     Kind::Candle(market.clone(), tf),
                 )
             }
+            RealtimeChannel::Liquidations => unreachable!("rejected above"),
         };
         let feed_key =
             json!([self.network_key, market.id, channel.as_str(), timeframe]).to_string();

@@ -94,7 +94,7 @@ async fn maintained_feed_refreshes_identity_without_freshening_held_rows() {
         .unwrap();
     let spec = prepared.spec;
     let mut provider = LiveProvider::new(&spec, None);
-    let (feed, _receiver) = new_feed(spec.clone(), Arc::new(Notify::new()));
+    let (feed, _receiver) = new_feed(spec.clone(), Arc::new(Notify::new()), false);
     let mut current = ActiveFeed::new(feed);
     refresh_statistics_catalog(&mut provider, &mut current, &spec);
     let LiveProvider::Lighter(core) = &mut provider else {

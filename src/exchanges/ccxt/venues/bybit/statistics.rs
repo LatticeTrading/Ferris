@@ -197,6 +197,22 @@ pub(in crate::exchanges::ccxt) fn observe(
             base,
             quote,
         ),
+        MarketStatsFieldName::PriceChange24h => {
+            crate::exchanges::ccxt::statistics::fields::change_field(
+                BYBIT_TICKERS,
+                ticker.row,
+                ticker.error,
+                ticker.receipt,
+                &crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                    percent: Some(("price24hPcnt", "100")),
+                    high: Some("highPrice24h"),
+                    low: Some("lowPrice24h"),
+                    open: Some("prevPrice24h"),
+                    ..Default::default()
+                },
+                false,
+            )
+        }
         MarketStatsFieldName::LastSettledFunding => not_requested_pair(),
     }
 }
@@ -284,6 +300,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
         MarketStatsFieldName::LastSettledFunding,
         "last-settlement-not-provided",
     )],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::Estimate],
     hourly: false,
     percent: false,
@@ -292,6 +309,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     live: None,
     live_perp_fields: &[],
     limitations: &[
+        "price-change-24h-options-high-low-only",
         "default-category-linear",
         "funding-intervals-per-market",
         "inverse-open-interest-value-is-USD",

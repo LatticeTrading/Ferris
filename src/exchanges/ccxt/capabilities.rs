@@ -52,7 +52,51 @@ pub(super) fn snapshots(products: &'static [UnifiedMarketType]) -> ExchangeDataC
                 RealtimeMode::Polling,
                 Some(POLL_INTERVAL_MS),
             ),
+            liquidations: RealtimeCapability::liquidations_not_implemented(),
         },
+    }
+}
+
+/// The `liquidations` channel as qualified for one venue. A supported entry's
+/// `message` discloses the source and its limits; an unsupported one says why.
+pub(super) fn liquidations(
+    venue: super::Venue,
+    source: super::stream::LiquidationSource,
+) -> RealtimeCapability {
+    use super::stream::LiquidationSource::*;
+    use crate::models::CapabilityState;
+    use UnifiedMarketType::{Future, Perp};
+    const RETENTION: &str = "A new subscriber first receives up to 100 rows the shared topic still retains; there is no durable history.";
+    let supported = |products: Vec<UnifiedMarketType>, scope| {
+        RealtimeCapability::supported(products, scope, RealtimeMode::Websocket, None)
+    };
+    match source {
+        AllMarkets => supported(vec![Future, Perp], MarketScope::AllMarkets).disclosed(
+            CapabilityState::Partial,
+            format!(
+                "One all-market stream for USD-M contracts; omit `symbol` and filter rows by `marketId`. COIN-M is not qualified. The venue publishes at most the latest liquidation order per symbol per second, so rows and totals undercount. `price` is the order's average fill price, `amount` its filled quantity. {RETENTION}"
+            ),
+        ),
+        PerMarket => supported(vec![Future, Perp], MarketScope::MarketSpecific).disclosed(
+            CapabilityState::Supported,
+            format!(
+                "One upstream topic per subscribed market on the category's shared public connection; the venue has no all-market stream. Rows arrive in 500 ms batches. `price` is the bankruptcy price of the liquidated position, not an execution price. {RETENTION}"
+            ),
+        ),
+        TradePrints => supported(vec![Perp], MarketScope::MarketSpecific).disclosed(
+            CapabilityState::Supported,
+            format!(
+                "Venue-flagged prints (`liquidation`, `deleverage`) of the market's shared trades stream; subscribing adds no upstream stream when trades are already running. {RETENTION}"
+            ),
+        ),
+        Unsupported(reason) => RealtimeCapability::unsupported(
+            if venue == super::Venue::Hyperliquid {
+                CapabilityReason::VenueDataUnavailable
+            } else {
+                CapabilityReason::AdapterNotImplemented
+            },
+            reason,
+        ),
     }
 }
 
@@ -89,6 +133,7 @@ pub(super) fn realtime(
             marketstats_mode,
             Some(POLL_INTERVAL_MS),
         ),
+        liquidations: RealtimeCapability::liquidations_not_implemented(),
     };
     capabilities
 }

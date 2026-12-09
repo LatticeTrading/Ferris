@@ -164,6 +164,43 @@ impl BookPolicy {
         policy
     }
 
+    /// Native amount unit and, where the unit names one, its currency.
+    pub(crate) fn amount_unit(&self) -> (AmountUnit, Option<&str>) {
+        (
+            self.unit,
+            match self.unit {
+                AmountUnit::Base => Some(self.base.as_str()),
+                AmountUnit::Quote => Some(self.quote.as_str()).filter(|quote| !quote.is_empty()),
+                _ => None,
+            },
+        )
+    }
+
+    /// Quote notional of `amount` native units at `price`. Only a qualified
+    /// unit converts: base quantities multiply by price, a verified contract
+    /// multiplies by its face size (inverse) or by size and price (linear).
+    pub(crate) fn quote_notional(&self, amount: f64, price: f64) -> Option<f64> {
+        let notional = match (self.unit, self.rule.as_ref()?) {
+            (AmountUnit::Base, BaseRule::Identity) => amount * price,
+            (
+                AmountUnit::Contracts,
+                BaseRule::Contract {
+                    size,
+                    inverse: true,
+                },
+            ) => amount * size,
+            (
+                AmountUnit::Contracts,
+                BaseRule::Contract {
+                    size,
+                    inverse: false,
+                },
+            ) => amount * size * price,
+            _ => return None,
+        };
+        (notional.is_finite() && notional >= 0.0).then_some(notional)
+    }
+
     pub(crate) fn with_liquidity(mut self, kind: LiquidityKind, timestamp: u64) -> Self {
         self.liquidity = kind;
         self.liquidity_timestamp = Some(timestamp);

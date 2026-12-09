@@ -406,14 +406,21 @@ async fn run_owner(
                         } else {
                             Arc::clone(state.snapshot.as_ref().expect("loaded catalog"))
                         };
-                        let watch = (channel == RealtimeChannel::OrderBook).then(|| {
+                        let watch = matches!(channel, RealtimeChannel::OrderBook | RealtimeChannel::Liquidations).then(|| {
                             state.watch.get_or_insert_with(|| {
                                 Arc::new(CatalogWatch::new(Arc::clone(&snapshot)))
                             }).clone()
                         });
                         let mut prepared = prepare_live(venue, channel, topic, snapshot, state.provider.as_ref().expect("loaded provider"), &config).await?;
                         if let Some(watch) = watch {
-                            Arc::get_mut(&mut prepared.spec).expect("unpublished live plan").book_catalog = Some(watch);
+                            let spec = Arc::get_mut(&mut prepared.spec).expect("unpublished live plan");
+                            if channel == RealtimeChannel::OrderBook {
+                                spec.book_catalog = Some(watch);
+                            } else if spec.symbol == crate::realtime::ALL_MARKETS {
+                                // The all-market stream resolves every row, and
+                                // seeds its live core, from the shared catalog.
+                                spec.catalog = Some(watch);
+                            }
                         }
                         Ok(prepared)
                     }).catch_unwind() => result.unwrap_or_else(|panic| Err(ExchangeError::UpstreamRequest(panic_message(panic)))),

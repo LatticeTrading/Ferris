@@ -17,7 +17,9 @@ use crate::{
         ccxt::{CcxtService, PreparedTopic},
         traits::ExchangeError,
     },
-    models::{CcxtOhlcv, CcxtOrderBook, CcxtTrade, MarketStatsField, MarketStatsFieldName},
+    models::{
+        CcxtOhlcv, CcxtOrderBook, CcxtTrade, Liquidation, MarketStatsField, MarketStatsFieldName,
+    },
     orderbook::BookAmountMode,
 };
 
@@ -26,6 +28,7 @@ pub enum RealtimeChannel {
     Trades,
     OrderBook,
     Ohlcv,
+    Liquidations,
 }
 
 impl RealtimeChannel {
@@ -34,6 +37,7 @@ impl RealtimeChannel {
             Self::Trades => "trades",
             Self::OrderBook => "orderbook",
             Self::Ohlcv => "ohlcv",
+            Self::Liquidations => "liquidations",
         }
     }
 
@@ -42,6 +46,7 @@ impl RealtimeChannel {
             "trades" => Some(Self::Trades),
             "orderbook" | "order_book" => Some(Self::OrderBook),
             "ohlcv" | "candles" | "kline" | "klines" => Some(Self::Ohlcv),
+            "liquidations" => Some(Self::Liquidations),
             _ => None,
         }
     }
@@ -55,7 +60,27 @@ pub struct RealtimeTopic {
     pub params: Value,
 }
 
+/// Topic symbol of an all-market subscription (`liquidations` on a venue whose
+/// source is one stream for every market).
+pub const ALL_MARKETS: &str = "*";
+
 impl RealtimeTopic {
+    /// Like [`Self::from_client_request`], except that a `liquidations` topic
+    /// may omit `symbol` to select every market of the product profile.
+    pub fn for_channel(
+        channel: RealtimeChannel,
+        exchange: Option<String>,
+        symbol: Option<String>,
+        params: Value,
+    ) -> Result<Self, String> {
+        let symbol = match symbol {
+            Some(symbol) if !symbol.trim().is_empty() => Some(symbol),
+            _ if channel == RealtimeChannel::Liquidations => Some(ALL_MARKETS.to_string()),
+            other => other,
+        };
+        Self::from_client_request(exchange, symbol, params)
+    }
+
     pub fn from_client_request(
         exchange: Option<String>,
         symbol: Option<String>,
@@ -201,7 +226,28 @@ pub enum RealtimeUpdate {
     /// the source actually observed this frame are present; absent fields keep
     /// their prior state and receipt. Identity is the canonical Ferris market id.
     Statistics(Arc<StatisticsUpdate>),
+    /// Forced executions. A shared trades feed publishes these beside its
+    /// `Trades` updates; a receiver only sees the kind its channel asked for.
+    Liquidations(Arc<LiquidationBatch>),
     Error(Arc<str>),
+}
+
+/// `snapshot` is the late-joiner replay of the rows the shared topic still
+/// retains; every later batch holds only new rows.
+#[derive(Debug, Clone)]
+pub struct LiquidationBatch {
+    pub snapshot: bool,
+    pub rows: Vec<Liquidation>,
+}
+
+/// Which publications of a shared feed a receiver delivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateFilter {
+    All,
+    /// Everything except forced-execution batches (a trades viewer).
+    Market,
+    /// Only forced-execution batches (a liquidations viewer).
+    Liquidations,
 }
 
 /// One source frame's worth of changed statistics rows.
@@ -235,6 +281,7 @@ pub struct RealtimeReceiver {
     book_amount_mode: BookAmountMode,
     /// Display depth registered as demand on the shared feed; 0 when none.
     book_depth: usize,
+    filter: UpdateFilter,
 }
 
 impl RealtimeReceiver {
@@ -251,6 +298,7 @@ impl RealtimeReceiver {
             initial: None,
             book_amount_mode: BookAmountMode::Native,
             book_depth: 0,
+            filter: UpdateFilter::All,
         }
     }
 
@@ -273,6 +321,7 @@ impl RealtimeReceiver {
             initial: None,
             book_amount_mode: BookAmountMode::Native,
             book_depth: 0,
+            filter: UpdateFilter::All,
         })
     }
 
@@ -283,6 +332,11 @@ impl RealtimeReceiver {
 
     pub(crate) fn with_initial(mut self, initial: Option<Publication>) -> Self {
         self.initial = initial;
+        self
+    }
+
+    pub(crate) fn with_filter(mut self, filter: UpdateFilter) -> Self {
+        self.filter = filter;
         self
     }
 
@@ -321,11 +375,26 @@ impl RealtimeReceiver {
                 Some(publication) => publication,
                 None => self.receiver.recv().await?,
             };
+            let forced = matches!(&publication.update, RealtimeUpdate::Liquidations(_));
+            let wanted = match self.filter {
+                UpdateFilter::All => true,
+                UpdateFilter::Market => !forced,
+                UpdateFilter::Liquidations => {
+                    forced || matches!(&publication.update, RealtimeUpdate::Error(_))
+                }
+            };
+            if !wanted {
+                continue;
+            }
             // Continuity errors concern this receiver's existing lease even
             // when a replacement session has already advanced the data epoch.
             // Only stale market data is suppressible; otherwise a slow reader
             // can silently miss the reconnect boundary before fresh updates.
-            if matches!(&publication.update, RealtimeUpdate::Error(_))
+            // A forced execution is an event, not maintained state: a row
+            // published before a reconnect is still true after it, and the
+            // late-joiner snapshot predates this receiver's first epoch.
+            if forced
+                || matches!(&publication.update, RealtimeUpdate::Error(_))
                 || publication.epoch == self.state.epoch.load(Ordering::Acquire)
             {
                 let update = match publication.update {

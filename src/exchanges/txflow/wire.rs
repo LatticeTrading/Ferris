@@ -305,6 +305,9 @@ pub(super) fn trade(m: &Market, row: &Value) -> Result<CcxtTrade, String> {
         taker_or_maker: Some("taker".into()),
         cost,
         fee: None,
+        // Neither `recentTrades` nor the `trades` stream flags liquidations;
+        // counterparty addresses are not used to infer one.
+        forced: None,
     })
 }
 

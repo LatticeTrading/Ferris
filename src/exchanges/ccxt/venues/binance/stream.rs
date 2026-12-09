@@ -18,11 +18,16 @@ use crate::{
     realtime::RealtimeChannel,
 };
 
-pub(in crate::exchanges::ccxt) use crate::exchanges::ccxt::stream::control::stock_unsubscribe as unsubscribe_mode;
+pub(in crate::exchanges::ccxt) use crate::exchanges::ccxt::stream::control::stock_unsubscribe_except_liquidations as unsubscribe_mode;
 
 const VENUE: Venue = Venue::Binance;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
+
+/// `!forceOrder@arr`: one stock subscription for every market of a profile.
+pub(in crate::exchanges::ccxt) const LIQUIDATIONS:
+    crate::exchanges::ccxt::stream::LiquidationSource =
+    crate::exchanges::ccxt::stream::LiquidationSource::AllMarkets;
 
 pub(in crate::exchanges::ccxt) fn allows(channel: RealtimeChannel, key: &str) -> bool {
     match key {
@@ -81,6 +86,8 @@ pub(in crate::exchanges::ccxt) fn candle_cache_key(
 pub(in crate::exchanges::ccxt) fn message_hash(spec: &LiveSpec) -> String {
     match spec.channel {
         LiveChannel::Statistics => "tickers".to_string(),
+        // Stock resolves every forced order on the all-market hash.
+        LiveChannel::Client(RealtimeChannel::Liquidations) => "liquidations".to_string(),
         LiveChannel::Client(RealtimeChannel::Trades) => format!("trade::{}", spec.symbol),
         LiveChannel::Client(RealtimeChannel::OrderBook) => format!("orderbook::{}", spec.symbol),
         LiveChannel::Client(RealtimeChannel::Ohlcv) => format!(
@@ -115,6 +122,8 @@ pub(in crate::exchanges::ccxt) async fn url(
             LiveChannel::Client(RealtimeChannel::Ohlcv) => {
                 spec.params["channel"].as_str().unwrap_or("kline")
             }
+            // Stock routes `forceOrder` to the `market` stream category.
+            LiveChannel::Client(RealtimeChannel::Liquidations) => "forceOrder",
             LiveChannel::Statistics => unreachable!("statistics is Lighter-only"),
         };
         // 4.5.93 returns `Option<String>` and an empty string for an unknown
@@ -130,7 +139,34 @@ pub(in crate::exchanges::ccxt) async fn url(
     })
 }
 
+/// `forceOrder` order snapshot (`o`). `S` is the liquidation order's side,
+/// `ap` its average fill price and `z` its accumulated filled quantity; the
+/// stock structure reports `l` (the last fill only), which undercounts an
+/// order filled in several steps. An order with nothing filled is no print.
+pub(in crate::exchanges::ccxt) fn liquidation(
+    info: &Value,
+) -> Option<crate::exchanges::ccxt::liquidations::NativeLiquidation> {
+    use crate::exchanges::ccxt::liquidations::{millis, positive, NativeLiquidation};
+    use ccxt::value::get_value_k;
+    Some(NativeLiquidation {
+        exchange_market_id: get_value_k(info, "s").as_str()?.to_string(),
+        side: match get_value_k(info, "S").as_str()? {
+            "SELL" => "sell",
+            "BUY" => "buy",
+            _ => return None,
+        },
+        price: positive(&get_value_k(info, "ap"))?,
+        price_type: crate::models::LiquidationPriceType::AverageFill,
+        amount: positive(&get_value_k(info, "z"))?,
+        timestamp: millis(&get_value_k(info, "T")),
+    })
+}
+
 fn binance_kind(spec: &LiveSpec) -> &'static str {
+    if spec.channel == LiveChannel::Client(RealtimeChannel::Liquidations) {
+        // The all-market stream belongs to the linear profile, not a market.
+        return "linear";
+    }
     if spec.market["option"] == true {
         if spec.channel == LiveChannel::Client(RealtimeChannel::Ohlcv) {
             "optionMarket"

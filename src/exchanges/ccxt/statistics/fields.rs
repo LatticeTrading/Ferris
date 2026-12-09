@@ -7,13 +7,16 @@ use crate::{
     exchanges::traits::ExchangeError,
     models::{
         FundingKind, FundingRateUnit, FundingValue, MarketStatsField, MarketStatsFieldState,
-        MarketStatsValue, OpenInterestValue, PriceValue, Volume24hValue,
+        MarketStatsValue, OpenInterestValue, PriceChange24hValue, PriceValue, Volume24hValue,
     },
 };
 
 use super::{
     failure_reason,
-    scalars::{exchange_time, nonneg_member, nonneg_number, positive_integer, raw_lexical},
+    scalars::{
+        exchange_time, lexical, lexical_f64, nonneg_member, nonneg_number, positive_integer,
+        raw_lexical,
+    },
     Receipt, NOT_REQUESTED,
 };
 
@@ -141,6 +144,126 @@ pub(in crate::exchanges::ccxt) fn volume_field(
             Some(receipt.at),
         ),
     }
+}
+
+/// Native ticker members of the rolling 24h price statistics. A venue lists
+/// only keys whose window and basis were qualified; the rest stay null.
+#[derive(Default)]
+pub(in crate::exchanges::ccxt) struct ChangeKeys {
+    /// Native key and the exact decimal factor that turns it into percent
+    /// (`"100"` for a venue publishing a fraction, `"1"` for percent).
+    pub percent: Option<(&'static str, &'static str)>,
+    pub high: Option<&'static str>,
+    pub low: Option<&'static str>,
+    pub open: Option<&'static str>,
+    pub previous_close: Option<&'static str>,
+}
+
+/// `unified_time` reads the stock row's normalized `timestamp` instead of a
+/// native `time`/`closeTime` member.
+pub(in crate::exchanges::ccxt) fn change_field(
+    source: &'static str,
+    row: Option<&Value>,
+    error: Option<&'static str>,
+    receipt: Option<Receipt>,
+    keys: &ChangeKeys,
+    unified_time: bool,
+) -> (MarketStatsField, Option<Instant>) {
+    let Some(row) = row else {
+        return (missing(source, error), None);
+    };
+    let info = get_value_k(row, "info");
+    let member = |key: Option<&'static str>| key.map(|key| get_value_k(&info, key));
+    let exchange_timestamp = if unified_time {
+        positive_integer(&get_value_k(row, "timestamp"))
+    } else {
+        exchange_time(&info)
+    };
+    change_members(
+        source,
+        error,
+        receipt,
+        exchange_timestamp,
+        keys.percent
+            .map(|(key, factor)| (get_value_k(&info, key), factor)),
+        [
+            member(keys.high),
+            member(keys.low),
+            member(keys.open),
+            member(keys.previous_close),
+        ],
+    )
+}
+
+/// Shared validation for [`change_field`] and array-shaped tickers. `prices`
+/// is `[high, low, open, previousClose]`. A malformed, nonfinite or negative
+/// member invalidates the field; a zero price is "no trade in the window" and
+/// stays null, never a published price.
+pub(in crate::exchanges::ccxt) fn change_members(
+    source: &'static str,
+    error: Option<&'static str>,
+    receipt: Option<Receipt>,
+    exchange_timestamp: Option<u64>,
+    percent: Option<(Value, &'static str)>,
+    prices: [Option<Value>; 4],
+) -> (MarketStatsField, Option<Instant>) {
+    let Some(receipt) = receipt else {
+        return (missing(source, error), None);
+    };
+    let Ok(change_percent) =
+        percent.map_or(Ok(None), |(value, factor)| percent_member(&value, factor))
+    else {
+        return (invalid(source, receipt), Some(receipt.at));
+    };
+    let mut members = [None; 4];
+    for (slot, value) in members.iter_mut().zip(prices) {
+        match value.as_ref().map_or(Ok(None), nonneg_member) {
+            Ok(price) => *slot = price.filter(|price| *price > 0.0),
+            Err(()) => return (invalid(source, receipt), Some(receipt.at)),
+        }
+    }
+    let [high_price, low_price, open_price, previous_close_price] = members;
+    if change_percent.is_none() && members.iter().all(Option::is_none) {
+        return (missing(source, error), None);
+    }
+    (
+        observed(
+            source,
+            MarketStatsValue::PriceChange24h(PriceChange24hValue {
+                change_percent,
+                high_price,
+                low_price,
+                open_price,
+                previous_close_price,
+            }),
+            exchange_timestamp,
+            Some(receipt),
+        ),
+        Some(receipt.at),
+    )
+}
+
+/// Signed percent. The native lexical value is scaled in decimal arithmetic so
+/// a fraction such as `0.053658` becomes `5.3658`, not a binary approximation.
+fn percent_member(value: &Value, factor: &str) -> Result<Option<f64>, ()> {
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = lexical(value).ok_or(())?;
+    let scaled = match (Decimal::from_str(&text), Decimal::from_str(factor)) {
+        (Ok(native), Ok(factor)) => native
+            .checked_mul(factor)
+            .and_then(|scaled| lexical_f64(&scaled.normalize().to_string())),
+        _ => None,
+    };
+    let scaled = match scaled {
+        Some(scaled) => scaled,
+        None => lexical_f64(&text).ok_or(())? * lexical_f64(factor).ok_or(())?,
+    };
+    scaled.is_finite().then_some(Some(scaled)).ok_or(())
 }
 
 pub(in crate::exchanges::ccxt) fn oi_field(

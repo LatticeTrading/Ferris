@@ -71,7 +71,12 @@ pub(super) fn statistics_profile(venue: Venue) -> &'static Profile {
 }
 
 pub(super) fn data_capabilities(venue: Venue) -> crate::models::ExchangeDataCapabilities {
-    dispatch!(venue, exchange => exchange::capabilities())
+    let mut capabilities = dispatch!(venue, exchange => exchange::capabilities());
+    capabilities.realtime.liquidations = super::capabilities::liquidations(
+        venue,
+        dispatch!(venue, exchange => exchange::stream::LIQUIDATIONS),
+    );
+    capabilities
 }
 
 fn scope_error(venue: Venue, scope: CatalogScope) -> ExchangeError {

@@ -18,7 +18,7 @@ use super::{
     catalog::catalog_scope, stream::statistics::StatisticsFeed, venues, CatalogScope, Venue,
 };
 
-pub(super) const FIELDS: [MarketStatsFieldName; 7] = [
+pub(super) const FIELDS: [MarketStatsFieldName; 8] = [
     MarketStatsFieldName::Funding,
     MarketStatsFieldName::LastSettledFunding,
     MarketStatsFieldName::MarkPrice,
@@ -26,6 +26,7 @@ pub(super) const FIELDS: [MarketStatsFieldName; 7] = [
     MarketStatsFieldName::LastPrice,
     MarketStatsFieldName::Volume24h,
     MarketStatsFieldName::OpenInterest,
+    MarketStatsFieldName::PriceChange24h,
 ];
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const STALE_AFTER: Duration = Duration::from_secs(90);
@@ -35,6 +36,8 @@ pub(in crate::exchanges::ccxt) struct Profile {
     pub catalog_source: &'static str,
     pub products: &'static [UnifiedMarketType],
     pub unsupported: &'static [(MarketStatsFieldName, &'static str)],
+    /// Product-specific exclusions, applied before the venue-wide list.
+    pub unsupported_products: &'static [(UnifiedMarketType, MarketStatsFieldName, &'static str)],
     pub funding_kinds: &'static [FundingKind],
     pub hourly: bool,
     pub percent: bool,
@@ -108,6 +111,20 @@ pub(crate) fn field_support(
             (NotApplicable, Some("not-applicable"))
         }
         (Spot, MarkPrice | IndexPrice) => (NotApplicable, Some("not-applicable")),
+        _ if venues::statistics_profile(venue)
+            .unsupported_products
+            .iter()
+            .any(|(kind, name, _)| *kind == product && *name == field) =>
+        {
+            (
+                Unsupported,
+                venues::statistics_profile(venue)
+                    .unsupported_products
+                    .iter()
+                    .find(|(kind, name, _)| *kind == product && *name == field)
+                    .map(|(_, _, reason)| *reason),
+            )
+        }
         _ if venues::statistics_profile(venue)
             .unsupported
             .iter()

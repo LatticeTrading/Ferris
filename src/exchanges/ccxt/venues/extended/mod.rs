@@ -21,14 +21,34 @@ pub(in crate::exchanges::ccxt) mod rest;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;
 
+/// Stock per-channel streams deliver trades, order books and candles (verified
+/// live on 2026-12-09); the earlier 403 on the WebSocket upgrade no longer occurs.
 pub(in crate::exchanges::ccxt) fn capabilities() -> crate::models::ExchangeDataCapabilities {
-    super::super::capabilities::for_venue(
+    let mut capabilities = super::super::capabilities::for_venue(
         statistics::PROFILE.products,
-        false,
-        false,
-        false,
+        true,
+        true,
+        true,
         crate::models::RealtimeMode::Polling,
-    )
+    );
+    let orderbook = capabilities.realtime.orderbook;
+    capabilities.realtime.orderbook = orderbook.disclosed(
+        crate::models::CapabilityState::Supported,
+        "Indicative for RFQ markets (`info.isRfq`); every book reports `liquidityKind`",
+    );
+    capabilities
+}
+
+/// Extended public prints carry `tT`: `TRADE`, `LIQUIDATION` or `DELEVERAGE`
+/// (REST `/info/markets/{market}/trades` and the `publicTrades` stream alike).
+pub(in crate::exchanges::ccxt) fn forced_trade(
+    info: &ccxt::Value,
+) -> Option<crate::models::ForcedTradeKind> {
+    match ccxt::value::get_value_k(info, "tT").as_str()? {
+        "LIQUIDATION" => Some(crate::models::ForcedTradeKind::Liquidation),
+        "DELEVERAGE" => Some(crate::models::ForcedTradeKind::Deleverage),
+        _ => None,
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn api(config: &Config) -> Result<JsonValue, ExchangeError> {

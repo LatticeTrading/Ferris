@@ -184,6 +184,68 @@ pub struct CcxtTrade {
     pub taker_or_maker: Option<String>,
     pub cost: Option<f64>,
     pub fee: Option<CcxtFee>,
+    /// Present only on a print the venue itself identifies as forced. `type`
+    /// stays the stock order type; nothing here is inferred from counterparties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced: Option<ForcedTradeKind>,
+}
+
+/// Venue-declared forced execution of a public print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForcedTradeKind {
+    /// The venue's liquidation engine closed a position.
+    Liquidation,
+    /// Auto-deleveraging against a counterparty, where the venue distinguishes it.
+    Deleverage,
+}
+
+/// One forced execution on the `liquidations` realtime channel. Nothing is
+/// inferred: a row exists only where the venue publishes a liquidation event
+/// or flags the print itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Liquidation {
+    pub exchange: String,
+    /// Catalog identity; null when the venue reports a market that the loaded
+    /// catalog does not (yet) contain.
+    pub market_id: Option<String>,
+    pub exchange_market_id: String,
+    /// Catalog display symbol (`BASE/QUOTE`), null with `market_id`.
+    pub symbol: Option<String>,
+    pub kind: ForcedTradeKind,
+    /// Side of the forced order (`buy` or `sell`).
+    pub side: Option<String>,
+    /// Position the forced order closed (`long` or `short`). Null for a
+    /// deleverage print, which reduces both counterparties.
+    pub position_side: Option<String>,
+    /// Null when the venue publishes no price for the event (a Lighter
+    /// deleverage print reports `0.00`); never derived from the notional.
+    pub price: Option<f64>,
+    pub price_type: LiquidationPriceType,
+    pub amount: f64,
+    pub amount_unit: crate::orderbook::AmountUnit,
+    pub amount_currency: Option<String>,
+    /// Quote notional: venue-supplied, or `amount` at `price` through a
+    /// verified unit/multiplier. Null when neither is available.
+    pub notional: Option<f64>,
+    pub notional_currency: Option<String>,
+    pub timestamp: Option<u64>,
+    pub datetime: Option<String>,
+    pub id: Option<String>,
+    pub info: Value,
+}
+
+/// What `Liquidation::price` is, since venues publish different prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiquidationPriceType {
+    /// Price of the flagged print itself.
+    Fill,
+    /// Average fill price of the liquidation order.
+    AverageFill,
+    /// Bankruptcy price of the liquidated position, not an execution price.
+    Bankruptcy,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -321,6 +383,7 @@ pub enum MarketStatsFieldName {
     LastSettledFunding,
     MarkPrice,
     OpenInterest,
+    PriceChange24h,
     Volume24h,
 }
 
@@ -402,6 +465,7 @@ pub enum MarketStatsValue {
     Price(PriceValue),
     Volume24h(Volume24hValue),
     OpenInterest(OpenInterestValue),
+    PriceChange24h(PriceChange24hValue),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -420,6 +484,26 @@ pub struct OpenInterestValue {
     pub open_interest_amount: Option<f64>,
     #[serde(with = "nullable_finite_number")]
     pub open_interest_value: Option<f64>,
+}
+
+/// Rolling 24h price statistics from one venue ticker observation. Members the
+/// venue does not publish stay null; Ferris derives none of them.
+/// `change_percent` is in percent (`5.3` means +5.3%) of the last traded price
+/// against the price at the start of the window; `open_price` is that start
+/// price and `previous_close_price` the last trade before the window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PriceChange24hValue {
+    #[serde(with = "nullable_finite_number")]
+    pub change_percent: Option<f64>,
+    #[serde(with = "nullable_finite_number")]
+    pub high_price: Option<f64>,
+    #[serde(with = "nullable_finite_number")]
+    pub low_price: Option<f64>,
+    #[serde(with = "nullable_finite_number")]
+    pub open_price: Option<f64>,
+    #[serde(with = "nullable_finite_number")]
+    pub previous_close_price: Option<f64>,
 }
 
 // `with` makes each key required even when its value is null. Reject non-finite
@@ -579,6 +663,8 @@ pub struct RealtimeCapabilities {
     pub orderbook: RealtimeCapability,
     pub ohlcv: RealtimeCapability,
     pub marketstats: RealtimeCapability,
+    #[serde(default = "RealtimeCapability::liquidations_not_implemented")]
+    pub liquidations: RealtimeCapability,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -658,6 +744,24 @@ impl DataCapability {
 }
 
 impl RealtimeCapability {
+    /// Default for an adapter that declares no liquidation source.
+    pub fn liquidations_not_implemented() -> Self {
+        Self::unsupported(
+            CapabilityReason::AdapterNotImplemented,
+            "no public liquidation source is implemented for this adapter",
+        )
+    }
+
+    /// A supported capability whose `message` discloses a limit of the source.
+    pub fn disclosed(mut self, state: CapabilityState, message: impl Into<String>) -> Self {
+        self.state = state;
+        if state == CapabilityState::Partial {
+            self.reason = Some(CapabilityReason::PartialSupport);
+        }
+        self.message = Some(message.into());
+        self
+    }
+
     pub fn supported(
         products: Vec<UnifiedMarketType>,
         market_scope: MarketScope,
@@ -727,6 +831,7 @@ impl ExchangeDataCapabilities {
                 orderbook: realtime(),
                 ohlcv: realtime(),
                 marketstats: realtime(),
+                liquidations: realtime(),
             },
         }
     }
@@ -964,6 +1069,48 @@ mod tests {
             })
             .is_err());
         }
+    }
+
+    #[test]
+    fn price_change_24h_requires_every_member_and_cannot_decode_as_another_metric() {
+        let value = MarketStatsValue::PriceChange24h(PriceChange24hValue {
+            change_percent: Some(-5.3658),
+            high_price: Some(51100.0),
+            low_price: None,
+            open_price: Some(47400.0),
+            previous_close_price: None,
+        });
+        let encoded = json!({
+            "changePercent": -5.3658, "highPrice": 51100.0, "lowPrice": null,
+            "openPrice": 47400.0, "previousClosePrice": null,
+        });
+        assert_eq!(serde_json::to_value(&value).unwrap(), encoded);
+        assert_eq!(
+            serde_json::from_value::<MarketStatsValue>(encoded).unwrap(),
+            value
+        );
+        assert_eq!(
+            serde_json::to_value(MarketStatsFieldName::PriceChange24h).unwrap(),
+            json!("priceChange24h")
+        );
+        for invalid in [
+            json!({"changePercent": 1.0}),
+            json!({"changePercent": 1.0, "highPrice": null, "lowPrice": null, "openPrice": null}),
+            json!({"changePercent": "1.0", "highPrice": null, "lowPrice": null,
+                "openPrice": null, "previousClosePrice": null}),
+            json!({"changePercent": 1.0, "highPrice": null, "lowPrice": null,
+                "openPrice": null, "previousClosePrice": null, "baseVolume": 1.0}),
+        ] {
+            assert!(serde_json::from_value::<MarketStatsValue>(invalid).is_err());
+        }
+        assert!(serde_json::to_value(PriceChange24hValue {
+            change_percent: Some(f64::NAN),
+            high_price: None,
+            low_price: None,
+            open_price: None,
+            previous_close_price: None,
+        })
+        .is_err());
     }
 
     #[test]

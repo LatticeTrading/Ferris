@@ -2,7 +2,7 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     exchanges::traits::ExchangeError,
-    models::{CcxtFee, CcxtOhlcv, CcxtOrderBook, CcxtTrade},
+    models::{CcxtFee, CcxtOhlcv, CcxtOrderBook, CcxtTrade, ForcedTradeKind},
 };
 
 // Use the stock unified Values rather than the pin's lossy typed candle/book
@@ -29,6 +29,13 @@ pub(in crate::exchanges::ccxt) fn convert_trades(
                     })
                 }
             };
+            let forced = row.get("info").and_then(|info| forced_trade(venue, info));
+            // A forced print can carry no price at all: Lighter reports a
+            // deleverage at `0.00` and gives only its size and notional. The
+            // venue's zero is "no price", so it is null rather than a trade at
+            // zero. An unmarked print is never reinterpreted.
+            let price =
+                snapshot_number(row, "price")?.filter(|price| forced.is_none() || *price != 0.0);
             Ok(CcxtTrade {
                 info: row
                     .get("info")
@@ -38,7 +45,7 @@ pub(in crate::exchanges::ccxt) fn convert_trades(
                 datetime: snapshot_string(row, "datetime")?,
                 id: snapshot_string(row, "id")?,
                 order: snapshot_string(row, "order")?,
-                price: snapshot_number(row, "price")?,
+                price,
                 timestamp: snapshot_integer(row, "timestamp")?,
                 trade_type: snapshot_string(row, "type")?,
                 side: snapshot_string(row, "side")?,
@@ -53,9 +60,24 @@ pub(in crate::exchanges::ccxt) fn convert_trades(
                     snapshot_number(row, "cost")?
                 },
                 fee,
+                forced,
             })
         })
         .collect()
+}
+
+/// Forced-print marker from the venue's own native trade type. Only venues
+/// whose public prints carry such a flag are listed; every other venue's
+/// prints stay unmarked rather than being classified heuristically.
+pub(in crate::exchanges::ccxt) fn forced_trade(
+    venue: super::Venue,
+    info: &ccxt::Value,
+) -> Option<ForcedTradeKind> {
+    match venue {
+        super::Venue::Extended => super::super::venues::extended::forced_trade(info),
+        super::Venue::Lighter => super::super::venues::lighter::forced_trade(info),
+        _ => None,
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn convert_candles(

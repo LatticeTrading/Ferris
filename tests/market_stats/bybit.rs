@@ -628,6 +628,140 @@ async fn bybit_http_ws_share_category_acquisition_and_revise_deltas() {
 }
 
 #[tokio::test]
+async fn bybit_price_change_24h_rides_the_shared_ticker_call_over_http_and_ws() {
+    let (mock, upstream, upstream_stop, upstream_task) = server().await;
+    let mut rows = linear_tickers();
+    // Mainnet BTCUSDT members captured 2026-12-09: a fraction, not a percent.
+    rows[1]["price24hPcnt"] = json!("0.053658");
+    rows[1]["prevPrice24h"] = json!("47400.00");
+    rows[1]["highPrice24h"] = json!("51100.00");
+    rows[1]["lowPrice24h"] = json!("46814.90");
+    rows[0]["price24hPcnt"] = json!("not-a-number");
+    mock.tickers("linear", "", rows);
+    let mut options = option_tickers();
+    options[0]["highPrice24h"] = json!("7045");
+    options[0]["lowPrice24h"] = json!("5145");
+    options[0]["change24h"] = json!("-0.28591257");
+    mock.tickers("option", "BTC", options);
+
+    let source: Arc<dyn MarketDataExchange> =
+        super::ccxt_stats_exchange(Venue::Bybit, &upstream, 2_000);
+    let (base, state, stop, task) = super::backend(source).await;
+    let client = reqwest::Client::new();
+    let btc = id("linear", "BTCUSDT");
+    let request = json!({
+        "exchange": "bybit", "params": {"category": "linear"},
+        "fields": ["lastPrice", "priceChange24h"],
+    });
+
+    let http = super::stats_http(&client, &base, request.clone(), StatusCode::OK).await;
+    let field = &row(&http["markets"], &btc)["fields"]["priceChange24h"];
+    assert_eq!(
+        field["value"],
+        json!({
+            "changePercent": 5.3658, "highPrice": 51100.0, "lowPrice": 46814.9,
+            "openPrice": 47400.0, "previousClosePrice": null,
+        })
+    );
+    assert_eq!(field["state"], "available");
+    assert_eq!(field["source"], "bybit:ccxt:fetchTickers");
+    assert_eq!(field["exchangeTimestamp"], Value::Null);
+    assert!(field["receivedTimestamp"].is_u64());
+    // The sibling price shares the observation and its receipt.
+    assert_eq!(
+        field["receivedTimestamp"],
+        row(&http["markets"], &btc)["fields"]["lastPrice"]["receivedTimestamp"]
+    );
+    let invalid = &row(&http["markets"], &id("linear", "BTC-ALT"))["fields"];
+    assert_eq!(invalid["priceChange24h"]["state"], "unavailable");
+    assert_eq!(
+        invalid["priceChange24h"]["reason"],
+        "invalid-upstream-value"
+    );
+    assert_eq!(invalid["lastPrice"]["state"], "available");
+    // A ticker without any 24h member is missing, not a zero change.
+    let absent = &row(&http["markets"], &id("linear", "MISMATCH"))["fields"]["priceChange24h"];
+    assert_eq!(absent["state"], "unavailable");
+    assert_eq!(absent["value"], Value::Null);
+
+    let mut socket = super::stats_socket(&base).await;
+    super::ws_send(&mut socket, super::stats_command("subscribe", &request)).await;
+    let view = super::ws_initial(&mut socket).await;
+    assert_eq!(view.topic["fields"], json!(["lastPrice", "priceChange24h"]));
+    assert_eq!(
+        view.markets[&btc]["fields"]["priceChange24h"],
+        row(&http["markets"], &btc)["fields"]["priceChange24h"]
+    );
+    // HTTP and the channel shared one bulk ticker request; the field adds none.
+    assert_eq!(mock.calls("tickers", "linear"), 1);
+
+    // Options publish 24h extremes; `change24h` has no qualified basis.
+    let option = super::stats_http(
+        &client,
+        &base,
+        json!({
+            "exchange": "bybit", "params": {"category": "option"},
+            "fields": ["priceChange24h"],
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        option["markets"][0]["fields"]["priceChange24h"]["value"],
+        json!({
+            "changePercent": null, "highPrice": 7045.0, "lowPrice": 5145.0,
+            "openPrice": null, "previousClosePrice": null,
+        })
+    );
+
+    let caps: Value = client
+        .get(format!("{base}/v1/capabilities"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let support = |exchange: &str, product: &str| {
+        caps["exchanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["exchange"] == exchange)
+            .unwrap()["marketStats"]["fields"][product]["priceChange24h"]
+            .clone()
+    };
+    for (exchange, product) in [
+        ("bybit", "perp"),
+        ("bybit", "spot"),
+        ("bybit", "future"),
+        ("bybit", "option"),
+        ("binance", "perp"),
+        ("hyperliquid", "perp"),
+        ("lighterxyz", "spot"),
+        ("nado", "perp"),
+    ] {
+        assert_eq!(
+            support(exchange, product),
+            json!({"state": "supported", "reason": null}),
+            "{exchange} {product}"
+        );
+    }
+    assert_eq!(
+        support("binance", "option"),
+        json!({"state": "unsupported", "reason": "option-ticker-window-is-not-rolling-24h"})
+    );
+
+    super::ws_unsubscribe(&mut socket, &view.topic).await;
+    super::ws_disconnect(socket).await;
+    state.shutdown_market_stats().await;
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    upstream_stop.send(()).unwrap();
+    upstream_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn bybit_unknown_selection_is_rejected_from_the_complete_catalog() {
     let (mock, upstream, upstream_stop, upstream_task) = server().await;
     let source: Arc<dyn MarketDataExchange> =

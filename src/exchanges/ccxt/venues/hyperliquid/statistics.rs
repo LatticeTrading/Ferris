@@ -116,6 +116,19 @@ pub(in crate::exchanges::ccxt) fn observe(
                 ),
             }
         }
+        MarketStatsFieldName::PriceChange24h => {
+            crate::exchanges::ccxt::statistics::fields::change_field(
+                source,
+                ticker.row,
+                ticker.error,
+                ticker.receipt,
+                &crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                    open: Some("prevDayPx"),
+                    ..Default::default()
+                },
+                false,
+            )
+        }
         MarketStatsFieldName::LastPrice | MarketStatsFieldName::LastSettledFunding => {
             not_requested_pair()
         }
@@ -137,6 +150,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
             "stock-ticker-last-is-midpoint",
         ),
     ],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::CurrentUnclassified],
     hourly: true,
     percent: false,
@@ -145,6 +159,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     live: None,
     live_perp_fields: &[],
     limitations: &[
+        "price-change-24h-open-price-only",
         "volume-quote-only",
         "open-interest-amount-is-base",
         "stock-ticker-last-is-midpoint",

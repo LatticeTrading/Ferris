@@ -620,6 +620,18 @@ struct WsOhlcvUpdate<'a> {
     data: &'a [CcxtOhlcv],
 }
 
+/// `mode` is `snapshot` for the rows the shared topic retained before this
+/// viewer joined (always the first frame, possibly empty), then `update`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WsLiquidationsUpdate<'a> {
+    #[serde(rename = "type")]
+    message_type: &'static str,
+    topic: &'a RealtimeTopic,
+    mode: &'static str,
+    data: &'a [crate::models::Liquidation],
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WsLagWarning<'a> {
@@ -1179,6 +1191,17 @@ fn spawn_realtime_forwarder(
                                 },
                             ),
                         },
+                        // Forced executions are rare and small: one direct
+                        // serialization per viewer, no shared-encoding slot.
+                        RealtimeUpdate::Liquidations(batch) => send_ws_json(
+                            &outgoing_sender,
+                            &WsLiquidationsUpdate {
+                                message_type: "liquidations",
+                                topic: &topic,
+                                mode: if batch.snapshot { "snapshot" } else { "update" },
+                                data: &batch.rows,
+                            },
+                        ),
                         // Internal ticker acquisition is projected by the revisioned
                         // statistics forwarder, never emitted as a public realtime topic.
                         RealtimeUpdate::Statistics(_) => {
@@ -1296,11 +1319,12 @@ fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, String> {
                 channel
             } else {
                 return Err(format!(
-                    "unsupported channel `{channel_value}`; supported channels: `trades`, `orderbook`, `ohlcv`, `marketstats`"
+                    "unsupported channel `{channel_value}`; supported channels: `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`"
                 ));
             };
 
-            let topic = RealtimeTopic::from_client_request(
+            let topic = RealtimeTopic::for_channel(
+                channel,
                 command.exchange,
                 command.symbol,
                 command.params,
@@ -1483,6 +1507,7 @@ mod tests {
             taker_or_maker: None,
             cost: Some(50.625),
             fee: None,
+            forced: None,
         }];
         assert_eq!(
             data_frame(

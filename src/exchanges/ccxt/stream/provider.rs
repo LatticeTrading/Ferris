@@ -318,6 +318,39 @@ impl LiveProvider {
                 ("un_watch_order_book", vec![symbol, params])
             }
             (RealtimeChannel::Ohlcv, true) => ("un_watch_ohlcv", vec![symbol, timeframe, params]),
+            (RealtimeChannel::Liquidations, false)
+                if spec.symbol == crate::realtime::ALL_MARKETS =>
+            {
+                (
+                    "watch_liquidations_for_symbols",
+                    vec![Value::Null, Value::Null, Value::Null, params],
+                )
+            }
+            (RealtimeChannel::Liquidations, false) => (
+                "watch_liquidations",
+                vec![symbol, Value::Null, Value::Null, params],
+            ),
+            // Stock has no unWatchLiquidations. Bybit's generic topic unwatch
+            // retires exactly this topic; a venue without one is reconnect-only
+            // and was rejected above.
+            (RealtimeChannel::Liquidations, true) => (
+                "un_watch_topics",
+                vec![
+                    Value::from(spec.url.as_str()),
+                    Value::from("liquidations"),
+                    Value::from(vec![symbol]),
+                    Value::from(vec![Value::from(spec.unsubscribe_hash().as_str())]),
+                    Value::from(vec![Value::from(spec.hash.as_str())]),
+                    Value::from(vec![Value::from(
+                        format!(
+                            "allLiquidation.{}",
+                            spec.market["id"].as_str().unwrap_or_default()
+                        )
+                        .as_str(),
+                    )]),
+                    params,
+                ],
+            ),
         };
         // Native watches invoked inside the single ws_run loop register their
         // stock frames and return via its same-URL nested branch. They must not
@@ -350,7 +383,44 @@ impl LiveProvider {
             RealtimeChannel::OrderBook => ccxt::value::get_value_k(&core.orderbooks, &spec.symbol),
             RealtimeChannel::Trades => ccxt::value::get_value_k(&core.trades, &spec.symbol),
             RealtimeChannel::Ohlcv => field(&core.ohlcvs, &[&spec.symbol, spec.candle_key()]),
+            // One stock cache holds every market's liquidations; rows are
+            // read through `new_liquidations`, never routed by cache identity.
+            RealtimeChannel::Liquidations => Value::Null,
         })
+    }
+
+    /// Stock liquidation structures appended since the previous call, oldest
+    /// first, for every market of this URL. Stock settles each awaited hash
+    /// with only the latest row, so a frame carrying several liquidations (or
+    /// two frames before the driver is polled) would lose rows; the stock
+    /// cache keeps them all and counts the unread ones.
+    pub(in crate::exchanges::ccxt) fn new_liquidations(
+        &mut self,
+    ) -> Result<Vec<Value>, ExchangeError> {
+        let mut cache = match self {
+            Self::Binance(core) => core.liquidations.clone(),
+            Self::Bybit(core) => core.liquidations.clone(),
+            _ => return Ok(Vec::new()),
+        };
+        if cache.is_null() {
+            return Ok(Vec::new());
+        }
+        let unread = cache.get_limit(Value::Null, Value::Null);
+        let Some(unread) = unread.as_i64().filter(|unread| *unread > 0) else {
+            return Ok(Vec::new());
+        };
+        if ccxt::runtime::get_array_length(&cache)
+            .as_i64()
+            .is_some_and(|size| unread > size)
+        {
+            return Err(ExchangeError::UpstreamData(
+                "stock liquidation cache overflow".into(),
+            ));
+        }
+        let rows = dispatch!(self, core => core.filter_by_since_limit(cache, &[
+            Value::Null, Value::Int(unread), Value::from("timestamp"), Value::Bool(true),
+        ]));
+        Ok(rows.as_array().cloned().unwrap_or_default())
     }
 
     pub(in crate::exchanges::ccxt) fn incremental(
@@ -385,6 +455,11 @@ impl LiveProvider {
             spec.statistics_feed().clear_cache(self);
             return;
         }
+        if spec.channel == LiveChannel::Client(RealtimeChannel::Liquidations) {
+            // The stock liquidation cache is shared by every market of the
+            // URL and bounded by stock; one feed leaving must not clear it.
+            return;
+        }
         let mut cache = self.cache(spec);
         if spec.channel == LiveChannel::Client(RealtimeChannel::OrderBook) {
             cache.reset(Value::from_json(&json!({"bids": [], "asks": []})));
@@ -401,6 +476,7 @@ impl LiveProvider {
                 RealtimeChannel::OrderBook => &mut core.orderbooks,
                 RealtimeChannel::Trades => &mut core.trades,
                 RealtimeChannel::Ohlcv => &mut core.ohlcvs,
+                RealtimeChannel::Liquidations => unreachable!("returned above"),
             };
             if let Value::Dict(map) = map {
                 if spec.channel == LiveChannel::Client(RealtimeChannel::Ohlcv) {

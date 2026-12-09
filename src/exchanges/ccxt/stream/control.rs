@@ -29,6 +29,18 @@ pub(in crate::exchanges::ccxt) fn stock_unsubscribe(_channel: LiveChannel) -> Un
     UnsubscribeMode::Stock
 }
 
+/// Stock unwatch for market data; the all-market liquidation stream has no
+/// stock unwatch and owns its URL slot, so removing it closes that slot.
+pub(in crate::exchanges::ccxt) fn stock_unsubscribe_except_liquidations(
+    channel: LiveChannel,
+) -> UnsubscribeMode {
+    if channel == LiveChannel::Client(crate::realtime::RealtimeChannel::Liquidations) {
+        UnsubscribeMode::Reconnect
+    } else {
+        UnsubscribeMode::Stock
+    }
+}
+
 pub(in crate::exchanges::ccxt) enum LiveEvent {
     Data(Value),
     Unsubscribed(String),

@@ -26,7 +26,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 ## Realtime Architecture
 
 - app client connects once to `GET /v1/ws` and sends `subscribe` / `unsubscribe` commands
-- trades/books/candles use exchange + channel + symbol (+ params) topics and shared upstream websocket streams
+- trades/books/candles/liquidations use exchange + channel + symbol (+ params) topics and shared upstream websocket streams; a liquidations topic may be all-market (`symbol` omitted) where the venue has one stream for every market
 - statistics share one exchange/scope acquisition across all-market and selected projections
 - clients receive topic-specific updates; statistics use ordered snapshots and revisioned deltas
 - per-client order-book depth is a borrowed slice of the owned shared book; rendering top-N does not clone or truncate the stock backing state. Each publication is converted only as deep as its deepest current viewer, and each distinct view (depth, amount unit) is serialized once and reused by every client rendering it
@@ -45,11 +45,12 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Realtime endpoint:
-  - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `marketstats`)
+  - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
 - Realtime channel support:
   - `trades`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `lighterxyz`, `apex`, `bitfinex`, `kucoin`, `nado`, `phoenix`, `perpl`, `txflow` (Nado production handshake blocked; see below)
   - `orderbook`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `lighterxyz`, `apex`, `bitfinex`, `kucoin`, `phoenix`, `perpl`, `txflow`
   - `ohlcv`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `apex`, `bitfinex`, `kucoin`, `nado`, `phoenix`, `perpl`, `txflow` (Nado production handshake blocked; see below)
+  - `liquidations`: `binance` (one all-market stream, USD-M), `bybit` (per market), `extended` and `lighterxyz` (venue-flagged prints of the shared trades stream); unsupported with a reason everywhere else, including `hyperliquid`. See [Realtime Liquidations Stream](#realtime-liquidations-stream-websocket)
   - `marketstats`: `hyperliquid`, `binance`, `bybit`, `extended`, `aster`, `apex`, `bitfinex` (`sharedPolling`), `lighterxyz` (`sharedPollingAndWebSocket`), `kucoin`, `nado` (`sharedPolling`), `variational` (`sharedPolling`), `phoenix` (`sharedPolling`), `txflow` (`sharedWebSocketCache`, polled locally)
 - exchange supported:
   - `hyperliquid` (`fetchTrades`, `fetchOHLCV`, `fetchOrderBook`, `fetchMarkets`, `fetchMarketStats`)
@@ -72,7 +73,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 ## CCXT REST snapshot contract
 
 - A single Phoenix cache owns the bulk `/v1/view/exchange/markets` metadata/snapshot and one lazy `allMids` subscription, shared by ticker and stats callers.
-Real HTTP snapshots were exercised for the original six venues and subsequently for Apex. Extended's missing-User-Agent HTTP 403 is fixed by an Extended-only `Ferris/1.0` header on stock HTTP clients; live catalog, statistics, trades, candles, and book snapshots passed. Its stock WebSocket connector still omits headers and receives 403; see [CCXT-004](CCXT_KNOWN_ISSUES.md#ccxt-004). There is no native REST fallback.
+Real HTTP snapshots were exercised for the original six venues and subsequently for Apex. Extended's missing-User-Agent HTTP 403 is fixed by an Extended-only `Ferris/1.0` header on stock HTTP clients; live catalog, statistics, trades, candles, and book snapshots passed. Its stock WebSocket streams connect and deliver: on 2026-12-09 `trades`, `orderbook` and `ohlcv` (trade and mark-price candles) were verified live on BTC-USD over `/v1/ws`, and `/v1/capabilities` advertises all three. The 403 on the WebSocket upgrade recorded earlier as CCXT-004 no longer occurs. There is no native REST fallback.
 
 Deployment note: `/v1/ws` is a required HTTP WebSocket-upgrade route. A plain `GET` without `Connection: Upgrade` should return `400`, not `404`; a real upgrade must reach the Axum process. If production returns `404` while REST routes work, the deployed binary or reverse-proxy route is stale/missing, not a Phoenix upstream failure.
 
@@ -122,8 +123,8 @@ TxFlow's API resembles Hyperliquid's but is not compatible with it, so it has it
 - Symbols are `BASE/USDC:USDC`. `BASE`, the native `BASE-USDC`, and the numeric id are accepted aliases. Spot-shaped input (`BASE/USDC`) and spot ids (>= 10000) are rejected with `BAD_SYMBOL`, even though upstream serves spot data for them.
 - The catalog (`perpMeta`) is cached for 5 minutes and the last good copy is kept if a refresh fails. Ticks and size steps stay exact decimals; negative `szDecimals` (e.g. PEPE, size step 100000) are supported. Halted markets that are still listed remain `active`; `info.native.haltTrading` exposes the halt. Only delisted markets are inactive. `info.native` holds the raw `perpMeta` row.
 - `info.category` is a display-only asset-class label from `marketTags`: `stock`, `index`, `commodity`, `fx`, `pre-ipo`, or `crypto`. Unknown or conflicting tags give no label, and a `marketTags` failure keeps the last good labels. The label never changes `marketId`, identity, or stats selection.
-- Tickers and market stats come from one shared `/ws allAssetCtxs` subscription. It starts lazily and is released after 5 minutes without readers. Nothing makes per-market REST calls. Market stats publish mark, oracle (as index), last, base-unit open interest, and current funding in **percent** per settlement interval. The interval comes from each market's `prevFundingTime`/`nextFundingTime`. 24h volume and last settled funding are `unsupported`, because TxFlow has no bulk volume source and no public market funding history. Tickers have no bid/ask (`impactPxs` are impact prices, not top of book) and no volume or 24h change.
-- REST trades are the latest 300, sorted oldest first, with no history paging. **REST and WebSocket trade ids are different id spaces:** the same fill has a different `tid` in each, contrary to TxFlow's docs. Ferris keeps each source's native id; clients that merge the two must dedupe by content (time, price, size, side). Realtime trades publish live fills only, with no snapshot.
+- Tickers and market stats come from one shared `/ws allAssetCtxs` subscription. It starts lazily and is released after 5 minutes without readers. Nothing makes per-market REST calls. Market stats publish mark, oracle (as index), last, base-unit open interest, and current funding in **percent** per settlement interval. The interval comes from each market's `prevFundingTime`/`nextFundingTime`. 24h volume, 24h price change and last settled funding are `unsupported`, because TxFlow has no bulk volume or change source and no public market funding history. Tickers have no bid/ask (`impactPxs` are impact prices, not top of book) and no volume or 24h change.
+- REST trades are the latest 300, sorted oldest first, with no history paging. Neither source flags liquidations, so trades never carry `forced` and the `liquidations` channel is unsupported. **REST and WebSocket trade ids are different id spaces:** the same fill has a different `tid` in each, contrary to TxFlow's docs. Ferris keeps each source's native id; clients that merge the two must dedupe by content (time, price, size, side). Realtime trades publish live fills only, with no snapshot.
 - REST books are capped at 20 levels; `limit` 0 or above 20 is rejected, never clamped. Realtime books use `l2BookDepth` (snapshot plus sequenced deltas, 200 levels; `levels` 1–200, default 200). A delta whose `prevSeq` doesn't continue from the last `seq` invalidates the feed and triggers unsubscribe and resubscribe for a fresh snapshot. The server also sends unsolicited snapshots, which replace the book. If no snapshot arrives within 10 seconds of a resubscribe, the socket reconnects.
 - OHLCV supports `1m 3m 5m 15m 30m 1h 2h 4h 8h 12h 1d`, checked locally. REST pages are at most 2500 bars, because upstream returns an empty success above 3000. Realtime candles (`/api-ws candle`) publish the bars seen since subscription, replacing the current bar in place; use `fetchOHLCV` for history.
 - One multiplexed socket per endpoint (`/ws`, `/api-ws`), capped at 2 per endpoint, because the per-IP budget is 10 and other processes on the host share it. Control frames go out at most every 200 ms. A JSON ping every 10 s keeps quiet sockets alive past TxFlow's ~16 s idle close. Any upstream `error` frame, including `RISK_RATE_LIMITED`, rebuilds the session after backoff, because `/ws` has no acknowledgement to show which frame was dropped.
@@ -157,7 +158,7 @@ Binance linear books accept `rpi: true`; Binance trades accept `name: trade | ag
 
 ### Delivery and lifecycle
 
-- One coherent owner drives all result hashes at each actual stock URL. Viewers share maintained feeds; attaching a viewer does not reload metadata or seed a book. No saved snapshot is replayed on join: the viewer waits for the next source update.
+- One coherent owner drives all result hashes at each actual stock URL. Viewers share maintained feeds; attaching a viewer does not reload metadata or seed a book. No saved snapshot is replayed on join: the viewer waits for the next source update. The `liquidations` channel is the one exception, because its events are sparse: a joiner first receives the rows the shared topic still retains (see [Realtime Liquidations Stream](#realtime-liquidations-stream-websocket)).
 - Trades use stock incremental cache cursors, not repeated rolling windows. This is not historical storage or a cross-reconnect exactly-once guarantee. Reconnect invalidates the prior ownership epoch; clients must treat `UPSTREAM_ERROR` as loss of trusted continuity until fresh data arrives.
 - `subscribed` precedes updates. Duplicate requests return `alreadySubscribed`; removing one viewer leaves the others running. Final removal releases the source. Unsubscribe policy is per channel: stock unwatch, native compatibility control, or reconnect-only. Stock CCXT keeps every message hash a connection has awaited and handles each frame more slowly for it, so a shared stream is also restarted, with the same `UPSTREAM_ERROR` and fresh snapshots as reconnect-only, once it retains at least 512 hashes of retired feeds and four times the hashes still in use. Extended uses stock per-channel URLs and closes their owner runtimes rather than inventing an unwatch method.
 - Apex supports native unsubscribe, but pinned CCXT omits it. A small control adapter uses CCXT’s existing single-reader driver and stock market-data parsers: removing a feed normally leaves unrelated streams connected. Re-adding a retiring feed waits for its acknowledgment; books require a fresh snapshot. Rejected/unsent unsubscribe or a missing acknowledgment after 10 seconds triggers a shared reconnect and `UPSTREAM_ERROR` for remaining viewers. Pending retirements are bounded; removing all demand closes the connection immediately. See [streaming control boundaries](docs/streaming-control-boundaries.md).
@@ -169,7 +170,7 @@ Binance linear books accept `rpi: true`; Binance trades accept `name: trade | ag
 
 ### Accepted upstream book risks
 
-Known stock order-book defects across exchanges are accepted temporary migration risks, not synchronization passes. In pinned `4.5.85`, Binance can accept a post-bridge delta with the wrong `pu` continuity link; prices/liquidity may therefore be wrong while updates appear live. Ferris excludes the timestamp-less seed publication and never limits backing state to a viewer's depth, but neither measure repairs stock continuity or proves deep-level retention. No native fallback or copied synchronizer is present. One dependency patch exists: `vendor/ccxt-common` is stock `ccxt-common` 4.5.93 with its WS state and client stores behind a mutex instead of owner threads (a per-access cross-thread round trip); it changes no parsing or book logic and must be re-derived or dropped on the next ccxt bump (see [vendor/README.md](vendor/README.md)). Extended HTTP access is verified with the User-Agent fix; stock WebSocket header handling remains blocked as documented in CCXT-004.
+Known stock order-book defects across exchanges are accepted temporary migration risks, not synchronization passes. In pinned `4.5.85`, Binance can accept a post-bridge delta with the wrong `pu` continuity link; prices/liquidity may therefore be wrong while updates appear live. Ferris excludes the timestamp-less seed publication and never limits backing state to a viewer's depth, but neither measure repairs stock continuity or proves deep-level retention. No native fallback or copied synchronizer is present. One dependency patch exists: `vendor/ccxt-common` is stock `ccxt-common` 4.5.93 with its WS state and client stores behind a mutex instead of owner threads (a per-access cross-thread round trip); it changes no parsing or book logic and must be re-derived or dropped on the next ccxt bump (see [vendor/README.md](vendor/README.md)). Extended HTTP access is verified with the User-Agent fix, and its stock WebSocket streams were verified live on 2026-12-09 (the earlier CCXT-004 403 no longer occurs).
 
 Reproduction evidence, current mitigations, fixed Ferris regressions, and closure checks are tracked in [CCXT_KNOWN_ISSUES.md](CCXT_KNOWN_ISSUES.md). Consult that register before treating a new stock release or a successful live stream as resolution of a known issue.
 
@@ -227,6 +228,27 @@ Response body (CCXT-like `Trade[]`):
 ]
 ```
 
+#### Forced prints (`forced`)
+
+A trade the venue itself identifies as forced carries `"forced": "liquidation"` or `"forced": "deleverage"` (auto-deleveraging, where the venue distinguishes it). The key is **omitted** on ordinary prints, in REST and realtime output alike. `type` is unchanged: it stays the stock order type (`null` on most venues, Lighter's native trade type, `"market"` on Phoenix) and is never a liquidation marker.
+
+```json
+{"info":{"i":2130785936508719000,"m":"BTC-USD","S":"SELL","tT":"LIQUIDATION","T":1796853930009,"p":"49961","q":"0.00165"},"amount":0.00165,"datetime":"2026-12-09T22:05:30.009Z","id":"2130785936508719000","order":null,"price":49961.0,"timestamp":1796853930009,"type":null,"side":"sell","symbol":"BTC/USDC:USDC","takerOrMaker":null,"cost":82.43565,"fee":null,"forced":"liquidation"}
+```
+
+| Venue | Source of the marker | REST | Realtime |
+| --- | --- | --- | --- |
+| `extended` | native `info.tT`: `LIQUIDATION`, `DELEVERAGE` | yes | yes |
+| `lighterxyz` | native `info.type`: `liquidation`, `deleverage` (both observed lower-case on mainnet prints: REST, websocket snapshot and live updates). Stock sets the unified `type` from it on REST only; websocket trades have `type: null` | yes | yes |
+| `phoenix` | REST fill `info.instructionType: "LiquidateViaMarketOrder"`; the websocket `trades` stream carries no instruction type | yes | no |
+| every other venue | public prints carry no liquidation flag | never | never |
+
+A forced print can carry no price: Lighter reports a deleverage at `0.00` and gives only its size and notional. Such a print is returned with `"price": null` (REST and realtime); `amount`, `cost` (the venue's `usd_amount`) and `info` are unchanged, and the rest of the window is returned normally. Only marked prints are treated this way. An unmarked print is passed through as stock parsed it: a venue zero stays `0` (see the Binance zero-price caveat under the hosted deployment notes) and a price stock cannot parse is `null`.
+
+Lighter answers `{"code":200,"trades":null}` for a market with no print in its recent window; `fetchTrades` returns `[]` for it instead of `UPSTREAM_DATA_INVALID`. A body without the list is still an error.
+
+Nothing is inferred: Hyperliquid and TxFlow counterparty addresses, order types and sizes are not used to classify a print. Binance and Bybit publish liquidations on separate streams; use the `liquidations` channel for them.
+
 ### Fetch OHLCV (Snapshot)
 
 `POST /v1/fetchOHLCV`
@@ -262,7 +284,7 @@ The sixth cell may be `null` when the selected source has no volume. Price cells
 
 `GET /v1/ws`
 
-The websocket endpoint supports `trades`, `orderbook`, `ohlcv`, and `marketstats`. The first three use shared stock CCXT Pro acquisition; see the [realtime contract](#ccxt-realtime-contract). Statistics use shared stock REST calls plus Lighter Pro `watchTickers`. All statistics use the snapshot/delta contract below.
+The websocket endpoint supports `trades`, `orderbook`, `ohlcv`, `liquidations`, and `marketstats`. The first three use shared stock CCXT Pro acquisition; see the [realtime contract](#ccxt-realtime-contract). Statistics use shared stock REST calls plus Lighter Pro `watchTickers`. All statistics use the snapshot/delta contract below.
 
 Subscribe command:
 
@@ -336,6 +358,85 @@ Recommended client flow for trades:
 2. Open `GET /v1/ws` and subscribe to the same topic.
 3. Render live updates from `type="trades"` push messages.
 4. Use snapshot endpoints only for bootstrap/fallback, not high-frequency polling.
+
+### Realtime Liquidations Stream (WebSocket)
+
+One place to read forced executions, whatever the venue's own mechanism. A row exists only where the venue publishes a liquidation event or flags the print itself; nothing is inferred.
+
+Subscribe. `symbol` is omitted on a venue whose source is one stream for every market (Binance) and required everywhere else:
+
+```json
+{"op":"subscribe","channel":"liquidations","exchange":"binance"}
+{"op":"subscribe","channel":"liquidations","exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}
+{"op":"subscribe","channel":"liquidations","exchange":"extended","symbol":"[\"extended\",\"perp\",null,null,\"BTC-USD\"]"}
+```
+
+The acknowledgement carries the canonical topic; an all-market topic has `"symbol":"*"`. Unsubscribe with the same frame and `op: "unsubscribe"`. Duplicates return `alreadySubscribed`; an unsupported venue or product returns an `error` frame with code `INVALID_TOPIC` and the reason, before any upstream work.
+
+Delivery:
+
+1. `subscribed`.
+2. Exactly one `{"type":"liquidations","mode":"snapshot",...}` frame with the rows the shared topic still retains (at most 100, oldest first, possibly `[]`), so a viewer that joins between liquidations is not empty.
+3. `{"type":"liquidations","mode":"update",...}` frames with new rows only.
+
+**There is no durable history.** The retained rows live only in the shared topic: they start when its first viewer subscribes and are discarded when its last viewer leaves. A print the venue replays after a reconnect is recognised by its native id and not sent twice; venues without ids (Binance, Bybit) do not replay. `UPSTREAM_ERROR` means rows may have been missed while the source was down.
+
+```json
+{
+  "type": "liquidations",
+  "topic": {"exchange": "bybit", "symbol": "HYPE/USDT:USDT", "params": {}},
+  "mode": "update",
+  "data": [
+    {
+      "exchange": "bybit",
+      "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"HYPEUSDT\"]",
+      "exchangeMarketId": "HYPEUSDT",
+      "symbol": "HYPE/USDT",
+      "kind": "liquidation",
+      "side": "buy",
+      "positionSide": "short",
+      "price": 64.488,
+      "priceType": "bankruptcy",
+      "amount": 1.0,
+      "amountUnit": "base",
+      "amountCurrency": "HYPE",
+      "notional": 64.488,
+      "notionalCurrency": "USDT",
+      "timestamp": 1796856313889,
+      "datetime": "2026-12-09T22:45:13.889Z",
+      "id": null,
+      "info": {"T": 1796856313889, "s": "HYPEUSDT", "S": "Sell", "v": "1.00", "p": "64.488"}
+    }
+  ]
+}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `marketId`, `symbol` | Catalog identity and display symbol, as in `fetchMarkets` and statistics rows. Both are `null` when the venue reports a market the loaded catalog does not contain yet; `exchangeMarketId` is always the venue's own id |
+| `kind` | `liquidation`, or `deleverage` where the venue distinguishes auto-deleveraging |
+| `side` | Side of the forced order: `buy` or `sell` |
+| `positionSide` | The position it closed: a forced `sell` closes a `long`, a forced `buy` a `short`. `null` for `deleverage`, which reduces both counterparties |
+| `price`, `priceType` | `fill` (price of the flagged print), `averageFill` (average fill price of the liquidation order) or `bankruptcy` (bankruptcy price of the position, **not** an execution price). `price` is `null` when the venue publishes none: Lighter deleverage prints report `0.00`, and no price is derived from the notional |
+| `amount`, `amountUnit`, `amountCurrency` | Native quantity with its unit, qualified exactly like order-book amounts: `base` with the base currency, `contracts` where the venue counts contracts (no currency), `unknown` when the market is not in the catalog. Contracts are never relabelled base coins |
+| `notional`, `notionalCurrency` | Quote notional. Venue-supplied where the venue publishes one (Lighter `usd_amount`); otherwise `amount` at `price` only for a base quantity or a verified contract multiplier; `null` otherwise (Bybit inverse, unknown markets) |
+| `timestamp`, `datetime` | Exchange time of the event |
+| `id` | Native print id where the venue has one |
+| `info` | The venue's raw row |
+
+Per venue:
+
+| Venue | Topic | Upstream source (stock CCXT Pro) | Row semantics and limits |
+| --- | --- | --- | --- |
+| `binance` | all markets, `symbol` omitted; USD-M only | `watchLiquidationsForSymbols` → `!forceOrder@arr`, **one** subscription on its own stream slot | `price` = `ap` (average fill), `amount` = `z` (filled quantity; stock's `l` is only the last fill), `side` = order side `S`. Binance publishes at most the latest liquidation order per symbol per second, so rows and totals **undercount**. A `symbol` is rejected rather than widened; filter by `marketId` client-side. COIN-M (`category: inverse`) is rejected: its host answered the all-market stream with USDⓈ-M symbols when qualified |
+| `bybit` | per market, linear and inverse perpetuals/futures | `watchLiquidations` → `allLiquidation.{symbol}` on the category's shared public connection; retired with stock `unWatchTopics` without restarting other feeds | `price` = `p` (**bankruptcy** price), `amount` = `v` (executed size), `S` is the *position* side so `side` is its opposite. 500 ms batches; every row of a batch is delivered. Inverse `amountUnit` is `contracts` with `notional: null` |
+| `extended` | per market | the market's shared `publicTrades` stream; no second upstream stream | prints flagged `tT: LIQUIDATION` / `DELEVERAGE`; `price`/`amount` of the print, taker `side` |
+| `lighterxyz` | per perpetual market | the market's shared `trade/{market}` stream; no second upstream subscription | prints with native `type: liquidation` / `deleverage`; `notional` is the venue's `usd_amount`; a deleverage row has `price: null` |
+| `hyperliquid`, `aster`, `apex`, `bitfinex`, `kucoin`, `nado`, `txflow`, `perpl`, `phoenix`, `variational` | — | none | unsupported with a reason in `/v1/capabilities`. Hyperliquid publishes no public liquidation stream and does not flag prints |
+
+Bybit is per market by design. The venue has no all-market stream; `allLiquidation` exists only per symbol, and about 916 linear perpetuals do not fit one connection (the public connection accepts roughly 21,000 characters of subscription arguments; 916 topics of ~26 characters are ~24,000) or Ferris's own bound of 200 feeds per shared URL. A fixed "top N" set would silently omit markets, so the client names the markets it shows, each socket within its 200-subscription limit, and identical topics share one upstream subscription.
+
+On Extended and Lighter a `liquidations` viewer and a `trades` viewer of the same market share one feed: either may open it, and the stream closes when the last of them leaves.
 
 ### Realtime Order Book Stream (WebSocket)
 
@@ -589,7 +690,7 @@ Stock `loadMarkets` supplies catalog identity and `fetchTickers` supplies bulk o
 
 Funding is an exact hourly `decimalFraction` `estimate`. Payment/next-payment/exchange timestamps stay null: native `nextFundingRate` is a funding update, not a qualified payment time. An RFQ last price of zero is invalid, not permission to substitute mark or BBO. Numeric volume and OI report base/collateral units as documented below. Last-settled funding and history are unsupported.
 
-Shared 30-second polling and 90-second freshness apply. Failed catalogs retain known membership as incomplete; failures retain observations stale, and explicitly invalid scalars clear only their field. The missing-User-Agent HTTP 403 is fixed and BTC statistics passed with complete coverage; the separate stock WebSocket header limitation remains [CCXT-004](CCXT_KNOWN_ISSUES.md#ccxt-004). `EXTENDED_REST_BASE_URL` must end in `/api/v1`.
+Shared 30-second polling and 90-second freshness apply. Failed catalogs retain known membership as incomplete; failures retain observations stale, and explicitly invalid scalars clear only their field. The missing-User-Agent HTTP 403 is fixed and BTC statistics passed with complete coverage; the stock WebSocket 403 once tracked as CCXT-004 no longer occurs (realtime trades, books and candles verified live 2026-12-09). `EXTENDED_REST_BASE_URL` must end in `/api/v1`.
 
 ### Aster Market Statistics
 
@@ -693,7 +794,7 @@ Verification: public Apex HTTP snapshots and mixed live trades/books/candles/sta
 
 ### Market Statistics and Capabilities
 
-`GET /v1/capabilities` enumerates registered adapters without fetching upstream data. Hyperliquid, Binance, Bybit, Extended, Aster, Lighter, Apex, and Variational advertise statistics support; funding history remains unsupported everywhere. Runtime failures do not change capabilities.
+`GET /v1/capabilities` enumerates registered adapters without fetching upstream data. `features.realtime` has one entry per channel, including `liquidations`: `state` is `supported`, `partial` (reason `partial_support`: Binance, whose stream undercounts) or `unsupported`, and `message` states the source and its limits or the reason. `marketStats.fields` lists every statistics field per product, including `priceChange24h`. Hyperliquid, Binance, Bybit, Extended, Aster, Lighter, Apex, and Variational advertise statistics support; funding history remains unsupported everywhere. Runtime failures do not change capabilities.
 
 `POST /v1/fetchMarketStats`:
 
@@ -707,7 +808,7 @@ Omitted/null `marketIds` selects active perpetuals by default, or active spot/fu
 
 Response: `{timestamp, scope, markets, coverage}`. Scope contains canonical exchange/product params. Rows flatten catalog identity and add only requested `fields`. Coverage is `{expectedMarkets, returnedMarkets, enumerationComplete, sourceFailures}`. Cold all-market upstream failure returns HTTP 200 with no rows, null expected count, incomplete enumeration and explicit failures. Known membership survives failed/incomplete catalog loads. Variational retries one HTTP 429/5xx response using its bounded retry hint, and retains a last-good catalog/observation when a later refresh is rejected; retained fields preserve their original receipt times and become stale rather than disappearing. Transport failures do not erase an already-proven catalog. An adapter without statistics support returns 501 / `UNSUPPORTED_FEATURE`; ordinary errors use flat `{code,message}`.
 
-Each field is `{state,value,reason,exchangeTimestamp,receivedTimestamp,source}`. Funding/price values remain strings; `volume24h`/`openInterest` use the strict numeric schemas below. Sources identify the actual stock method, for example `bybit:ccxt:fetchTickers`, `binance:ccxt:fetchOpenInterest`, or `lighterxyz:ccxt:watchTickers`; catalog failures use `{exchange}:ccxt:loadMarkets`. Missing exchange timestamps stay null. Funding units and kinds remain venue-specific:
+Each field is `{state,value,reason,exchangeTimestamp,receivedTimestamp,source}`. The field names are `funding`, `lastSettledFunding`, `markPrice`, `indexPrice`, `lastPrice`, `volume24h`, `openInterest` and `priceChange24h`. Funding/price values remain strings; `volume24h`/`openInterest`/`priceChange24h` use the strict numeric schemas below. Sources identify the actual stock method, for example `bybit:ccxt:fetchTickers`, `binance:ccxt:fetchOpenInterest`, or `lighterxyz:ccxt:watchTickers`; catalog failures use `{exchange}:ccxt:loadMarkets`. Missing exchange timestamps stay null. Funding units and kinds remain venue-specific:
 
 ```json
 {"rate":"-0.0003","rateUnit":"percent","kind":"estimate","rateIntervalMs":3600000,"paymentIntervalMs":3600000,"paymentTimestamp":null,"nextPaymentTimestamp":null,"equivalents":{"oneHourPercent":"-0.0003","eightHourPercent":"-0.0024","oneDayPercent":"-0.0072","annualizedPercent":"-2.628"}}
@@ -760,6 +861,36 @@ No Ferris currency/contract conversion or missing-side price multiplication is p
 | Supported spot products | Base / quote from the venue ticker; Hyperliquid preserves quote-only volume | Not applicable |
 
 Primary field references: [Binance OI](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest), [Binance option contracts and units](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Exchange-Information), [option volume](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/24hr-Ticker-Price-Change-Statistics), [option OI](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Open-Interest), [Bybit OI units](https://bybit-exchange.github.io/docs/v5/market/open-interest), [Bybit option multiplier/quantity](https://www.bybit.com/en/learn/options/bybit-options-lesson-options-parameters-introduction), [Hyperliquid contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals), [Extended market statistics](https://api.docs.extended.exchange/#get-markets). These explain venue fields; the exact pinned stock mappings and unavailable members remain part of Ferris's contract.
+
+### 24h Price Change
+
+`fields.priceChange24h.value` is one object from one ticker observation:
+
+```json
+{"changePercent":5.771,"highPrice":51039.9,"lowPrice":46780.5,"openPrice":47504.6,"previousClosePrice":null}
+```
+
+All five member names are required and each is a nullable finite JSON number. `changePercent` is in **percent** (`5.771` means +5.771%), signed, of the last traded price against the price at the start of a rolling 24-hour window. `highPrice`/`lowPrice` are the highest and lowest trade price in that window, `openPrice` the price at its start, `previousClosePrice` the last trade before it. A member the venue does not publish is `null`; Ferris derives none of them (no percentage from open and last, no open from a percentage). A venue fraction is scaled to percent in exact decimal arithmetic. Malformed, nonfinite or negative members invalidate the field (`unavailable` / `invalid-upstream-value`); a zero price means no trade in the window and is published as `null`; a ticker with no qualified member is `unavailable` / `missing-upstream-row`. The field rides the ticker call each venue already makes for `lastPrice`/`volume24h`: **no additional upstream request**, same 30-second poll and 90-second freshness.
+
+| Venue/product | `changePercent` | `highPrice` / `lowPrice` | `openPrice` / `previousClosePrice` | Notes |
+| --- | --- | --- | --- | --- |
+| Binance spot, linear and inverse perpetual/future | `priceChangePercent` (percent) | `highPrice` / `lowPrice` | `openPrice` / `prevClosePrice` (spot only) | Rolling window; `exchangeTimestamp` is `closeTime` |
+| Binance option | — | — | — | `unsupported` / `option-ticker-window-is-not-rolling-24h`: the option ticker's window starts at the first trade it still remembers (days old on illiquid contracts) and its percentage is a fraction |
+| Bybit spot, linear and inverse perpetual/future | `price24hPcnt` × 100 | `highPrice24h` / `lowPrice24h` | `prevPrice24h` / null | |
+| Bybit option | null | `highPrice24h` / `lowPrice24h` | null / null | `change24h` has no qualified basis and is not published |
+| Hyperliquid perpetual and spot | null | null / null | `prevDayPx` / null | The venue publishes no percentage, high or low. Stock `percentage` is measured against a midpoint and is not published (`lastPrice` is unsupported for the same reason). `prevDayPx` was within 0.01% of the trade candle 24 hours earlier; the venue UI computes its change against `markPrice` |
+| Aster spot and perpetual | `priceChangePercent` (percent) | `highPrice` / `lowPrice` | `openPrice` / `prevClosePrice` when present | |
+| Lighter spot and perpetual | `daily_price_change` (percent) | `daily_price_high` / `daily_price_low` | null / null | From REST `fetchTickers`. The venue's reference was within 0.3% of the trade price exactly 24 hours earlier (bucketed window) |
+| Extended perpetual | `dailyPriceChangePercentage` × 100 | `dailyHigh` / `dailyLow` | null / null | |
+| Apex perpetual | `price24hPcnt` × 100 | `highPrice24h` / `lowPrice24h` | null / null | Stock passes this fraction through as `percentage` unscaled; Ferris reads the native member |
+| Bitfinex spot and perpetual | `DAILY_CHANGE_RELATIVE` × 100 | `HIGH` / `LOW` | null / null | |
+| KuCoin spot | `changeRate` × 100 | `high` / `low` | `open` / null | |
+| KuCoin perpetual and future | `priceChgPct` × 100 | `highPrice` / `lowPrice` | null / null | |
+| Nado spot and perpetual | `price_change_percent_24h` (percent) | null / null | null / null | |
+| Perpl perpetual | null | null / null | `prv` ("price 24h ago") / null | |
+| Variational, Phoenix, TxFlow | — | — | — | `unsupported`: Variational and Phoenix publish no 24h price statistics; TxFlow's are per-market only, with no bulk source |
+
+Each venue's window was checked on 2026-12-09 against its own candles 24 hours earlier, not taken from the member name.
 
 ### DefiLlama TVL
 
@@ -1047,6 +1178,15 @@ Realtime websocket fanout integration test (self-contained; spins up mock upstre
 cargo test --test realtime_ws
 ```
 
+Liquidations and forced-print markers. The first command is self-contained (Extended over `/v1/ws` and REST against a loopback fixture); the second covers the Binance and Bybit stock watchers against a loopback peer inside the crate, because their websocket URLs are not configurable from outside it; the last two talk to the real venues and are opt-in:
+
+```bash
+cargo test --test liquidations
+cargo test --lib liquidations
+cargo test --test liquidations live -- --ignored --nocapture
+cargo test --test liquidations stock_probe -- --ignored --nocapture
+```
+
 ## Release builds and Docker
 
 The release artifact is built from the committed `Cargo.lock`; dependencies are pinned to stock `ccxt`/`ccxt-pro` `4.5.85` with only the eight registered venue features enabled and default features disabled.
@@ -1096,8 +1236,9 @@ Extended header fix deployed 2026-10-03: public HTTPS health and catalog passed
 (326 active perpetuals), BTC statistics returned all six fields with complete
 coverage/no source failures, and REST books returned 20 bids/20 asks. Public
 Hyperliquid WSS delivered successive 20-level books after the restart. The running
-process executable and SHA-256 matched the new release. Stock Extended WebSocket
-header support remains a separate blocker; see [CCXT-004](CCXT_KNOWN_ISSUES.md#ccxt-004).
+process executable and SHA-256 matched the new release. At that time stock Extended
+WebSocket upgrades were rejected with 403 (CCXT-004); by 2026-12-09 they connect and
+deliver trades, books and candles, and capabilities advertise them.
 
 **Frontend caveat:** Binance's default `trade` stream can supply zero-price,
 zero-size rows (`info.p="0"`, `info.q="0"`, `info.X="NA"`, `info.st=1`), faithfully

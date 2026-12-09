@@ -18,6 +18,12 @@ use serde_json::Value as JsonValue;
 
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
+
+/// No stock liquidation watcher; nothing is inferred from trades.
+pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
+    crate::exchanges::ccxt::stream::LiquidationSource::Unsupported(
+        "no qualified public liquidation source: stock CCXT Pro 4.5.93 has no liquidation watcher for this venue and its public prints carry no liquidation flag",
+    );
 pub(in crate::exchanges::ccxt) fn allows(_channel: RealtimeChannel, key: &str) -> bool {
     key == "coin"
 }
@@ -44,6 +50,9 @@ pub(in crate::exchanges::ccxt) fn candle_cache_key(
 }
 pub(in crate::exchanges::ccxt) fn message_hash(spec: &LiveSpec) -> String {
     match spec.channel {
+        LiveChannel::Client(RealtimeChannel::Liquidations) => {
+            unreachable!("liquidations never own a feed on this venue")
+        }
         LiveChannel::Client(RealtimeChannel::Trades) => format!("trade:{}", spec.symbol),
         LiveChannel::Client(RealtimeChannel::OrderBook) => format!("orderbook:{}", spec.symbol),
         LiveChannel::Client(RealtimeChannel::Ohlcv) => format!(
@@ -87,6 +96,9 @@ impl Protocol for ApexControl {
             .as_str()
             .ok_or_else(|| ExchangeError::UpstreamData("missing Apex id2".into()))?;
         let topic = match spec.channel {
+            LiveChannel::Client(RealtimeChannel::Liquidations) => {
+                unreachable!("liquidations never own a feed on this venue")
+            }
             LiveChannel::Client(RealtimeChannel::Trades) => format!("recentlyTrade.H.{id}"),
             LiveChannel::Client(RealtimeChannel::OrderBook) => {
                 format!("orderBook{}.H.{id}", spec.depth.unwrap_or(25))

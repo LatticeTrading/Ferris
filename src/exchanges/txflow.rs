@@ -760,6 +760,10 @@ fn stats_row(m: &Market, ctx: Option<&wire::Ctx>) -> Result<MarketStatsRow, Exch
         unsupported("txflow-24h-volume-is-per-market-only-no-bulk-source"),
     );
     fields.insert(
+        PriceChange24h,
+        unsupported("txflow-24h-change-is-per-market-only-no-bulk-source"),
+    );
+    fields.insert(
         OpenInterest,
         match ctx.and_then(|c| c.open_interest).and_then(wire::float) {
             // Base units. Quote value is not published; not derived here.
@@ -891,6 +895,10 @@ impl MarketDataExchange for TxflowExchange {
                         Some(STATS_POLL.as_millis() as u64),
                     ),
                     "polls a local cache fed by one shared allAssetCtxs websocket subscription",
+                ),
+                liquidations: RealtimeCapability::unsupported(
+                    crate::models::CapabilityReason::VenueDataUnavailable,
+                    "TxFlow public trades carry no liquidation flag and there is no public liquidation stream; counterparty addresses are not used to infer one",
                 ),
             },
         }
@@ -1075,10 +1083,12 @@ impl MarketStatsSource for TxflowExchange {
             LastPrice,
             Volume24h,
             OpenInterest,
+            PriceChange24h,
         ]
         .into_iter()
         .map(|n| {
             let reason = match n {
+                PriceChange24h => Some("txflow-24h-change-is-per-market-only-no-bulk-source"),
                 LastSettledFunding => Some("txflow-publishes-no-public-market-funding-history"),
                 Volume24h => Some("txflow-24h-volume-is-per-market-only-no-bulk-source"),
                 _ => None,

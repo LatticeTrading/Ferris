@@ -127,6 +127,21 @@ pub(in crate::exchanges::ccxt) fn observe(
             row.receipt.map(|r| r.at),
         );
     }
+    if name == MarketStatsFieldName::PriceChange24h {
+        // Trading-pair ticker cells: [SYMBOL, BID, BID_SIZE, ASK, ASK_SIZE,
+        // DAILY_CHANGE, DAILY_CHANGE_RELATIVE, LAST_PRICE, VOLUME, HIGH, LOW].
+        // The relative change is a fraction of the last price 24h earlier.
+        let raw = get_value_k(value, "info");
+        let cell = |index: usize| raw.as_array().and_then(|cells| cells.get(index)).cloned();
+        return crate::exchanges::ccxt::statistics::fields::change_members(
+            source,
+            row.error,
+            row.receipt,
+            positive_integer(&get_value_k(value, "timestamp")),
+            cell(6).map(|value| (value, "100")),
+            [cell(9), cell(10), None, None],
+        );
+    }
     // Stock safe-number can conceal malformed source cells as null. The OI
     // parser also treats a 23-cell row as history; this endpoint is status only.
     let index = match name {
@@ -219,6 +234,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
             "stock-index-price-is-derivative-midpoint",
         ),
     ],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::CurrentUnclassified],
     hourly: false,
     percent: false,
@@ -227,6 +243,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     live: None,
     live_perp_fields: &[],
     limitations: &[
+        "price-change-24h-no-open-price",
         "funding-current-period-not-next-accrual",
         "funding-eight-hour-period",
         "open-interest-amount-is-contracts",

@@ -24,6 +24,12 @@ const VENUE: Venue = Venue::Hyperliquid;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Hyperliquid has no public source; liquidations are never inferred.
+pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
+    crate::exchanges::ccxt::stream::LiquidationSource::Unsupported(
+        "Hyperliquid publishes no public liquidation stream and does not flag liquidation prints; counterparty addresses are not used to infer one",
+    );
+
 /// Seeding stock markets skips fetch_hip3_markets, which normally builds this
 /// parser lookup. Preserve its native coin -> unified base/collateral mapping;
 /// otherwise coin_to_market_id silently assumes USDC (also for unsubscribe ACKs).
@@ -73,6 +79,9 @@ pub(in crate::exchanges::ccxt) fn subscription_params(
         RealtimeChannel::Trades => "trades",
         RealtimeChannel::OrderBook => "l2Book",
         RealtimeChannel::Ohlcv => "candle",
+        RealtimeChannel::Liquidations => {
+            unreachable!("Hyperliquid liquidations are rejected before preparation")
+        }
     });
     if let Some(timeframe) = timeframe {
         subscription["interval"] = json!(timeframe);
@@ -139,6 +148,9 @@ pub(in crate::exchanges::ccxt) fn candle_cache_key(
 
 pub(in crate::exchanges::ccxt) fn message_hash(spec: &LiveSpec) -> String {
     match spec.channel {
+        LiveChannel::Client(RealtimeChannel::Liquidations) => {
+            unreachable!("liquidations never own a feed on this venue")
+        }
         LiveChannel::Statistics => "tickers".to_string(),
         LiveChannel::Client(RealtimeChannel::Trades) => format!("trade:{}", spec.symbol),
         LiveChannel::Client(RealtimeChannel::OrderBook) => format!("orderbook:{}", spec.symbol),

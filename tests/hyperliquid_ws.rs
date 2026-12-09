@@ -550,6 +550,7 @@ fn kind(update: &RealtimeUpdate) -> &'static str {
         RealtimeUpdate::OrderBook(_) => "orderbook",
         RealtimeUpdate::Ohlcv(_) => "ohlcv",
         RealtimeUpdate::Statistics(_) => "statistics",
+        RealtimeUpdate::Liquidations(_) => "liquidations",
         RealtimeUpdate::Error(_) => "error",
     }
 }

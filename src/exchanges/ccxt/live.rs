@@ -1,7 +1,7 @@
 //! One current-thread runtime per actual stock URL; no stock Value crosses it.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{atomic::Ordering, Arc, LazyLock},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -12,15 +12,18 @@ use tokio::sync::{broadcast, oneshot, watch, Notify};
 
 use crate::{
     exchanges::traits::ExchangeError,
+    models::Liquidation,
     orderbook::{BookAmountMode, BookPolicy},
     realtime::{
-        DeliveryState, Publication, RealtimeChannel, RealtimeReceiver, RealtimeSubscription,
-        RealtimeUpdate, StatisticsRowUpdate, StatisticsUpdate,
+        DeliveryState, LiquidationBatch, Publication, RealtimeChannel, RealtimeReceiver,
+        RealtimeSubscription, RealtimeUpdate, StatisticsRowUpdate, StatisticsUpdate, UpdateFilter,
+        ALL_MARKETS,
     },
 };
 
 use super::{
     convert::{convert_book_to_depth, convert_candles, convert_trades},
+    liquidations::{self, LiquidationMarket},
     owner::CatalogSnapshot,
     stream::{
         control::{LiveEvent, UnsubscribeMode},
@@ -102,6 +105,41 @@ struct Feed {
     spec: Arc<LiveSpec>,
     sender: broadcast::Sender<Publication>,
     delivery: Arc<DeliveryState>,
+    /// Recent forced executions of this feed, for late joiners. Appending and
+    /// publishing, like snapshotting and attaching, happen under this lock, so
+    /// a joiner sees each row exactly once. Gone with the feed: not history.
+    liquidations: Mutex<VecDeque<Liquidation>>,
+}
+
+impl Feed {
+    /// Attach one viewer. `first` creates the feed's initial demand; a later
+    /// viewer fails to join a generation whose last viewer already left.
+    fn viewer(
+        &self,
+        changed: Arc<Notify>,
+        first: bool,
+        liquidations: bool,
+    ) -> Option<RealtimeReceiver> {
+        let retained = self.liquidations.lock();
+        let receiver = self.sender.subscribe();
+        let receiver = if first {
+            RealtimeReceiver::new(receiver, Arc::clone(&self.delivery), changed)
+        } else {
+            RealtimeReceiver::join(receiver, Arc::clone(&self.delivery), changed)?
+        };
+        Some(if liquidations {
+            receiver
+                .with_filter(UpdateFilter::Liquidations)
+                .with_initial(Some(Publication::new(RealtimeUpdate::Liquidations(
+                    Arc::new(LiquidationBatch {
+                        snapshot: true,
+                        rows: retained.iter().cloned().collect(),
+                    }),
+                ))))
+        } else {
+            receiver.with_filter(UpdateFilter::Market)
+        })
+    }
 }
 
 impl LiveHub {
@@ -114,6 +152,7 @@ impl LiveHub {
             topic,
             levels,
             client_key,
+            liquidations,
         } = prepared;
         let mode = BookAmountMode::parse(&topic.params)?;
         // Only book viewers bound the depth the owner has to convert.
@@ -131,7 +170,7 @@ impl LiveHub {
                 hub.owners.retain(|_, owner| !*owner.finished.borrow());
                 // A fixed Binance feed retains its allocated slot across viewers.
                 for owner in hub.owners.values() {
-                    if let Some(receiver) = owner.attach_existing(&spec.key) {
+                    if let Some(receiver) = owner.attach_existing(&spec.key, liquidations) {
                         return Ok(RealtimeSubscription {
                             key: client_key,
                             topic,
@@ -149,7 +188,7 @@ impl LiveHub {
                     spec.url.clone()
                 };
                 if let Some(owner) = hub.owners.get(&url) {
-                    if let Some(receiver) = owner.attach(Arc::clone(&spec))? {
+                    if let Some(receiver) = owner.attach(Arc::clone(&spec), liquidations)? {
                         return Ok(RealtimeSubscription {
                             key: client_key,
                             topic,
@@ -165,7 +204,8 @@ impl LiveHub {
                     let slot = spec
                         .slots
                         .and_then(|_| url.rsplit('/').next()?.parse().ok());
-                    let (owner, receiver) = UrlOwner::start(url.clone(), slot, Arc::clone(&spec))?;
+                    let (owner, receiver) =
+                        UrlOwner::start(url.clone(), slot, Arc::clone(&spec), liquidations)?;
                     hub.owners.insert(url, Arc::new(owner));
                     return Ok(RealtimeSubscription {
                         key: client_key,
@@ -215,10 +255,11 @@ impl UrlOwner {
         url: String,
         slot: Option<usize>,
         spec: Arc<LiveSpec>,
+        liquidations: bool,
     ) -> Result<(Self, RealtimeReceiver), ExchangeError> {
         let reservation = UrlReservation::acquire(&url)?;
         let changed = Arc::new(Notify::new());
-        let (feed, receiver) = new_feed(Arc::clone(&spec), Arc::clone(&changed));
+        let (feed, receiver) = new_feed(Arc::clone(&spec), Arc::clone(&changed), liquidations);
         let control = Arc::new(Mutex::new(Control {
             accepting: true,
             feeds: HashMap::from([(spec.key.clone(), feed)]),
@@ -256,20 +297,20 @@ impl UrlOwner {
         ))
     }
 
-    fn attach_existing(&self, key: &str) -> Option<RealtimeReceiver> {
+    fn attach_existing(&self, key: &str, liquidations: bool) -> Option<RealtimeReceiver> {
         let control = self.control.lock();
         if !control.accepting {
             return None;
         }
         let feed = control.feeds.get(key)?;
-        RealtimeReceiver::join(
-            feed.sender.subscribe(),
-            Arc::clone(&feed.delivery),
-            Arc::clone(&self.changed),
-        )
+        feed.viewer(Arc::clone(&self.changed), false, liquidations)
     }
 
-    fn attach(&self, spec: Arc<LiveSpec>) -> Result<Option<RealtimeReceiver>, ExchangeError> {
+    fn attach(
+        &self,
+        spec: Arc<LiveSpec>,
+        liquidations: bool,
+    ) -> Result<Option<RealtimeReceiver>, ExchangeError> {
         let mut control = self.control.lock();
         if !control.accepting {
             return Ok(None);
@@ -295,7 +336,7 @@ impl UrlOwner {
                 "stock CCXT cannot maintain these conflicting acquisitions at the same URL".into(),
             ));
         }
-        let (feed, receiver) = new_feed(spec, Arc::clone(&self.changed));
+        let (feed, receiver) = new_feed(spec, Arc::clone(&self.changed), liquidations);
         control.feeds.insert(feed.spec.key.clone(), feed);
         self.changed.notify_one();
         Ok(Some(receiver))
@@ -339,18 +380,22 @@ impl Drop for SessionThread {
     }
 }
 
-fn new_feed(spec: Arc<LiveSpec>, changed: Arc<Notify>) -> (Arc<Feed>, RealtimeReceiver) {
-    let (sender, receiver) = broadcast::channel(BROADCAST_CAPACITY);
-    let delivery = Arc::new(DeliveryState::default());
-    let receiver = RealtimeReceiver::new(receiver, Arc::clone(&delivery), changed);
-    (
-        Arc::new(Feed {
-            spec,
-            sender,
-            delivery,
-        }),
-        receiver,
-    )
+fn new_feed(
+    spec: Arc<LiveSpec>,
+    changed: Arc<Notify>,
+    liquidations: bool,
+) -> (Arc<Feed>, RealtimeReceiver) {
+    let (sender, _) = broadcast::channel(BROADCAST_CAPACITY);
+    let feed = Arc::new(Feed {
+        spec,
+        sender,
+        delivery: Arc::new(DeliveryState::default()),
+        liquidations: Mutex::new(VecDeque::new()),
+    });
+    let receiver = feed
+        .viewer(changed, true, liquidations)
+        .expect("the first viewer creates the demand");
+    (feed, receiver)
 }
 
 struct UrlReservation(String);
@@ -409,6 +454,38 @@ impl ActiveFeed {
             book_depth,
             ..Publication::at(self.epoch, update)
         });
+    }
+
+    /// Retain and publish forced executions. A print the venue replays (a
+    /// trade snapshot after reconnect) is recognised by its native id and not
+    /// published twice.
+    fn publish_liquidations(&self, rows: Vec<Liquidation>) {
+        let mut retained = self.feed.liquidations.lock();
+        let rows: Vec<Liquidation> = rows
+            .into_iter()
+            .filter(|row| {
+                row.id.is_none()
+                    || !retained.iter().any(|seen| {
+                        seen.id == row.id && seen.exchange_market_id == row.exchange_market_id
+                    })
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        for row in &rows {
+            if retained.len() == liquidations::RETAINED_ROWS {
+                retained.pop_front();
+            }
+            retained.push_back(row.clone());
+        }
+        let _ = self.feed.sender.send(Publication::at(
+            self.epoch,
+            RealtimeUpdate::Liquidations(Arc::new(LiquidationBatch {
+                snapshot: false,
+                rows,
+            })),
+        ));
     }
 
     fn invalidate(&mut self) {
@@ -819,6 +896,15 @@ async fn run_session(
             })
             .map(|rows| rows[2].clone())
             .unwrap_or(result);
+        // A settled liquidation hash carries stock's latest row only. It is
+        // the signal to read every unread row from the stock cache, exactly
+        // once: the unread count is cleared by the next append, not by a read.
+        if stock_liquidation_payload(&raw) {
+            match provider.new_liquidations() {
+                Ok(rows) => publish_stock_liquidations(&mut active, &rows),
+                Err(error) => break SessionExit::Reconnect(error),
+            }
+        }
         let cache_id = ccxt::value::get_value_k(&raw, "__cache_id").as_i64();
         let statistics_key = active
             .iter()
@@ -871,6 +957,7 @@ async fn run_session(
         // Convert only as deep as the deepest current viewer renders; the
         // stock book itself stays complete.
         let mut book_depth = usize::MAX;
+        let mut forced = Vec::new();
         let update = match spec.channel {
             LiveChannel::Client(RealtimeChannel::OrderBook) => {
                 let demanded = current.feed.delivery.depth.required();
@@ -894,7 +981,15 @@ async fn run_session(
             LiveChannel::Client(RealtimeChannel::Trades) => provider
                 .incremental(&spec, raw)
                 .and_then(|rows| convert_trades(spec.venue, rows, &spec.symbol))
-                .map(|rows| (!rows.is_empty()).then(|| RealtimeUpdate::Trades(Arc::new(rows)))),
+                .map(|rows| {
+                    if let Some(market) = &spec.liquidation {
+                        forced = liquidations::from_trades(spec.venue, market, &rows);
+                    }
+                    (!rows.is_empty()).then(|| RealtimeUpdate::Trades(Arc::new(rows)))
+                }),
+            // Stock settles this hash with the latest row only; every row was
+            // already read from the stock cache above.
+            LiveChannel::Client(RealtimeChannel::Liquidations) => Ok(None),
             LiveChannel::Client(RealtimeChannel::Ohlcv) => provider
                 .incremental(&spec, raw)
                 .and_then(convert_candles)
@@ -915,6 +1010,9 @@ async fn run_session(
             Ok(None) => {}
             Err(error) => break SessionExit::Reconnect(error),
         }
+        if !forced.is_empty() {
+            current.publish_liquidations(forced);
+        }
     };
     for current in active.values_mut() {
         current.invalidate();
@@ -925,6 +1023,61 @@ async fn run_session(
         provider.clear_feed(&retired.spec);
     }
     exit
+}
+
+/// A plain array of stock liquidation structures (`contracts` is unique to
+/// them among the payloads a market-data URL settles).
+fn stock_liquidation_payload(raw: &ccxt::Value) -> bool {
+    raw.as_array()
+        .and_then(|rows| rows.first())
+        .and_then(ccxt::Value::as_map)
+        .is_some_and(|row| row.contains_key("contracts") && row.contains_key("info"))
+}
+
+/// Route stock liquidation structures to the liquidation feeds of this URL: a
+/// per-market feed takes its own market's rows, the all-market feed takes all
+/// of them and resolves each against the shared catalog. A row for a market
+/// nobody watches is dropped; a malformed or unfilled row is skipped.
+fn publish_stock_liquidations(active: &mut HashMap<String, ActiveFeed>, rows: &[ccxt::Value]) {
+    if rows.is_empty() {
+        return;
+    }
+    for current in active.values_mut() {
+        let spec = Arc::clone(&current.feed.spec);
+        if spec.channel != LiveChannel::Client(RealtimeChannel::Liquidations) {
+            continue;
+        }
+        let catalog = spec.catalog.as_ref().map(|watch| watch.load());
+        let all_markets = spec.symbol == ALL_MARKETS;
+        let own_id = spec.market["id"].as_str().unwrap_or_default();
+        let batch: Vec<Liquidation> = rows
+            .iter()
+            .filter_map(|row| {
+                liquidations::from_stock(spec.venue, row, |native_id| {
+                    if let Some(market) = &spec.liquidation {
+                        return Some((**market).clone());
+                    }
+                    let snapshot = catalog.as_ref()?;
+                    snapshot
+                        .catalog
+                        .entries()
+                        .iter()
+                        .find(|entry| {
+                            entry.raw["contract"] == true
+                                && entry.market.identity.as_ref().is_some_and(|identity| {
+                                    identity.exchange_market_id == native_id
+                                })
+                        })
+                        .map(|entry| LiquidationMarket::new(spec.venue, entry, snapshot.timestamp))
+                })
+            })
+            .filter(|row| all_markets || row.exchange_market_id == own_id)
+            .collect();
+        if !batch.is_empty() {
+            current.ready = true;
+            current.publish_liquidations(batch);
+        }
+    }
 }
 
 /// Refresh conversion and liquidity semantics from the owned catalog. A changed

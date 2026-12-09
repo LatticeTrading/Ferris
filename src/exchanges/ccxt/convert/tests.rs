@@ -24,6 +24,129 @@ fn tick_size_respects_precision_mode() {
     assert_eq!(tick_size_from_precision(Some(f64::NAN), TICK_SIZE), None);
 }
 
+fn unified_trade(symbol: &str, kind: Option<&str>, info: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "info": info, "id": "1", "timestamp": 1_796_844_544_915u64,
+        "datetime": "2026-12-09T19:29:04.915Z", "symbol": symbol, "order": null,
+        "type": kind, "side": "sell", "takerOrMaker": null, "price": 0.18771,
+        "amount": 57.0, "cost": 10.69947, "fee": null,
+    })
+}
+
+#[test]
+fn forced_prints_are_marked_from_the_venues_own_trade_type_only() {
+    use crate::models::ForcedTradeKind::{Deleverage, Liquidation};
+    use serde_json::json;
+    // Lighter mainnet print (trade channel snapshot, 2026-12-09), reduced.
+    let lighter = json!({"trade_id": 43042850387u64, "type": "liquidation", "market_id": 46,
+        "size": "57.0", "price": "0.18771", "usd_amount": "10.699470",
+        "ask_account_id": 281474976616187u64, "bid_account_id": 281474976411358u64,
+        "is_maker_ask": false, "timestamp": 1_796_844_544_915u64,
+        "taker_position_size_before": "57.0", "taker_position_sign_changed": true});
+    let mut deleverage = lighter.clone();
+    deleverage["type"] = json!("deleverage");
+    let mut ordinary = lighter.clone();
+    ordinary["type"] = json!("trade");
+    let mut settlement = lighter.clone();
+    settlement["type"] = json!("market-settlement");
+    // Stock copies the native type through; the marker never replaces it.
+    let rows = json!([
+        unified_trade("LDO/USDC:USDC", Some("liquidation"), lighter),
+        unified_trade("LDO/USDC:USDC", Some("deleverage"), deleverage),
+        unified_trade("LDO/USDC:USDC", Some("trade"), ordinary),
+        unified_trade("LDO/USDC:USDC", Some("market-settlement"), settlement),
+        // Case matters: only the observed native spelling is recognised.
+        unified_trade(
+            "LDO/USDC:USDC",
+            Some("LIQUIDATION"),
+            json!({"type": "LIQUIDATION"})
+        ),
+    ]);
+    let trades = convert_trades(
+        Venue::Lighter,
+        ccxt::Value::from_json(&rows),
+        "LDO/USDC:USDC",
+    )
+    .unwrap();
+    assert_eq!(
+        trades.iter().map(|trade| trade.forced).collect::<Vec<_>>(),
+        vec![Some(Liquidation), Some(Deleverage), None, None, None]
+    );
+    let encoded = serde_json::to_value(&trades).unwrap();
+    assert_eq!(encoded[0]["forced"], "liquidation");
+    assert_eq!(encoded[0]["type"], "liquidation");
+    assert_eq!(encoded[1]["forced"], "deleverage");
+    assert!(encoded[2].get("forced").is_none());
+    assert_eq!(encoded[2]["type"], "trade");
+
+    // Extended `tT` (REST trades and the publicTrades stream share the row).
+    let extended = |kind: &str| {
+        unified_trade(
+            "BTC/USD:USD",
+            None,
+            json!({"i": 2130785936508719000u64, "m": "BTC-USD", "S": "SELL", "tT": kind,
+                "T": 1_796_853_930_009u64, "p": "49961", "q": "0.00165"}),
+        )
+    };
+    let rows = json!([
+        extended("LIQUIDATION"),
+        extended("DELEVERAGE"),
+        extended("TRADE"),
+        extended("liquidation"),
+    ]);
+    let trades = convert_trades(
+        Venue::Extended,
+        ccxt::Value::from_json(&rows),
+        "BTC/USD:USD",
+    )
+    .unwrap();
+    assert_eq!(
+        trades.iter().map(|trade| trade.forced).collect::<Vec<_>>(),
+        vec![Some(Liquidation), Some(Deleverage), None, None]
+    );
+    // Stock leaves the order type null for Extended; it stays null.
+    let encoded = serde_json::to_value(&trades).unwrap();
+    assert_eq!(encoded[0]["type"], serde_json::Value::Null);
+    assert_eq!(encoded[0]["forced"], "liquidation");
+
+    // A forced print whose venue price is zero has no price; an unmarked one
+    // is carried exactly as the venue sent it.
+    let mut zero_forced = extended("DELEVERAGE");
+    zero_forced["price"] = json!(0.0);
+    let mut zero_plain = extended("TRADE");
+    zero_plain["price"] = json!(0.0);
+    let trades = convert_trades(
+        Venue::Extended,
+        ccxt::Value::from_json(&json!([zero_forced, zero_plain])),
+        "BTC/USD:USD",
+    )
+    .unwrap();
+    assert_eq!(
+        (trades[0].forced, trades[0].price),
+        (Some(Deleverage), None)
+    );
+    assert_eq!(trades[0].amount, Some(57.0));
+    assert_eq!((trades[1].forced, trades[1].price), (None, Some(0.0)));
+
+    // A venue that does not flag its prints is never classified from a
+    // look-alike member, including Hyperliquid's counterparty addresses.
+    for venue in [
+        Venue::Hyperliquid,
+        Venue::Binance,
+        Venue::Bybit,
+        Venue::Aster,
+    ] {
+        let rows = json!([unified_trade(
+            "BTC/USDT:USDT",
+            Some("liquidation"),
+            json!({"tT": "LIQUIDATION", "type": "liquidation", "liquidation": true,
+                "users": ["0x0", "0x1"]}),
+        )]);
+        let trades = convert_trades(venue, ccxt::Value::from_json(&rows), "BTC/USDT:USDT").unwrap();
+        assert_eq!(trades[0].forced, None, "{venue:?}");
+    }
+}
+
 #[test]
 fn incomplete_or_nonfinite_candles_are_not_fabricated() {
     use ccxt::Value;

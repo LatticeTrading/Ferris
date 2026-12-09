@@ -38,6 +38,22 @@ pub(in crate::exchanges::ccxt) fn capabilities() -> crate::models::ExchangeDataC
     capabilities
 }
 
+/// Lighter's native trade `type` is `trade`, `liquidation`, `deleverage` or
+/// `market-settlement`. `liquidation` and `deleverage` were both observed,
+/// lower-case, on mainnet prints (2026-12-09: REST `recentTrades`, and the
+/// `trades` list of websocket snapshots and live updates). Stock sets the
+/// unified `type` from it on REST only; its websocket parser leaves `type`
+/// null, so the marker reads the raw member.
+pub(in crate::exchanges::ccxt) fn forced_trade(
+    info: &ccxt::Value,
+) -> Option<crate::models::ForcedTradeKind> {
+    match ccxt::value::get_value_k(info, "type").as_str()? {
+        "liquidation" => Some(crate::models::ForcedTradeKind::Liquidation),
+        "deleverage" => Some(crate::models::ForcedTradeKind::Deleverage),
+        _ => None,
+    }
+}
+
 pub(in crate::exchanges::ccxt) fn api(config: &Config) -> Result<JsonValue, ExchangeError> {
     Ok(json!({
         "root": config.lighter_rest_base_url,

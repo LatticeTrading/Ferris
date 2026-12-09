@@ -195,6 +195,31 @@ pub(in crate::exchanges::ccxt) fn observe(
                 ),
             }
         }
+        MarketStatsFieldName::PriceChange24h => {
+            crate::exchanges::ccxt::statistics::fields::change_field(
+                source,
+                ticker.row,
+                ticker.error,
+                ticker.receipt,
+                &if spot {
+                    crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                        percent: Some(("changeRate", "100")),
+                        high: Some("high"),
+                        low: Some("low"),
+                        open: Some("open"),
+                        ..Default::default()
+                    }
+                } else {
+                    crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                        percent: Some(("priceChgPct", "100")),
+                        high: Some("highPrice"),
+                        low: Some("lowPrice"),
+                        ..Default::default()
+                    }
+                },
+                true,
+            )
+        }
         _ => not_requested_pair(),
     }
 }
@@ -242,6 +267,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
         MarketStatsFieldName::LastSettledFunding,
         "last-settlement-not-provided",
     )],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::Estimate],
     hourly: false,
     percent: false,
@@ -250,6 +276,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     live: None,
     live_perp_fields: &[],
     limitations: &[
+        "price-change-24h-contracts-no-open-price",
         "funding-next-period-estimate",
         "open-interest-amount-is-native-contracts",
         "contract-volume-in-native-units",

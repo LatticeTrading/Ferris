@@ -74,6 +74,21 @@ pub(in crate::exchanges::ccxt) fn observe(
             "daily_base_token_volume",
             "daily_quote_token_volume",
         ),
+        MarketStatsFieldName::PriceChange24h => {
+            crate::exchanges::ccxt::statistics::fields::change_field(
+                LIGHTER_TICKERS,
+                ticker.row,
+                ticker.error,
+                ticker.receipt,
+                &crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                    percent: Some(("daily_price_change", "1")),
+                    high: Some("daily_price_high"),
+                    low: Some("daily_price_low"),
+                    ..Default::default()
+                },
+                false,
+            )
+        }
         MarketStatsFieldName::Funding
         | MarketStatsFieldName::LastSettledFunding
         | MarketStatsFieldName::MarkPrice
@@ -265,6 +280,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     catalog_source: "lighterxyz:ccxt:loadMarkets",
     products: &[Spot, Perp],
     unsupported: &[],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::Estimate, FundingKind::Settled],
     hourly: true,
     percent: true,
@@ -293,6 +309,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
         MarketStatsFieldName::OpenInterest,
     ],
     limitations: &[
+        "price-change-24h-via-stock-fetchTickers-no-open-price",
         "funding-prices-via-stock-watchTickers",
         "open-interest-two-sided-USDC-value-only-via-stock-watchTickers",
     ],

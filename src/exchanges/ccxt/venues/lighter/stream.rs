@@ -29,6 +29,11 @@ const VENUE: Venue = Venue::Lighter;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = false;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Lighter flags its public prints (`type`); the trades stream is the source.
+pub(in crate::exchanges::ccxt) const LIQUIDATIONS:
+    crate::exchanges::ccxt::stream::LiquidationSource =
+    crate::exchanges::ccxt::stream::LiquidationSource::TradePrints;
+
 pub(in crate::exchanges::ccxt) fn allows(_channel: RealtimeChannel, key: &str) -> bool {
     match key {
         "marketId" | "market_id" => true,
@@ -67,6 +72,9 @@ pub(in crate::exchanges::ccxt) fn candle_cache_key(
 
 pub(in crate::exchanges::ccxt) fn message_hash(spec: &LiveSpec) -> String {
     match spec.channel {
+        LiveChannel::Client(RealtimeChannel::Liquidations) => {
+            unreachable!("liquidations never own a feed on this venue")
+        }
         LiveChannel::Statistics => "tickers".to_string(),
         LiveChannel::Client(RealtimeChannel::Trades) => format!("trade::{}", spec.symbol),
         LiveChannel::Client(RealtimeChannel::OrderBook) => format!("orderbook::{}", spec.symbol),
@@ -147,6 +155,7 @@ pub(in crate::exchanges::ccxt) async fn prepare_statistics(
         slots: None,
         catalog: Some(Arc::clone(&watch)),
         book_catalog: None,
+        liquidation: None,
         config: config.clone(),
         candle_cache_key: None,
     };
@@ -162,5 +171,6 @@ pub(in crate::exchanges::ccxt) async fn prepare_statistics(
         },
         levels: 0,
         client_key: key,
+        liquidations: false,
     })
 }

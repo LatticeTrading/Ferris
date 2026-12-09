@@ -179,6 +179,22 @@ pub(in crate::exchanges::ccxt) fn observe(
             base,
             quote,
         ),
+        MarketStatsFieldName::PriceChange24h => {
+            crate::exchanges::ccxt::statistics::fields::change_field(
+                ASTER_TICKERS,
+                ticker.row,
+                ticker.error,
+                ticker.receipt,
+                &crate::exchanges::ccxt::statistics::fields::ChangeKeys {
+                    percent: Some(("priceChangePercent", "1")),
+                    high: Some("highPrice"),
+                    low: Some("lowPrice"),
+                    open: Some("openPrice"),
+                    previous_close: Some("prevClosePrice"),
+                },
+                false,
+            )
+        }
         MarketStatsFieldName::OpenInterest | MarketStatsFieldName::LastSettledFunding => {
             not_requested_pair()
         }
@@ -200,6 +216,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
             "stock-method-not-supported",
         ),
     ],
+    unsupported_products: &[],
     funding_kinds: &[FundingKind::Estimate],
     hourly: false,
     percent: false,

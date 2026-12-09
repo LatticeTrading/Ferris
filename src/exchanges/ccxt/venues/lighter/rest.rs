@@ -63,7 +63,17 @@ pub(in crate::exchanges::ccxt) async fn trades(
         )
         .await
         .map_err(|error| exchange_error(VENUE, error))?;
-    shared_rest::parse_trades(VENUE, provider, market, get_value_k(&result, "trades")).await
+    // `{"code":200,"trades":null}` is the venue's answer for a market with no
+    // print in its recent window (observed on mainnet for idle markets): an
+    // empty window. A response without the member stays malformed.
+    let explicit_null = result
+        .as_map()
+        .is_some_and(|body| body.get("trades").is_some_and(Value::is_null));
+    if explicit_null && get_value_k(&result, "code").as_i64() == Some(200) {
+        return Ok(Value::from(Vec::<Value>::new()));
+    }
+    let rows = get_value_k(&result, "trades");
+    shared_rest::parse_trades(VENUE, provider, market, rows).await
 }
 
 pub(in crate::exchanges::ccxt) fn candle_params(
