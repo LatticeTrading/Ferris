@@ -1221,7 +1221,7 @@ async fn ws_unsubscribe(socket: &mut StatsSocket, topic: &Value) {
     ws_send(socket, stats_command("unsubscribe", topic)).await;
     assert_eq!(
         ws_next(socket).await,
-        json!({"type":"unsubscribed","op":"unsubscribe","topic":topic})
+        json!({"type":"unsubscribed","op":"unsubscribe","channel":"marketstats","topic":topic})
     );
 }
 
@@ -1424,7 +1424,7 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
     ws_send(&mut btc_socket, stats_command("subscribe", &duplicate)).await;
     assert_eq!(
         ws_next(&mut btc_socket).await,
-        json!({"type":"alreadySubscribed","op":"subscribe","topic":selected.topic})
+        json!({"type":"alreadySubscribed","op":"subscribe","channel":"marketstats","topic":selected.topic})
     );
     ws_ping(&mut btc_socket).await;
     ws_disconnect(all_socket).await;
@@ -1808,7 +1808,7 @@ async fn market_stats_ws_classifies_errors_and_limits_distinct_connection_topics
     ws_send(&mut socket, stats_command("subscribe", &duplicate)).await;
     assert_eq!(
         ws_next(&mut socket).await,
-        json!({"type":"alreadySubscribed","op":"subscribe","topic":first.topic})
+        json!({"type":"alreadySubscribed","op":"subscribe","channel":"marketstats","topic":first.topic})
     );
     ws_ping(&mut socket).await;
     ws_error(
@@ -1899,7 +1899,7 @@ async fn market_stats_ws_cold_all_market_failure_recovers_without_selected_lease
     ws_send(&mut all_socket, stats_command("subscribe", &duplicate)).await;
     assert_eq!(
         ws_next(&mut all_socket).await,
-        json!({"type":"alreadySubscribed","op":"subscribe","topic":all.topic})
+        json!({"type":"alreadySubscribed","op":"subscribe","channel":"marketstats","topic":all.topic})
     );
     ws_ping(&mut all_socket).await;
     ws_error(

@@ -562,22 +562,54 @@ struct MarketStatsClientSubscription {
     forward_task: JoinHandle<()>,
 }
 
+/// `channel` and `topic` say which command an error answers. They are present
+/// whenever the command named a channel Ferris knows: `topic` is the canonical
+/// topic once one exists, otherwise the topic members exactly as the client
+/// sent them. Both are omitted for a frame that is not a command at all.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WsErrorMessage {
+struct WsErrorMessage<'a, T: Serialize> {
     #[serde(rename = "type")]
     message_type: &'static str,
     code: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    topic: Option<&'a T>,
 }
 
+/// `channel` tells apart the acknowledgements of two channels that share a
+/// topic (a market's `trades` and `liquidations`).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WsAckMessage<'a, T: Serialize> {
     #[serde(rename = "type")]
     message_type: &'static str,
     op: &'static str,
+    channel: &'static str,
     topic: &'a T,
+}
+
+const MARKET_STATS_CHANNEL: &str = "marketstats";
+
+/// A command that could not be parsed, with as much of its identity as was
+/// readable so the client can tell which request was refused.
+#[derive(Debug)]
+struct CommandError {
+    message: String,
+    channel: Option<&'static str>,
+    topic: Option<Value>,
+}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            channel: None,
+            topic: None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -771,7 +803,13 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
                 let command = match parse_stream_command(&text) {
                     Ok(command) => command,
                     Err(err) => {
-                        if !send_ws_error(&outgoing_sender, "INVALID_COMMAND", err) {
+                        if !send_error_frame(
+                            &outgoing_sender,
+                            "INVALID_COMMAND",
+                            err.message,
+                            err.channel,
+                            err.topic.as_ref(),
+                        ) {
                             force_close.store(true, Ordering::Release);
                             break;
                         }
@@ -838,11 +876,11 @@ async fn handle_stream_command(
         ParsedStreamCommand::SubscribeMarketStats(request) => {
             let topic = match state.market_stats.normalize_request(request.clone()) {
                 Ok(topic) => topic,
-                Err(error) => return send_stats_error(outgoing_sender, error),
+                Err(error) => return send_stats_error(outgoing_sender, &request, error),
             };
             let key = match projection_key(&topic) {
                 Ok(key) => key,
-                Err(error) => return send_stats_error(outgoing_sender, error),
+                Err(error) => return send_stats_error(outgoing_sender, &topic, error),
             };
             if let Some(existing) = stats_subscriptions.get(&key) {
                 return send_ws_json(
@@ -850,13 +888,16 @@ async fn handle_stream_command(
                     &WsAckMessage {
                         message_type: "alreadySubscribed",
                         op: "subscribe",
+                        channel: MARKET_STATS_CHANNEL,
                         topic: &existing.topic,
                     },
                 );
             }
             if stats_subscriptions.len() >= 16 {
-                return send_ws_error(
+                return send_topic_error(
                     outgoing_sender,
+                    MARKET_STATS_CHANNEL,
+                    &topic,
                     "SUBSCRIPTION_LIMIT",
                     "at most 16 statistics subscriptions are allowed per connection",
                 );
@@ -867,13 +908,14 @@ async fn handle_stream_command(
             };
             let subscription = match result {
                 Ok(subscription) => subscription,
-                Err(error) => return send_stats_error(outgoing_sender, error),
+                Err(error) => return send_stats_error(outgoing_sender, &topic, error),
             };
             if !send_ws_json(
                 outgoing_sender,
                 &WsAckMessage {
                     message_type: "subscribed",
                     op: "subscribe",
+                    channel: MARKET_STATS_CHANNEL,
                     topic: &subscription.topic,
                 },
             ) {
@@ -904,17 +946,19 @@ async fn handle_stream_command(
         }
         ParsedStreamCommand::UnsubscribeMarketStats(request) => {
             // Canonicalize syntax/scope only: vanished identities must remain unsubscribable.
-            let topic = match state.market_stats.normalize_request(request) {
+            let topic = match state.market_stats.normalize_request(request.clone()) {
                 Ok(topic) => topic,
-                Err(error) => return send_stats_error(outgoing_sender, error),
+                Err(error) => return send_stats_error(outgoing_sender, &request, error),
             };
             let key = match projection_key(&topic) {
                 Ok(key) => key,
-                Err(error) => return send_stats_error(outgoing_sender, error),
+                Err(error) => return send_stats_error(outgoing_sender, &topic, error),
             };
             let Some(existing) = stats_subscriptions.remove(&key) else {
-                return send_ws_error(
+                return send_topic_error(
                     outgoing_sender,
+                    MARKET_STATS_CHANNEL,
+                    &topic,
                     "NOT_SUBSCRIBED",
                     "topic is not currently subscribed on this connection",
                 );
@@ -927,6 +971,7 @@ async fn handle_stream_command(
                 &WsAckMessage {
                     message_type: "unsubscribed",
                     op: "unsubscribe",
+                    channel: MARKET_STATS_CHANNEL,
                     topic: &existing.topic,
                 },
             )
@@ -950,7 +995,13 @@ async fn handle_stream_command(
             let prepared = match prepared {
                 Ok(prepared) => prepared,
                 Err(err) => {
-                    return send_ws_error(outgoing_sender, "INVALID_TOPIC", err.to_string());
+                    return send_topic_error(
+                        outgoing_sender,
+                        channel.as_str(),
+                        &request_topic,
+                        "INVALID_TOPIC",
+                        err.to_string(),
+                    );
                 }
             };
 
@@ -962,13 +1013,16 @@ async fn handle_stream_command(
                     &WsAckMessage {
                         message_type: "alreadySubscribed",
                         op: "subscribe",
+                        channel: channel.as_str(),
                         topic: &existing.topic,
                     },
                 );
             }
             if subscriptions.len() >= CLIENT_REALTIME_SUBSCRIPTION_LIMIT {
-                return send_ws_error(
+                return send_topic_error(
                     outgoing_sender,
+                    channel.as_str(),
+                    &request_topic,
                     "SUBSCRIPTION_LIMIT",
                     "at most 200 realtime subscriptions are allowed per connection",
                 );
@@ -981,7 +1035,13 @@ async fn handle_stream_command(
             let subscription = match subscription {
                 Ok(subscription) => subscription,
                 Err(err) => {
-                    return send_ws_error(outgoing_sender, "SUBSCRIBE_FAILED", err.to_string());
+                    return send_topic_error(
+                        outgoing_sender,
+                        channel.as_str(),
+                        &request_topic,
+                        "SUBSCRIBE_FAILED",
+                        err.to_string(),
+                    );
                 }
             };
 
@@ -998,6 +1058,7 @@ async fn handle_stream_command(
                 &WsAckMessage {
                     message_type: "subscribed",
                     op: "subscribe",
+                    channel: channel.as_str(),
                     topic: &topic,
                 },
             ) {
@@ -1008,6 +1069,7 @@ async fn handle_stream_command(
             }
 
             let forward_task = spawn_realtime_forwarder(
+                channel,
                 topic.clone(),
                 levels_limit,
                 receiver,
@@ -1031,12 +1093,22 @@ async fn handle_stream_command(
             let client_key =
                 match client_key_for_unsubscribe(state, channel, &topic, subscriptions).await {
                     Ok(client_key) => client_key,
-                    Err(err) => return send_ws_error(outgoing_sender, "INVALID_TOPIC", err),
+                    Err(err) => {
+                        return send_topic_error(
+                            outgoing_sender,
+                            channel.as_str(),
+                            &topic,
+                            "INVALID_TOPIC",
+                            err,
+                        )
+                    }
                 };
 
             let Some(existing) = subscriptions.remove(&client_key) else {
-                return send_ws_error(
+                return send_topic_error(
                     outgoing_sender,
+                    channel.as_str(),
+                    &topic,
                     "NOT_SUBSCRIBED",
                     "topic is not currently subscribed on this connection",
                 );
@@ -1052,6 +1124,7 @@ async fn handle_stream_command(
                 &WsAckMessage {
                     message_type: "unsubscribed",
                     op: "unsubscribe",
+                    channel: channel.as_str(),
                     topic: &existing.topic,
                 },
             )
@@ -1108,6 +1181,7 @@ fn orderbook_view(orderbook: &CcxtOrderBook, levels_limit: usize) -> WsOrderBook
 /// One forwarder over the RAII receiver: it owns this viewer's demand, and
 /// dropping it (abort/unsubscribe/disconnect) removes exactly this viewer.
 fn spawn_realtime_forwarder(
+    channel: RealtimeChannel,
     topic: RealtimeTopic,
     levels_limit: usize,
     mut receiver: RealtimeReceiver,
@@ -1209,9 +1283,13 @@ fn spawn_realtime_forwarder(
                         }
                         // Source lifecycle error: surface it as a WS error envelope and
                         // never invent a successful update.
-                        RealtimeUpdate::Error(error) => {
-                            send_ws_error(&outgoing_sender, "UPSTREAM_ERROR", error.to_string())
-                        }
+                        RealtimeUpdate::Error(error) => send_topic_error(
+                            &outgoing_sender,
+                            channel.as_str(),
+                            &topic,
+                            "UPSTREAM_ERROR",
+                            error.to_string(),
+                        ),
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => send_ws_json(
@@ -1276,7 +1354,7 @@ fn data_frame(kind: &str, topic_json: &str, data: &str) -> String {
     frame
 }
 
-fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, String> {
+fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, CommandError> {
     let command = serde_json::from_str::<ClientStreamCommand>(payload)
         .map_err(|err| format!("invalid JSON command: {err}"))?;
 
@@ -1290,22 +1368,31 @@ fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, String> {
                 .trim()
                 .to_ascii_lowercase();
 
-            if channel_value == "marketstats" {
-                if command
-                    .symbol
-                    .as_deref()
-                    .is_some_and(|symbol| !symbol.is_empty())
-                {
-                    return Err("marketstats uses marketIds, not symbol".to_string());
-                }
+            if channel_value == MARKET_STATS_CHANNEL {
                 let mut value = serde_json::json!({
                     "marketIds": command.market_ids, "fields": command.fields, "params": command.params,
                 });
                 if let Some(exchange) = command.exchange {
                     value["exchange"] = Value::String(exchange);
                 }
-                let request = serde_json::from_value(value)
-                    .map_err(|error| format!("invalid statistics command: {error}"))?;
+                let refused = |message: String, topic: Value| CommandError {
+                    message,
+                    channel: Some(MARKET_STATS_CHANNEL),
+                    topic: Some(topic),
+                };
+                if command
+                    .symbol
+                    .as_deref()
+                    .is_some_and(|symbol| !symbol.is_empty())
+                {
+                    return Err(refused(
+                        "marketstats uses marketIds, not symbol".to_string(),
+                        value,
+                    ));
+                }
+                let request = serde_json::from_value(value.clone()).map_err(|error| {
+                    refused(format!("invalid statistics command: {error}"), value)
+                })?;
                 return Ok(if op == "subscribe" {
                     ParsedStreamCommand::SubscribeMarketStats(request)
                 } else {
@@ -1320,15 +1407,25 @@ fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, String> {
             } else {
                 return Err(format!(
                     "unsupported channel `{channel_value}`; supported channels: `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`"
-                ));
+                )
+                .into());
             };
 
+            // No canonical topic exists for a refused one: echo what was sent.
+            let sent = serde_json::json!({
+                "exchange": command.exchange, "symbol": command.symbol, "params": command.params,
+            });
             let topic = RealtimeTopic::for_channel(
                 channel,
                 command.exchange,
                 command.symbol,
                 command.params,
-            )?;
+            )
+            .map_err(|message| CommandError {
+                message,
+                channel: Some(channel.as_str()),
+                topic: Some(sent),
+            })?;
 
             if op == "subscribe" {
                 Ok(ParsedStreamCommand::Subscribe { channel, topic })
@@ -1338,7 +1435,8 @@ fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, String> {
         }
         other => Err(format!(
             "unsupported op `{other}`; expected `subscribe`, `unsubscribe`, or `ping`"
-        )),
+        )
+        .into()),
     }
 }
 
@@ -1352,20 +1450,52 @@ fn ws_message_to_text(message: Message) -> Result<Option<String>, String> {
     }
 }
 
-fn send_stats_error(outgoing_sender: &Sender<Message>, error: ApiError) -> bool {
+fn send_stats_error<T: Serialize>(
+    outgoing_sender: &Sender<Message>,
+    topic: &T,
+    error: ApiError,
+) -> bool {
     let code = match &error {
         ApiError::Validation(_) => "INVALID_TOPIC",
         ApiError::UnsupportedExchange(_) => "UNSUPPORTED_EXCHANGE",
         ApiError::UnsupportedFeature(_) => "UNSUPPORTED_FEATURE",
         ApiError::Exchange(_) => "SUBSCRIBE_FAILED",
     };
-    send_ws_error(outgoing_sender, code, error.to_string())
+    send_topic_error(
+        outgoing_sender,
+        MARKET_STATS_CHANNEL,
+        topic,
+        code,
+        error.to_string(),
+    )
 }
 
+/// An error that answers no identifiable command.
 fn send_ws_error(
     outgoing_sender: &Sender<Message>,
     code: &'static str,
     message: impl Into<String>,
+) -> bool {
+    send_error_frame(outgoing_sender, code, message, None, None::<&Value>)
+}
+
+/// An error about one channel's topic.
+fn send_topic_error<T: Serialize>(
+    outgoing_sender: &Sender<Message>,
+    channel: &'static str,
+    topic: &T,
+    code: &'static str,
+    message: impl Into<String>,
+) -> bool {
+    send_error_frame(outgoing_sender, code, message, Some(channel), Some(topic))
+}
+
+fn send_error_frame<T: Serialize>(
+    outgoing_sender: &Sender<Message>,
+    code: &'static str,
+    message: impl Into<String>,
+    channel: Option<&'static str>,
+    topic: Option<&T>,
 ) -> bool {
     send_ws_json(
         outgoing_sender,
@@ -1373,6 +1503,8 @@ fn send_ws_error(
             message_type: "error",
             code,
             message: message.into(),
+            channel,
+            topic,
         },
     )
 }
@@ -1458,6 +1590,117 @@ mod tests {
         // The owned source book stays full-depth; only the view is truncated.
         assert_eq!(source.bids.len(), 30);
         assert_eq!(source.asks.len(), 30);
+    }
+
+    #[test]
+    fn control_frames_name_their_channel_and_keep_every_existing_member() {
+        let topic = RealtimeTopic::from_client_request(
+            Some("extended".to_string()),
+            Some("BTC/USDC:USDC".to_string()),
+            json!({}),
+        )
+        .unwrap();
+        let wire = json!({"exchange": "extended", "symbol": "BTC/USDC:USDC", "params": {}});
+        for (message_type, op) in [
+            ("subscribed", "subscribe"),
+            ("alreadySubscribed", "subscribe"),
+            ("unsubscribed", "unsubscribe"),
+        ] {
+            for channel in [RealtimeChannel::Trades, RealtimeChannel::Liquidations] {
+                assert_eq!(
+                    serde_json::to_value(WsAckMessage {
+                        message_type,
+                        op,
+                        channel: channel.as_str(),
+                        topic: &topic,
+                    })
+                    .unwrap(),
+                    json!({"type": message_type, "op": op, "channel": channel.as_str(), "topic": wire})
+                );
+            }
+        }
+        assert_eq!(
+            serde_json::to_value(WsErrorMessage {
+                message_type: "error",
+                code: "UPSTREAM_ERROR",
+                message: "lost".to_string(),
+                channel: Some(RealtimeChannel::Liquidations.as_str()),
+                topic: Some(&topic),
+            })
+            .unwrap(),
+            json!({"type": "error", "code": "UPSTREAM_ERROR", "message": "lost",
+                "channel": "liquidations", "topic": wire})
+        );
+        // An error that answers no command is exactly the frame it was before.
+        assert_eq!(
+            serde_json::to_value(WsErrorMessage {
+                message_type: "error",
+                code: "INVALID_MESSAGE",
+                message: "bad".to_string(),
+                channel: None,
+                topic: None::<&Value>,
+            })
+            .unwrap(),
+            json!({"type": "error", "code": "INVALID_MESSAGE", "message": "bad"})
+        );
+    }
+
+    #[test]
+    fn refused_commands_report_the_channel_and_topic_they_named() {
+        let refused = |command: Value| match parse_stream_command(&command.to_string()) {
+            Err(error) => (error.channel, error.topic),
+            Ok(_) => panic!("{command} must be refused"),
+        };
+        // Aliases resolve to the canonical channel name; the topic is echoed
+        // as sent because no canonical one exists.
+        assert_eq!(
+            refused(json!({"op": "subscribe", "channel": "order_book", "exchange": "Bybit"})),
+            (
+                Some("orderbook"),
+                Some(json!({"exchange": "Bybit", "symbol": null, "params": null}))
+            )
+        );
+        assert_eq!(
+            refused(
+                json!({"op": "unsubscribe", "channel": "liquidations", "symbol": "BTC", "params": []})
+            ),
+            (
+                Some("liquidations"),
+                Some(json!({"exchange": null, "symbol": "BTC", "params": []}))
+            )
+        );
+        assert_eq!(
+            refused(
+                json!({"op": "subscribe", "channel": "marketstats", "exchange": "bybit", "symbol": "BTC"})
+            ),
+            (
+                Some("marketstats"),
+                Some(
+                    json!({"exchange": "bybit", "marketIds": null, "fields": null, "params": null})
+                )
+            )
+        );
+        assert_eq!(
+            refused(json!({"op": "subscribe", "channel": "marketstats", "fields": ["unknown"]})),
+            (
+                Some("marketstats"),
+                Some(json!({"marketIds": null, "fields": ["unknown"], "params": null}))
+            )
+        );
+        // Nothing can be attributed to an unknown channel, op or non-command.
+        for command in [
+            json!({"op": "subscribe", "channel": "funding", "symbol": "BTC"}),
+            json!({"op": "resubscribe", "channel": "trades", "symbol": "BTC"}),
+            json!("not a command object"),
+        ] {
+            assert_eq!(refused(command), (None, None));
+        }
+        // A liquidations topic may omit its symbol; trades may not.
+        assert!(parse_stream_command(r#"{"op":"subscribe","channel":"liquidations"}"#).is_ok());
+        assert_eq!(
+            refused(json!({"op": "subscribe", "channel": "trades"})).0,
+            Some("trades")
+        );
     }
 
     #[test]

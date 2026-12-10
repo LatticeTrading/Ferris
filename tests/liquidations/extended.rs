@@ -212,8 +212,8 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
     // --- One socket, both channels, one upstream stream. -------------------
     let mut first = connect().await;
     send(&mut first, command("subscribe", "trades")).await;
-    let ack = next(&mut first).await;
-    assert_eq!(ack["type"], "subscribed", "{ack}");
+    let trades_ack = next(&mut first).await;
+    assert_eq!(trades_ack["type"], "subscribed", "{trades_ack}");
     send(&mut first, command("subscribe", "liquidations")).await;
     let ack = next(&mut first).await;
     assert_eq!(ack["type"], "subscribed", "{ack}");
@@ -222,13 +222,26 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
         topic,
         json!({"exchange": "extended", "symbol": "BTC/USDC:USDC", "params": {}})
     );
+    // The two channels share this topic: only `channel` tells their
+    // acknowledgements apart, and nothing else was added to the frame.
+    assert_eq!(
+        trades_ack,
+        json!({"type": "subscribed", "op": "subscribe", "channel": "trades", "topic": topic})
+    );
+    assert_eq!(
+        ack,
+        json!({"type": "subscribed", "op": "subscribe", "channel": "liquidations", "topic": topic})
+    );
     // The retained rows always come first, even when there are none.
     assert_eq!(
         next(&mut first).await,
         json!({"type": "liquidations", "topic": topic, "mode": "snapshot", "data": []})
     );
     send(&mut first, command("subscribe", "liquidations")).await;
-    assert_eq!(next(&mut first).await["type"], "alreadySubscribed");
+    assert_eq!(
+        next(&mut first).await,
+        json!({"type": "alreadySubscribed", "op": "subscribe", "channel": "liquidations", "topic": topic})
+    );
     timeout(WINDOW, connections.wait_for(|count| *count == 1))
         .await
         .unwrap()
@@ -300,8 +313,18 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
     // --- Unsubscribing one channel leaves the other and the stream alone. --
     send(&mut first, command("unsubscribe", "liquidations")).await;
     let ack = next(&mut first).await;
-    assert_eq!(ack["type"], "unsubscribed", "{ack}");
-    assert_eq!(ack["topic"], topic);
+    assert_eq!(
+        ack,
+        json!({"type": "unsubscribed", "op": "unsubscribe", "channel": "liquidations", "topic": topic})
+    );
+    // A second unsubscribe of that channel is refused by name, although the
+    // market's trades topic is still subscribed on this socket.
+    send(&mut first, command("unsubscribe", "liquidations")).await;
+    let refused = next(&mut first).await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "NOT_SUBSCRIBED", "{refused}");
+    assert_eq!(refused["channel"], "liquidations", "{refused}");
+    assert_eq!(refused["topic"]["exchange"], "extended", "{refused}");
     venue
         .frames
         .send(json!({"ts": 1_796_853_930_004u64, "seq": 2, "data": [
@@ -379,18 +402,21 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
     assert_eq!(forced("3"), Some(json!("deleverage")));
 
     // --- Rejections name the reason and cost no upstream work. -------------
-    for (request, reason) in [
+    for (request, reason, refused_topic) in [
         (
             json!({"op": "subscribe", "channel": "liquidations", "exchange": "extended"}),
             "`symbol` is required",
+            json!({"exchange": "extended", "symbol": "*", "params": {}}),
         ),
         (
             json!({"op": "subscribe", "channel": "liquidations", "exchange": "hyperliquid", "symbol": "BTC"}),
             "publishes no public liquidation stream",
+            json!({"exchange": "hyperliquid", "symbol": "BTC", "params": {}}),
         ),
         (
             json!({"op": "subscribe", "channel": "liquidations", "exchange": "aster", "symbol": "BTCUSDT"}),
             "no qualified public liquidation source",
+            json!({"exchange": "aster", "symbol": "BTCUSDT", "params": {}}),
         ),
     ] {
         send(&mut late, request).await;
@@ -400,6 +426,10 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
             error["message"].as_str().unwrap().contains(reason),
             "{error}"
         );
+        // The refusal names its channel and the topic as requested.
+        assert_eq!(error["channel"], "liquidations", "{error}");
+        assert_eq!(error["topic"], refused_topic, "{error}");
+        assert_eq!(error.as_object().unwrap().len(), 5, "{error}");
     }
 
     // --- Capabilities disclose the source and its limits per venue. --------

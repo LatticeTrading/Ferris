@@ -247,6 +247,8 @@ A forced print can carry no price: Lighter reports a deleverage at `0.00` and gi
 
 Lighter answers `{"code":200,"trades":null}` for a market with no print in its recent window; `fetchTrades` returns `[]` for it instead of `UPSTREAM_DATA_INVALID`. A body without the list is still an error.
 
+**Extended publishes each liquidation fill twice.** The venue's own REST endpoint and its `publicTrades` stream list a `tT: "LIQUIDATION"` row and, next to it, a `tT: "TRADE"` row with the same timestamp, price, quantity and side and a different id. Checked against the venue directly on 2026-12-10 (`GET /info/markets/WIF-USD/trades`, fills of 2026-12-04 23:09:29 and 23:09:38 UTC: ids `…423248` `TRADE` / `…423254` `LIQUIDATION` and `…037070` / `…037076`; a raw stream frame for BTC-USD carried the same pair). Ferris passes both rows through unchanged: `trades` and `fetchTrades` contain the marked print and its unmarked twin, the `liquidations` channel only the marked one. Ferris does not pair or drop them, since nothing in the unmarked row says it is a duplicate; a client summing Extended trade volume or counting prints should expect a liquidation fill to appear twice.
+
 Nothing is inferred: Hyperliquid and TxFlow counterparty addresses, order types and sizes are not used to classify a print. Binance and Bybit publish liquidations on separate streams; use the `liquidations` channel for them.
 
 ### Fetch OHLCV (Snapshot)
@@ -313,6 +315,16 @@ Unsubscribe command:
   }
 }
 ```
+
+Control frames. `subscribed`, `alreadySubscribed`, `unsubscribed` and `error` name the channel they answer, because two channels can share a topic (a market's `trades` and `liquidations`). `channel` is the canonical name: `trades`, `orderbook`, `ohlcv`, `liquidations` or `marketstats`, whatever alias the command used.
+
+```json
+{"type":"subscribed","op":"subscribe","channel":"trades","topic":{"exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}}
+{"type":"unsubscribed","op":"unsubscribe","channel":"trades","topic":{"exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}}
+{"type":"error","code":"INVALID_TOPIC","message":"unsupported feature: hyperliquid: ...","channel":"liquidations","topic":{"exchange":"hyperliquid","symbol":"BTC/USDC:USDC","params":{}}}
+```
+
+An `error` carries `channel` and `topic` whenever the command named a channel Ferris knows. `UPSTREAM_ERROR` carries the canonical topic of the running subscription, the one in its `subscribed` frame. An error that refuses a command carries the topic as requested, not a canonical symbol: exchange lower-cased (default `hyperliquid`), symbol trimmed (`*` for an all-market `liquidations` topic) and `params` `{}` when omitted; a `marketstats` error carries `exchange`, `marketIds`, `fields` and `params`, canonicalized when the topic itself was valid. A command the parser refuses (`INVALID_COMMAND`) echoes those members exactly as sent, `null` where omitted. Both members are omitted when no channel can be attributed: unparseable JSON, an unknown `op` or an unknown `channel`. Every member these frames already had (`type`, `op`, `code`, `message`, `topic`) is unchanged.
 
 Server trade update:
 
@@ -880,8 +892,8 @@ All five member names are required and each is a nullable finite JSON number. `c
 | Bybit option | null | `highPrice24h` / `lowPrice24h` | null / null | `change24h` has no qualified basis and is not published |
 | Hyperliquid perpetual and spot | null | null / null | `prevDayPx` / null | The venue publishes no percentage, high or low. Stock `percentage` is measured against a midpoint and is not published (`lastPrice` is unsupported for the same reason). `prevDayPx` was within 0.01% of the trade candle 24 hours earlier; the venue UI computes its change against `markPrice` |
 | Aster spot and perpetual | `priceChangePercent` (percent) | `highPrice` / `lowPrice` | `openPrice` / `prevClosePrice` when present | |
-| Lighter spot and perpetual | `daily_price_change` (percent) | `daily_price_high` / `daily_price_low` | null / null | From REST `fetchTickers`. The venue's reference was within 0.3% of the trade price exactly 24 hours earlier (bucketed window) |
-| Extended perpetual | `dailyPriceChangePercentage` × 100 | `dailyHigh` / `dailyLow` | null / null | |
+| Lighter spot and perpetual | `daily_price_change` (percent) | `daily_price_high` / `daily_price_low`, null on a market with no trade in the window | null / null | From REST `fetchTickers`. The venue's reference was within 0.3% of the trade price exactly 24 hours earlier (bucketed window). On 2026-12-10, 211 of 216 perpetuals had a high and low |
+| Extended perpetual | `dailyPriceChangePercentage` × 100 | `dailyHigh` / `dailyLow`, null on a market with no trade in the window | null / null | On 2026-12-10, 167 of 339 perpetuals had a high and low |
 | Apex perpetual | `price24hPcnt` × 100 | `highPrice24h` / `lowPrice24h` | null / null | Stock passes this fraction through as `percentage` unscaled; Ferris reads the native member |
 | Bitfinex spot and perpetual | `DAILY_CHANGE_RELATIVE` × 100 | `HIGH` / `LOW` | null / null | |
 | KuCoin spot | `changeRate` × 100 | `high` / `low` | `open` / null | |
@@ -891,6 +903,8 @@ All five member names are required and each is a nullable finite JSON number. `c
 | Variational, Phoenix, TxFlow | — | — | — | `unsupported`: Variational and Phoenix publish no 24h price statistics; TxFlow's are per-market only, with no bulk source |
 
 Each venue's window was checked on 2026-12-09 against its own candles 24 hours earlier, not taken from the member name.
+
+`highPrice` and `lowPrice` are per market, not per venue. Extended and Lighter report `0` for both on a market that did not trade in the window (with `0` volume), and Ferris publishes a zero price as `null`; the same row still has `changePercent: 0` and state `available`. Treat any member as nullable on any row.
 
 ### DefiLlama TVL
 
