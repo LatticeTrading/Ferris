@@ -279,6 +279,7 @@ pub async fn capabilities(State(state): State<AppState>) -> Json<CapabilitiesRes
                     state: CapabilityState::Unsupported,
                     reason: Some("adapter-not-implemented".to_string()),
                 },
+                realtime_limits: exchange.realtime_limits(),
             })
         })
         .collect();
@@ -592,6 +593,10 @@ struct WsAckMessage<'a, T: Serialize> {
 }
 
 const MARKET_STATS_CHANNEL: &str = "marketstats";
+/// `CLIENT_LAGGED` for liquidation rows the bounded source cache evicted
+/// before they were read; `droppedMessages` then counts rows.
+const SOURCE_LAG_MESSAGE: &str =
+    "liquidation rows were dropped before delivery: the source outran its bounded cache";
 
 /// A command that could not be parsed, with as much of its identity as was
 /// readable so the client can tell which request was refused.
@@ -671,6 +676,7 @@ struct WsLagWarning<'a> {
     message_type: &'static str,
     code: &'static str,
     message: String,
+    channel: &'static str,
     topic: &'a RealtimeTopic,
     dropped_messages: u64,
 }
@@ -1276,6 +1282,19 @@ fn spawn_realtime_forwarder(
                                 data: &batch.rows,
                             },
                         ),
+                        // Rows lost upstream of the feed are a gap for the
+                        // viewer just as its own lag is: same warning frame.
+                        RealtimeUpdate::LiquidationsDropped(rows) => send_ws_json(
+                            &outgoing_sender,
+                            &WsLagWarning {
+                                message_type: "warning",
+                                code: "CLIENT_LAGGED",
+                                message: SOURCE_LAG_MESSAGE.to_string(),
+                                channel: channel.as_str(),
+                                topic: &topic,
+                                dropped_messages: rows,
+                            },
+                        ),
                         // Internal ticker acquisition is projected by the revisioned
                         // statistics forwarder, never emitted as a public realtime topic.
                         RealtimeUpdate::Statistics(_) => {
@@ -1298,6 +1317,7 @@ fn spawn_realtime_forwarder(
                         message_type: "warning",
                         code: "CLIENT_LAGGED",
                         message: "client lagged behind realtime stream".to_string(),
+                        channel: channel.as_str(),
                         topic: &topic,
                         dropped_messages: skipped,
                     },
@@ -1630,6 +1650,20 @@ mod tests {
             .unwrap(),
             json!({"type": "error", "code": "UPSTREAM_ERROR", "message": "lost",
                 "channel": "liquidations", "topic": wire})
+        );
+        assert_eq!(
+            serde_json::to_value(WsLagWarning {
+                message_type: "warning",
+                code: "CLIENT_LAGGED",
+                message: "client lagged behind realtime stream".to_string(),
+                channel: RealtimeChannel::Liquidations.as_str(),
+                topic: &topic,
+                dropped_messages: 7,
+            })
+            .unwrap(),
+            json!({"type": "warning", "code": "CLIENT_LAGGED",
+                "message": "client lagged behind realtime stream",
+                "channel": "liquidations", "topic": wire, "droppedMessages": 7})
         );
         // An error that answers no command is exactly the frame it was before.
         assert_eq!(

@@ -34,8 +34,47 @@ use super::{
 };
 
 const BROADCAST_CAPACITY: usize = 512;
-const MAX_OWNERS: usize = 128;
+/// Ceiling on upstream connections of all venues together. The per-venue
+/// budgets below sum to at most this, so the ceiling is never what refuses a
+/// venue that is within its own budget.
+pub(super) const MAX_OWNERS: usize = 128;
 const MAX_SHARED_FEEDS: usize = 200;
+/// Bitfinex's public connection limit is 30 native subscriptions.
+const BITFINEX_FEEDS: usize = 30;
+
+/// Upstream connections `venue` may hold at once. A venue that opens one
+/// connection per feed (Binance, Extended) can otherwise take every owner and
+/// refuse another venue's first subscription.
+pub(super) fn owner_budget(venue: Venue) -> usize {
+    super::venues::dispatch!(venue, exchange => exchange::stream::LIVE_OWNERS)
+}
+
+/// Feeds one upstream connection of `venue` carries, for disclosure.
+pub(super) fn feeds_per_owner(venue: Venue) -> usize {
+    match venue {
+        // Stock allocates a URL slot per Binance feed; Extended has one URL
+        // per market and channel.
+        Venue::Binance | Venue::Extended => 1,
+        Venue::Bitfinex => BITFINEX_FEEDS,
+        _ => MAX_SHARED_FEEDS,
+    }
+}
+
+/// Admission of one more upstream connection for `venue`, which already
+/// holds `held` of the hub's `total`.
+fn admit_owner(venue: Venue, held: usize, total: usize) -> Result<(), ExchangeError> {
+    let budget = owner_budget(venue);
+    if held >= budget {
+        return Err(capacity(&format!(
+            "{}: live connection budget reached ({budget} upstream connections in use); release a subscription and retry",
+            venue.public_id()
+        )));
+    }
+    if total >= MAX_OWNERS {
+        return Err(capacity("live URL owner limit reached"));
+    }
+    Ok(())
+}
 const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIAL_RECONNECT: Duration = Duration::from_millis(500);
 const MAX_RECONNECT: Duration = Duration::from_secs(15);
@@ -89,6 +128,7 @@ struct HubState {
 }
 
 struct UrlOwner {
+    venue: Venue,
     control: Arc<Mutex<Control>>,
     changed: Arc<Notify>,
     stop: watch::Sender<bool>,
@@ -198,9 +238,12 @@ impl LiveHub {
                     }
                     Some(owner.finished.clone())
                 } else {
-                    if hub.owners.len() >= MAX_OWNERS {
-                        return Err(capacity("live URL owner limit reached"));
-                    }
+                    let held = hub
+                        .owners
+                        .values()
+                        .filter(|owner| owner.venue == spec.venue)
+                        .count();
+                    admit_owner(spec.venue, held, hub.owners.len())?;
                     let slot = spec
                         .slots
                         .and_then(|_| url.rsplit('/').next()?.parse().ok());
@@ -258,6 +301,7 @@ impl UrlOwner {
         liquidations: bool,
     ) -> Result<(Self, RealtimeReceiver), ExchangeError> {
         let reservation = UrlReservation::acquire(&url)?;
+        let venue = spec.venue;
         let changed = Arc::new(Notify::new());
         let (feed, receiver) = new_feed(Arc::clone(&spec), Arc::clone(&changed), liquidations);
         let control = Arc::new(Mutex::new(Control {
@@ -287,6 +331,7 @@ impl UrlOwner {
         });
         Ok((
             Self {
+                venue,
                 control,
                 changed,
                 stop,
@@ -318,9 +363,8 @@ impl UrlOwner {
         control
             .feeds
             .retain(|_, feed| feed.delivery.viewers.load(Ordering::Acquire) != 0);
-        // Bitfinex's public connection limit is 30 native subscriptions.
         let maximum = if spec.venue == Venue::Bitfinex {
-            30
+            BITFINEX_FEEDS
         } else {
             MAX_SHARED_FEEDS
         };
@@ -900,10 +944,8 @@ async fn run_session(
         // the signal to read every unread row from the stock cache, exactly
         // once: the unread count is cleared by the next append, not by a read.
         if stock_liquidation_payload(&raw) {
-            match provider.new_liquidations() {
-                Ok(rows) => publish_stock_liquidations(&mut active, &rows),
-                Err(error) => break SessionExit::Reconnect(error),
-            }
+            let unread = provider.new_liquidations();
+            publish_stock_liquidations(&mut active, &unread.rows, unread.lost);
         }
         let cache_id = ccxt::value::get_value_k(&raw, "__cache_id").as_i64();
         let statistics_key = active
@@ -1014,6 +1056,17 @@ async fn run_session(
             current.publish_liquidations(forced);
         }
     };
+    end_session(&mut provider, &mut active, &retiring);
+    exit
+}
+
+/// Release what a session holds in the process-wide stock store, which never
+/// frees a cache cell: whatever is left in one outlives the connection.
+fn end_session(
+    provider: &mut LiveProvider,
+    active: &mut HashMap<String, ActiveFeed>,
+    retiring: &HashMap<String, RetiringFeed>,
+) {
     for current in active.values_mut() {
         current.invalidate();
         provider.clear_retained(current.retained.take());
@@ -1022,7 +1075,8 @@ async fn run_session(
     for retired in retiring.values() {
         provider.clear_feed(&retired.spec);
     }
-    exit
+    // One cache for every market of the URL, so no feed clears it on leaving.
+    provider.clear_liquidations();
 }
 
 /// A plain array of stock liquidation structures (`contracts` is unique to
@@ -1038,14 +1092,25 @@ fn stock_liquidation_payload(raw: &ccxt::Value) -> bool {
 /// per-market feed takes its own market's rows, the all-market feed takes all
 /// of them and resolves each against the shared catalog. A row for a market
 /// nobody watches is dropped; a malformed or unfilled row is skipped.
-fn publish_stock_liquidations(active: &mut HashMap<String, ActiveFeed>, rows: &[ccxt::Value]) {
-    if rows.is_empty() {
+///
+/// `lost` rows were evicted from the stock cache unread. The cache does not
+/// say whose they were, so every liquidation feed of the URL is told, before
+/// the surviving (newer) rows.
+fn publish_stock_liquidations(
+    active: &mut HashMap<String, ActiveFeed>,
+    rows: &[ccxt::Value],
+    lost: u64,
+) {
+    if rows.is_empty() && lost == 0 {
         return;
     }
     for current in active.values_mut() {
         let spec = Arc::clone(&current.feed.spec);
         if spec.channel != LiveChannel::Client(RealtimeChannel::Liquidations) {
             continue;
+        }
+        if lost > 0 {
+            current.publish(RealtimeUpdate::LiquidationsDropped(lost), usize::MAX);
         }
         let catalog = spec.catalog.as_ref().map(|watch| watch.load());
         let all_markets = spec.symbol == ALL_MARKETS;

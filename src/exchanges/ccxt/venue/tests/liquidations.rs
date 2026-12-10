@@ -157,7 +157,7 @@ impl Peer {
     }
 }
 
-fn contract(id: &str, symbol: &str, base: &str, inverse: bool) -> Value {
+pub(super) fn contract(id: &str, symbol: &str, base: &str, inverse: bool) -> Value {
     json!({
         "id": id, "symbol": symbol, "base": base, "quote": if inverse { "USD" } else { "USDT" },
         "settle": if inverse { base } else { "USDT" },
@@ -170,16 +170,16 @@ fn contract(id: &str, symbol: &str, base: &str, inverse: bool) -> Value {
     })
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     venue: Venue,
     config: ProviderConfig,
     catalog: Arc<CatalogSnapshot>,
     provider: Provider,
-    hub: LiveHub,
+    pub(super) hub: LiveHub,
 }
 
 impl Fixture {
-    fn new(venue: Venue, url: &str, markets: Vec<Value>) -> Self {
+    pub(super) fn new(venue: Venue, url: &str, markets: Vec<Value>) -> Self {
         let scope = CatalogScope::Linear;
         let ws = if venue == Venue::Binance {
             json!({"linear": url})
@@ -217,7 +217,7 @@ impl Fixture {
         }
     }
 
-    async fn prepare(
+    pub(super) async fn prepare(
         &self,
         channel: RealtimeChannel,
         symbol: &str,
@@ -426,6 +426,87 @@ async fn bybit_topics_share_one_connection_keep_every_row_and_retire_without_a_r
     assert_eq!(batch(&mut again.receiver, true).await, vec![]);
 
     drop((again, btc, trades));
+    fixture.hub.shutdown().await.unwrap();
+    peer.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bybit_rows_beyond_the_stock_cache_are_reported_as_lag_on_a_connection_that_stays_up() {
+    let peer = Peer::start().await;
+    let fixture = Fixture::new(
+        Venue::Bybit,
+        &peer.url,
+        vec![
+            contract("ETHUSDT", "ETH/USDT:USDT", "ETH", false),
+            contract("BTCUSDT", "BTC/USDT:USDT", "BTC", false),
+        ],
+    );
+    let mut trades = fixture
+        .subscribe(RealtimeChannel::Trades, "BTC/USDT:USDT")
+        .await;
+    let mut viewer = fixture
+        .subscribe(RealtimeChannel::Liquidations, "ETH/USDT:USDT")
+        .await;
+    assert_eq!(batch(&mut viewer.receiver, true).await, vec![]);
+    let mut other = fixture
+        .subscribe(RealtimeChannel::Liquidations, "BTC/USDT:USDT")
+        .await;
+    assert_eq!(batch(&mut other.receiver, true).await, vec![]);
+    peer.until("both channels on one socket", |peer| {
+        peer.topics("subscribe").len() == 3 && peer.connections.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    // One frame with more rows than stock's 1,000-row cache: the three oldest
+    // are evicted before Ferris can read them.
+    const FIRST: u64 = 1_796_854_300_000;
+    let rows: Vec<Value> = (0..1_003u64)
+        .map(|n| json!({"T": FIRST + n, "s": "ETHUSDT", "S": "Sell", "v": "0.01", "p": "1500"}))
+        .collect();
+    peer.send(bybit_frame("ETHUSDT", json!(rows)));
+
+    // The loss is announced first, as a count, and the surviving rows follow
+    // in order. It is not a source error.
+    let RealtimeUpdate::LiquidationsDropped(lost) = next(&mut viewer.receiver).await else {
+        panic!("the evicted rows must be reported before the survivors");
+    };
+    assert_eq!(lost, 3);
+    let delivered = batch(&mut viewer.receiver, false).await;
+    assert_eq!(delivered.len(), 1_000);
+    assert_eq!(delivered[0].timestamp, Some(FIRST + 3));
+    assert_eq!(delivered[999].timestamp, Some(FIRST + 1_002));
+    // The stock cache does not say whose rows it evicted: the URL's other
+    // liquidation topic is told too, and receives no rows that are not its own.
+    let RealtimeUpdate::LiquidationsDropped(lost) = next(&mut other.receiver).await else {
+        panic!("every liquidation topic of the connection is told about the loss");
+    };
+    assert_eq!(lost, 3);
+    quiet(&mut other.receiver, "another market's liquidations").await;
+
+    // Trades on the same socket saw neither an error nor a reconnect.
+    peer.send(json!({"topic": "publicTrade.BTCUSDT", "type": "snapshot", "ts": FIRST,
+        "data": [{"T": FIRST, "s": "BTCUSDT", "S": "Buy", "v": "0.2", "p": "50000", "i": "1", "BT": false}]}));
+    let RealtimeUpdate::Trades(rows) = next(&mut trades.receiver).await else {
+        panic!("a liquidation overflow disturbed the trades feed of the shared connection");
+    };
+    assert_eq!(rows[0].id.as_deref(), Some("1"));
+    assert_eq!(peer.connections.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        peer.topics("subscribe").len(),
+        3,
+        "nothing was resubscribed"
+    );
+
+    // A late joiner gets the newest retained rows, and no stale loss notice.
+    let mut late = fixture
+        .subscribe(RealtimeChannel::Liquidations, "ETH/USDT:USDT")
+        .await;
+    let retained = batch(&mut late.receiver, true).await;
+    assert_eq!(retained.len(), 100);
+    assert_eq!(retained[99].timestamp, Some(FIRST + 1_002));
+    quiet(&mut late.receiver, "a loss before this viewer joined").await;
+
+    drop((viewer, other, late, trades));
     fixture.hub.shutdown().await.unwrap();
     peer.task.abort();
 }

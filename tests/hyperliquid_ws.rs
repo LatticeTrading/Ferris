@@ -551,6 +551,7 @@ fn kind(update: &RealtimeUpdate) -> &'static str {
         RealtimeUpdate::Ohlcv(_) => "ohlcv",
         RealtimeUpdate::Statistics(_) => "statistics",
         RealtimeUpdate::Liquidations(_) => "liquidations",
+        RealtimeUpdate::LiquidationsDropped(_) => "liquidationsDropped",
         RealtimeUpdate::Error(_) => "error",
     }
 }

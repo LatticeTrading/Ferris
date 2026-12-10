@@ -29,6 +29,10 @@ const VENUE: Venue = Venue::Lighter;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = false;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One shared connection for market data and statistics, with headroom.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 2;
+
 /// Lighter flags its public prints (`type`); the trades stream is the source.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS:
     crate::exchanges::ccxt::stream::LiquidationSource =

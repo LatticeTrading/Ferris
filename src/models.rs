@@ -642,6 +642,26 @@ pub struct ExchangeCapabilities {
     pub features: ExchangeDataCapabilities,
     pub market_stats: MarketStatsCapabilities,
     pub funding_rate_history: FeatureCapability,
+    /// Admission limits of the shared realtime acquisition. `null` for an
+    /// adapter that manages its own upstream connections.
+    #[serde(default)]
+    pub realtime_limits: Option<RealtimeLimits>,
+}
+
+/// How much realtime acquisition one venue may hold for all clients together.
+/// A subscription that needs a connection beyond the venue's budget fails with
+/// `SUBSCRIBE_FAILED` naming the venue; other venues are unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeLimits {
+    /// Upstream connections this venue may hold at once.
+    pub max_upstream_connections: usize,
+    /// Distinct feeds (market and channel) one of those connections carries:
+    /// `1` where the venue needs a connection per feed.
+    pub max_feeds_per_connection: usize,
+    /// Ceiling for all venues of the shared acquisition together. The venue
+    /// budgets sum to at most this.
+    pub global_max_upstream_connections: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

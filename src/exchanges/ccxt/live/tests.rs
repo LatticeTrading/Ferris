@@ -1,5 +1,6 @@
 mod books;
 mod catalog;
+mod liquidations;
 
 use super::*;
 use crate::exchanges::ccxt::{statistics_profile, Venue};
@@ -129,6 +130,43 @@ fn feed_identity_is_native_and_perpetual_only() {
     assert_eq!(feed().catalog_key(&spot), Some("7".into()));
     assert!(feed().accepts_market(&perp));
     assert!(!feed().accepts_market(&spot));
+}
+
+#[test]
+fn venue_budgets_fit_the_global_ceiling_and_refuse_by_name() {
+    // The budgets are reservations: together they never exceed the ceiling,
+    // so a venue within its own budget is never refused for another's use.
+    let total: usize = Venue::ALL.into_iter().map(owner_budget).sum();
+    assert!(total <= MAX_OWNERS, "{total} budgeted of {MAX_OWNERS}");
+    for venue in Venue::ALL {
+        let budget = owner_budget(venue);
+        assert!(budget >= 1, "{venue:?}");
+        assert!(feeds_per_owner(venue) >= 1, "{venue:?}");
+        // Every other venue at its budget leaves this one its whole budget.
+        assert!(
+            admit_owner(venue, budget - 1, total - 1).is_ok(),
+            "{venue:?}"
+        );
+        let refused = admit_owner(venue, budget, budget).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!(
+                "{}: live connection budget reached ({budget} upstream connections in use)",
+                venue.public_id()
+            )),
+            "{refused}"
+        );
+    }
+    // The per-feed venues are the ones a budget has to hold back.
+    assert_eq!(feeds_per_owner(Venue::Binance), 1);
+    assert_eq!(feeds_per_owner(Venue::Extended), 1);
+    assert_eq!(feeds_per_owner(Venue::Bitfinex), 30);
+    // Extended at its budget refuses Extended only.
+    let extended = owner_budget(Venue::Extended);
+    assert!(admit_owner(Venue::Extended, extended, extended).is_err());
+    assert!(admit_owner(Venue::Binance, 0, extended).is_ok());
+    // The ceiling still holds on its own.
+    let ceiling = admit_owner(Venue::Binance, 0, MAX_OWNERS).unwrap_err();
+    assert!(ceiling.to_string().contains("live URL owner limit reached"));
 }
 
 #[test]

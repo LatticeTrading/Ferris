@@ -527,6 +527,45 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
         );
     }
 
+    // --- Each venue discloses its own upstream connection budget. ---------
+    let limits = |exchange: &str| {
+        capabilities["exchanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["exchange"] == exchange)
+            .unwrap()["realtimeLimits"]
+            .clone()
+    };
+    // The per-feed venues: one connection is one market and channel.
+    assert_eq!(
+        limits("binance"),
+        json!({"maxUpstreamConnections": 64, "maxFeedsPerConnection": 1,
+            "globalMaxUpstreamConnections": 128})
+    );
+    assert_eq!(
+        limits("extended"),
+        json!({"maxUpstreamConnections": 42, "maxFeedsPerConnection": 1,
+            "globalMaxUpstreamConnections": 128})
+    );
+    assert_eq!(
+        limits("bybit"),
+        json!({"maxUpstreamConnections": 6, "maxFeedsPerConnection": 200,
+            "globalMaxUpstreamConnections": 128})
+    );
+    // The budgets are reservations within the global ceiling.
+    let budgeted: u64 = capabilities["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            row["realtimeLimits"]["maxUpstreamConnections"]
+                .as_u64()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(budgeted, 128);
+
     // --- The last viewer leaving closes the upstream stream. ---------------
     drop(first);
     drop(late);

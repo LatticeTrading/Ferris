@@ -21,6 +21,11 @@ const VENUE: Venue = Venue::Bybit;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = true;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One shared connection per product category (spot, linear, inverse, option),
+/// with headroom.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 6;
+
 /// `allLiquidation.{symbol}`: one stock topic per market.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS:
     crate::exchanges::ccxt::stream::LiquidationSource =

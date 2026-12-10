@@ -21,6 +21,15 @@ use super::{
     spec::{LiveChannel, LiveSpec},
 };
 
+/// Result of one read of the stock liquidation cache.
+#[derive(Default)]
+pub(in crate::exchanges::ccxt) struct UnreadLiquidations {
+    /// Unread rows the cache still held, oldest first.
+    pub rows: Vec<Value>,
+    /// Unread rows the cache had already evicted.
+    pub lost: u64,
+}
+
 // Concrete cores are deliberately not typed wrappers: ExchangeRuntime's
 // multi-hash driver must own ALL channels at an actual URL, not await them in turn.
 pub(in crate::exchanges::ccxt) enum LiveProvider {
@@ -394,33 +403,50 @@ impl LiveProvider {
     /// with only the latest row, so a frame carrying several liquidations (or
     /// two frames before the driver is polled) would lose rows; the stock
     /// cache keeps them all and counts the unread ones.
-    pub(in crate::exchanges::ccxt) fn new_liquidations(
-        &mut self,
-    ) -> Result<Vec<Value>, ExchangeError> {
+    ///
+    /// The cache is bounded by stock. More unread rows than it holds means the
+    /// oldest were evicted before this read: the survivors are returned and
+    /// the evicted ones counted, instead of failing the connection that other
+    /// channels share.
+    pub(in crate::exchanges::ccxt) fn new_liquidations(&mut self) -> UnreadLiquidations {
         let mut cache = match self {
             Self::Binance(core) => core.liquidations.clone(),
             Self::Bybit(core) => core.liquidations.clone(),
-            _ => return Ok(Vec::new()),
+            _ => return UnreadLiquidations::default(),
         };
         if cache.is_null() {
-            return Ok(Vec::new());
+            return UnreadLiquidations::default();
         }
         let unread = cache.get_limit(Value::Null, Value::Null);
         let Some(unread) = unread.as_i64().filter(|unread| *unread > 0) else {
-            return Ok(Vec::new());
+            return UnreadLiquidations::default();
         };
-        if ccxt::runtime::get_array_length(&cache)
+        let held = ccxt::runtime::get_array_length(&cache)
             .as_i64()
-            .is_some_and(|size| unread > size)
-        {
-            return Err(ExchangeError::UpstreamData(
-                "stock liquidation cache overflow".into(),
-            ));
-        }
+            .map_or(unread, |size| size.max(0));
+        let readable = unread.min(held);
         let rows = dispatch!(self, core => core.filter_by_since_limit(cache, &[
-            Value::Null, Value::Int(unread), Value::from("timestamp"), Value::Bool(true),
+            Value::Null, Value::Int(readable), Value::from("timestamp"), Value::Bool(true),
         ]));
-        Ok(rows.as_array().cloned().unwrap_or_default())
+        UnreadLiquidations {
+            rows: rows.as_array().cloned().unwrap_or_default(),
+            lost: (unread - readable) as u64,
+        }
+    }
+
+    /// Empty and release the stock liquidation cache at the end of a session.
+    /// The process-wide stock store never frees a cache cell, so rows left in
+    /// one would stay in memory after the connection is gone.
+    pub(in crate::exchanges::ccxt) fn clear_liquidations(&mut self) {
+        let cache = match self {
+            Self::Binance(core) => &mut core.liquidations,
+            Self::Bybit(core) => &mut core.liquidations,
+            _ => return,
+        };
+        if !cache.is_null() {
+            cache.clear();
+            *cache = Value::Null;
+        }
     }
 
     pub(in crate::exchanges::ccxt) fn incremental(

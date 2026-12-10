@@ -56,6 +56,14 @@ impl MarketDataExchange for CcxtExchange {
         Some(self)
     }
 
+    fn realtime_limits(&self) -> Option<crate::models::RealtimeLimits> {
+        Some(crate::models::RealtimeLimits {
+            max_upstream_connections: live::owner_budget(self.venue),
+            max_feeds_per_connection: live::feeds_per_owner(self.venue),
+            global_max_upstream_connections: live::MAX_OWNERS,
+        })
+    }
+
     async fn fetch_markets(
         &self,
         params: FetchMarketsParams,

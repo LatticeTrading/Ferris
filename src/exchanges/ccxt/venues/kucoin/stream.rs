@@ -25,6 +25,10 @@ use serde_json::Value as JsonValue;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One shared connection per product (spot, futures), with headroom.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 3;
+
 /// No stock liquidation watcher; nothing is inferred from trades.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
     crate::exchanges::ccxt::stream::LiquidationSource::Unsupported(

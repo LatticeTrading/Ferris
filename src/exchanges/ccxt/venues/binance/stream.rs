@@ -24,6 +24,11 @@ const VENUE: Venue = Venue::Binance;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One upstream connection per feed (stock URL slots): 64 feeds, e.g. trades,
+/// book and one candle interval of 21 markets.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 64;
+
 /// `!forceOrder@arr`: one stock subscription for every market of a profile.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS:
     crate::exchanges::ccxt::stream::LiquidationSource =

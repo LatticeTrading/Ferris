@@ -25,6 +25,11 @@ pub(in crate::exchanges::ccxt) fn unsubscribe_mode(
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One upstream connection per market and channel (stock per-channel URLs):
+/// 42 feeds, e.g. trades, book and one candle interval of 14 markets.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 42;
+
 /// Extended flags its public prints (`tT`); the trades stream is the source.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS:
     crate::exchanges::ccxt::stream::LiquidationSource =

@@ -83,6 +83,12 @@ pub trait MarketDataExchange: Send + Sync {
         None
     }
 
+    /// Admission limits of shared realtime acquisition, where the adapter
+    /// uses it.
+    fn realtime_limits(&self) -> Option<crate::models::RealtimeLimits> {
+        None
+    }
+
     async fn fetch_trades(
         &self,
         params: FetchTradesParams,

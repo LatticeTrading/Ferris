@@ -24,6 +24,10 @@ const VENUE: Venue = Venue::Hyperliquid;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One shared public connection, with headroom.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 2;
+
 /// Hyperliquid has no public source; liquidations are never inferred.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
     crate::exchanges::ccxt::stream::LiquidationSource::Unsupported(

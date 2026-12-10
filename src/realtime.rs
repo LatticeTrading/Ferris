@@ -229,6 +229,10 @@ pub enum RealtimeUpdate {
     /// Forced executions. A shared trades feed publishes these beside its
     /// `Trades` updates; a receiver only sees the kind its channel asked for.
     Liquidations(Arc<LiquidationBatch>),
+    /// This many forced executions were lost between the venue and the feed
+    /// (the source produced more than its bounded cache between reads). The
+    /// feed itself continues; later batches follow as usual.
+    LiquidationsDropped(u64),
     Error(Arc<str>),
 }
 
@@ -375,7 +379,10 @@ impl RealtimeReceiver {
                 Some(publication) => publication,
                 None => self.receiver.recv().await?,
             };
-            let forced = matches!(&publication.update, RealtimeUpdate::Liquidations(_));
+            let forced = matches!(
+                &publication.update,
+                RealtimeUpdate::Liquidations(_) | RealtimeUpdate::LiquidationsDropped(_)
+            );
             let wanted = match self.filter {
                 UpdateFilter::All => true,
                 UpdateFilter::Market => !forced,

@@ -21,6 +21,10 @@ const VENUE: Venue = Venue::Aster;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = true;
 
+/// Upstream connections this venue may hold at once (`live::owner_budget`).
+/// One shared connection per product (spot, swap), with headroom.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 3;
+
 /// No stock liquidation watcher; nothing is inferred from trades.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
     crate::exchanges::ccxt::stream::LiquidationSource::Unsupported(
