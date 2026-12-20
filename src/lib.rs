@@ -1,6 +1,7 @@
 pub mod config;
 pub mod defillama;
 pub mod errors;
+pub mod ethos;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod market_stats;
