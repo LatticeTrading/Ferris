@@ -44,6 +44,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `POST /v1/fetchMarketStats`
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
+- Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -1471,6 +1472,49 @@ Pause polling when the tab is hidden (`document.visibilityState`).
 - Do not hammer: all callers share one budget of 60 upstream calls per minute. A cold sweep of every route at every period is about 80 upstream calls, so a warm-up script should pace itself (one request per second is safe).
 - Rely on `fetchedAt`, not your receive time, for "as of" labels.
 
+### Fear & Greed Index
+
+The [alternative.me Crypto Fear & Greed Index](https://alternative.me/crypto/fear-and-greed-index/): one value per UTC day from 0 (extreme fear) to 100 (extreme greed), with full daily history since 2018-02-01 (about 3,200 points). The frontend calls Ferris, never alternative.me.
+
+The upstream is the free API (`https://api.alternative.me/fng/?limit=0`, no key). The whole history is fetched in one request and cached in memory for 1 hour (`FEAR_GREED_CACHE_TTL_SECONDS`), or until shortly after the next daily value upstream announces, whichever comes first. Concurrent callers share one refresh. When a refresh fails, the last good value is served with `stale: true` for up to 48 hours; a failed refresh is not retried for 30 seconds (or the upstream `Retry-After`, capped at 10 minutes). Responses are gzipped and carry `Cache-Control: public, max-age=300`.
+
+**Attribution is required.** alternative.me allows commercial use only when the source is credited right next to the displayed data. Render `source` and link `sourceUrl` beside the gauge or chart.
+
+#### `GET /v1/fear-greed`
+
+| Parameter | Meaning |
+|---|---|
+| `days` | Newest daily points to return in `history`. `0` returns no history (gauge only). Absent returns all. |
+| `since` | Earliest point to return, milliseconds since the epoch, inclusive. Combines with `days`. |
+
+```bash
+curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
+```
+
+```json
+{
+  "source": "alternative.me",
+  "sourceUrl": "https://alternative.me/crypto/fear-and-greed-index/",
+  "fetchedAt": 1797757000000,
+  "stale": false,
+  "current": { "timestamp": 1797724800000, "value": 13, "classification": "Extreme Fear" },
+  "yesterday": { "timestamp": 1797638400000, "value": 12, "classification": "Extreme Fear" },
+  "lastWeek": { "timestamp": 1797120000000, "value": 7, "classification": "Extreme Fear" },
+  "lastMonth": { "timestamp": 1795132800000, "value": 12, "classification": "Extreme Fear" },
+  "nextUpdateAt": 1797811200000,
+  "total": 3241,
+  "history": [[1797552000000, 10], [1797638400000, 12], [1797724800000, 13]]
+}
+```
+
+- `history` points are `[timestampMs, value]`, UTC midnights, oldest first. Upstream has a few skipped days (2018-04-14..16, 2024-10-26); they are not filled.
+- `total` is the full history length before `days` or `since` cut it.
+- `yesterday`, `lastWeek`, `lastMonth` are the readings 1, 7 and 30 days before `current` (or the nearest older one across a gap); `null` when the history does not reach back that far.
+- `classification` is upstream's label: `Extreme Fear` (0–25), `Fear` (26–46), `Neutral` (47–54), `Greed` (55–75), `Extreme Greed` (76–100).
+- `nextUpdateAt` is when alternative.me says the next daily value will be published; `null` if it did not say.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
+
 ### Health
 
 `GET /healthz`
@@ -1544,6 +1588,8 @@ Defaults:
 - `TXFLOW_NETWORK` (`mainnet` | `testnet`; derived from the API host, required for custom hosts; mixed-network URLs fail at startup)
 - `DEFILLAMA_BASE_URL` (default: `https://api.llama.fi`; root of DefiLlama's TVL API. A paid plan uses `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths)
 - `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list and each protocol's TVL are reused before DefiLlama is asked again)
+- `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
+- `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)

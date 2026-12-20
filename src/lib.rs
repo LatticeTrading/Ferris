@@ -2,6 +2,7 @@ pub mod config;
 pub mod defillama;
 pub mod errors;
 pub mod exchanges;
+pub mod fear_greed;
 pub mod market_stats;
 pub mod mempool_space;
 pub mod models;
