@@ -16,6 +16,7 @@ use ferris_market_data_backend::{
         txflow::TxflowExchange,
         variational::VariationalExchange,
     },
+    mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     web::{self, AppState},
 };
@@ -65,6 +66,8 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState::new(Arc::new(registry), realtime);
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
+    let mempool_space =
+        MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -78,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
         .merge(defillama::router(defillama))
+        .merge(mempool_space::router(mempool_space))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive());
 

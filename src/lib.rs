@@ -3,6 +3,7 @@ pub mod defillama;
 pub mod errors;
 pub mod exchanges;
 pub mod market_stats;
+pub mod mempool_space;
 pub mod models;
 pub mod orderbook;
 pub mod realtime;

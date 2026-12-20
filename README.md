@@ -44,6 +44,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `POST /v1/fetchMarketStats`
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
+- Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
 - Realtime channel support:
@@ -1024,6 +1025,452 @@ curl 'http://127.0.0.1:8787/v1/defillama/protocol/perpl'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### Bitcoin network data (mempool.space)
+
+Bitcoin network statistics from the free [mempool.space REST API](https://mempool.space/docs/api/rest), served from this backend so the frontend never calls mempool.space itself: difficulty and its adjustments, hashrate, mining pools, miner revenue, block fee/reward/fee-rate/size history, fee estimates, the mempool and its history, and the latest blocks. Price data is deliberately not proxied (no `/prices`, and the `USD` field on block series is dropped).
+
+Live data (fees, mempool, latest blocks, the current difficulty epoch, `2h`/`24h` series) is cached for 30 seconds (`MEMPOOL_LIVE_TTL_SECONDS`), charts for 10 minutes (`MEMPOOL_CHART_TTL_SECONDS`). Concurrent callers share one refresh. When a refresh fails, the last good value is served with `stale: true` for up to 2 hours. Upstream use is capped at 60 requests per minute (`MEMPOOL_REQUESTS_PER_MINUTE`); past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`. Only fixed period values and known pool slugs reach mempool.space.
+
+#### Quick start
+
+```bash
+BASE=https://api.latticeterminal.com      # or http://127.0.0.1:8787 locally
+
+curl "$BASE/v1/bitcoin/overview"                              # one call for a status widget
+curl "$BASE/v1/bitcoin/difficulty-adjustments?period=2y"      # retarget history
+curl "$BASE/v1/bitcoin/hashrate?period=1y"                    # daily hashrate + retargets
+curl "$BASE/v1/bitcoin/mining/pools?period=1w"                # pool ranking
+curl "$BASE/v1/bitcoin/fees"                                  # fee estimates + projected blocks
+curl "$BASE/v1/bitcoin/mempool/history?period=1w"             # mempool size chart
+```
+
+```ts
+const res = await fetch(`${BASE}/v1/bitcoin/hashrate?period=1y`);
+if (!res.ok) {
+  const { code, message } = await res.json();      // see "Errors"
+  throw new Error(`${code}: ${message}`);
+}
+const data = await res.json();
+// data.hashrates: [timestampMs, hashesPerSecond][] -> line series directly
+// data.difficulty: { timestamp, height, difficulty, changePercent }[] -> step series or markers
+```
+
+#### Conventions (every route)
+
+- Method `GET`, no body, no auth. CORS is open (`*`), same as the rest of Ferris.
+- Every response is a JSON object that starts with:
+
+  | Field | Meaning |
+  | --- | --- |
+  | `source` | Always `"mempool.space"`. Show it as the data credit. |
+  | `sourceUrl` | Link to the matching mempool.space page, for attribution. |
+  | `fetchedAt` | When Ferris read the value from mempool.space, ms since epoch. For combined routes, the oldest part. |
+  | `stale` | `true` when the latest refresh failed and an older cached value is being served (at most 2 h old). Show a hint, not an error. |
+  | `period` | Present on period-based routes; the period actually served (lowercase). |
+
+- All timestamps are **milliseconds** since the Unix epoch (mempool.space uses seconds; we convert).
+- Field names are camelCase.
+- Units: hashrate in hashes per second (H/s; divide by 1e18 for EH/s). Fees and rewards in **satoshis** (÷ 1e8 for BTC). Fee rates in **sat/vB**. Sizes in bytes, weight in weight units (WU, block limit 4,000,000), vsize in vbytes (block limit 1,000,000).
+- Series are **oldest first**, except `blocks` (newest first) and `projectedBlocks` (next block first).
+- Any numeric field may be `null` if mempool.space omits it. Unknown query parameters are rejected with `400`.
+- Responses are gzipped when the client sends `Accept-Encoding: gzip` (browsers do).
+
+##### Periods
+
+Case-insensitive `period` query parameter. Only these values are accepted; anything else is `400 VALIDATION_ERROR` and costs no upstream call.
+
+| Routes | Allowed | Default |
+| --- | --- | --- |
+| `difficulty-adjustments` | `24h 3d 1w 1m 3m 6m 1y 2y 3y all` | `all` |
+| `hashrate`, `mining/dominance` | `1m 3m 6m 1y 2y 3y all` | `1y` |
+| `mining/pools` | `24h 3d 1w 1m 3m 6m 1y 2y 3y all` | `1w` |
+| `blocks/fees`, `blocks/rewards`, `blocks/revenue`, `blocks/fee-rates`, `blocks/sizes` | `24h 3d 1w 1m 3m 6m 1y 2y 3y all` | `1y` |
+| `mempool/history` | `2h 24h 1w 1m 3m 6m 1y 2y 3y 4y all` | `24h` |
+
+`hashrate` and `mining/dominance` do not take shorter periods because the upstream series are daily and weekly averages; mempool.space returns one point or none for `24h`/`3d`/`1w`.
+
+##### Freshness and caching
+
+| Kind | Ferris cache (TTL) | `Cache-Control` to clients |
+| --- | --- | --- |
+| Live: `overview`, `difficulty-adjustment`, `fees`, `mempool`, `blocks`, and any `2h`/`24h` period | 30 s | `public, max-age=15` |
+| Charts: every other period, plus `mining/rewards` and `mining/pool/{slug}` | 10 min | `public, max-age=120` |
+
+A new block arrives about every 10 minutes, so polling live routes more often than every 15 to 30 seconds returns the same data. Chart routes can be fetched once when the chart opens. Every client shares the same cache, so concurrent users do not multiply upstream calls.
+
+#### Errors
+
+Body: `{"code": "...", "message": "..."}`.
+
+| Status | `code` | When | What to do |
+| --- | --- | --- | --- |
+| 400 | `VALIDATION_ERROR` | Bad `period`, `buckets`, or an unknown parameter | Fix the request; `message` lists valid periods |
+| 404 | `POOL_NOT_FOUND` | `mining/pool/{slug}` with a slug that has never mined a block | Use a `slug` from `mining/pools` |
+| 503 | `UPSTREAM_RATE_LIMITED` | Our 60/min budget or mempool.space's limit is exhausted and nothing is cached | Retry after the `Retry-After` header (seconds) |
+| 502 | `UPSTREAM_REQUEST_FAILED` | mempool.space is down or returned non-2xx, nothing cached | Retry later; show an empty state |
+| 502 | `UPSTREAM_DATA_INVALID` | mempool.space returned unparseable JSON | Retry later; report if persistent |
+
+When anything is cached (up to 2 h), failures are served as `200` with `stale: true` instead.
+
+#### Routes
+
+| Route | Use it for | Upstream |
+| --- | --- | --- |
+| [`/v1/bitcoin/overview`](#get-v1bitcoinoverview) | Network status card | 5 routes below combined |
+| [`/v1/bitcoin/difficulty-adjustment`](#get-v1bitcoindifficulty-adjustment) | Current epoch progress, next retarget estimate | `/v1/difficulty-adjustment` |
+| [`/v1/bitcoin/difficulty-adjustments`](#get-v1bitcoindifficulty-adjustments) | Historical retarget table/chart | `/v1/mining/difficulty-adjustments` |
+| [`/v1/bitcoin/hashrate`](#get-v1bitcoinhashrate) | Hashrate + difficulty chart | `/v1/mining/hashrate/{period}` |
+| [`/v1/bitcoin/mining/pools`](#get-v1bitcoinminingpools) | Pool ranking, pie chart | `/v1/mining/pools/{period}` |
+| [`/v1/bitcoin/mining/dominance`](#get-v1bitcoinminingdominance) | Pool share over time (stacked area) | `/v1/mining/hashrate/pools/{period}` |
+| [`/v1/bitcoin/mining/pool/{slug}`](#get-v1bitcoinminingpoolslug) | One pool's page: blocks, share, hashrate history | `/v1/mining/pool/{slug}`, `/v1/mining/pool/{slug}/hashrate` |
+| [`/v1/bitcoin/mining/rewards`](#get-v1bitcoinminingrewards) | Miner revenue totals for 24h / 1w / 1m / 1y | `/v1/mining/reward-stats/{blocks}` ×4 |
+| [`/v1/bitcoin/blocks/revenue`](#get-v1bitcoinblocksrevenue) | Fees vs. subsidy over time, fee share % | `rewards` + `fees` series joined |
+| [`/v1/bitcoin/blocks/fees`](#block-series) | Fees per block over time | `/v1/mining/blocks/fees/{period}` |
+| [`/v1/bitcoin/blocks/rewards`](#block-series) | Miner revenue per block over time | `/v1/mining/blocks/rewards/{period}` |
+| [`/v1/bitcoin/blocks/fee-rates`](#block-series) | Fee-rate percentile bands over time | `/v1/mining/blocks/fee-rates/{period}` |
+| [`/v1/bitcoin/blocks/sizes`](#block-series) | Block size and weight over time | `/v1/mining/blocks/sizes-weights/{period}` |
+| [`/v1/bitcoin/blocks`](#get-v1bitcoinblocks) | Latest 15 blocks ticker | `/v1/blocks` |
+| [`/v1/bitcoin/fees`](#get-v1bitcoinfees) | Fee estimates, projected next blocks | `/v1/fees/precise`, `/v1/fees/mempool-blocks` |
+| [`/v1/bitcoin/mempool`](#get-v1bitcoinmempool) | Current backlog and fee histogram | `/mempool` |
+| [`/v1/bitcoin/mempool/history`](#get-v1bitcoinmempoolhistory) | Mempool size / tx count / inflow chart | `/v1/statistics/{period}` |
+
+##### `GET /v1/bitcoin/overview`
+
+Everything a "Bitcoin network" card needs in one request. Reuses the cache slots of `blocks`, `difficulty-adjustment`, `hashrate?period=1m`, `fees`, and `mempool`, so it costs no extra upstream calls when those are warm. No parameters.
+
+```json
+{
+  "source": "mempool.space",
+  "sourceUrl": "https://mempool.space",
+  "fetchedAt": 1797757710913,
+  "stale": false,
+  "tipHeight": 980906,
+  "latestBlock": { "height": 980906, "hash": "0000…774b", "timestamp": 1797757565000, "txCount": 8024,
+                   "size": 1566651, "weight": 3994059, "difficulty": 134676186573113.9,
+                   "pool": { "slug": "antpool", "name": "AntPool" }, "totalFees": 649766.0,
+                   "reward": 313149766.0, "medianFee": 0.2434, "avgFeeRate": 0.0,
+                   "feeRange": [0.23, 0.243, 0.243, 0.243, 0.243, 0.243, 46.0], "matchRate": 99.87 },
+  "hashrate": 9.211388475854022e20,
+  "difficulty": 134676186573113.9,
+  "difficultyAdjustment": { "progressPercent": 56.05, "estimatedChangePercent": -2.77, "…": "same as /difficulty-adjustment" },
+  "fees": { "fastest": 1.0, "halfHour": 0.5, "hour": 0.234, "economy": 0.2, "minimum": 0.1 },
+  "mempool": { "count": 102540, "vsize": 38886503, "totalFee": 5545717.0 }
+}
+```
+
+- `hashrate` is mempool.space's current estimate from recent blocks (H/s). `latestBlock` has the same shape as one item of `/blocks`.
+- Example render: "Block 980,906 · 921 EH/s · Difficulty 134.68 T · Next adjustment −2.77% in 886 blocks (~6 days) · Fees 1.0 / 0.5 / 0.23 sat/vB · Mempool 102,540 tx (38.9 MvB)".
+
+##### `GET /v1/bitcoin/difficulty-adjustment`
+
+The epoch in progress (a retarget happens every 2,016 blocks). No parameters.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/mining", "fetchedAt": 1797757712196, "stale": false,
+  "progressPercent": 56.05,
+  "estimatedChangePercent": -2.77,
+  "estimatedRetargetAt": 1798304924206,
+  "remainingBlocks": 886,
+  "remainingTimeMs": 547212206,
+  "previousChangePercent": -7.18,
+  "previousRetargetAt": 1797059800000,
+  "nextRetargetHeight": 981792,
+  "avgBlockTimeMs": 617621,
+  "adjustedAvgBlockTimeMs": 617621,
+  "expectedBlocks": 1163.19
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `progressPercent` | Share of the 2,016 blocks already mined, 0–100. Progress bar. |
+| `estimatedChangePercent` | Projected difficulty change at the next retarget, percent (`-2.77` = −2.77%). |
+| `estimatedRetargetAt` / `remainingTimeMs` | Projected time of the next retarget, and time until it. |
+| `remainingBlocks`, `nextRetargetHeight` | Blocks left, and the height at which it happens. |
+| `previousChangePercent`, `previousRetargetAt` | The last retarget. |
+| `avgBlockTimeMs` | Mean block interval this epoch (target 600,000 ms). |
+| `expectedBlocks` | Blocks that would exist by now at exactly 10 min each; compare with blocks mined (`2016 − remainingBlocks`) for "ahead/behind schedule". |
+
+##### `GET /v1/bitcoin/difficulty-adjustments`
+
+Every retarget since genesis (about 470 rows), cut to `period`. Query: `period` (default `all`).
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/hashrate-difficulty",
+  "fetchedAt": 1797757712268, "stale": false, "period": "3m",
+  "adjustments": [
+    { "timestamp": 1791011796000, "height": 969696, "difficulty": 132716002350731.3, "changePercent": -0.0309 },
+    { "timestamp": 1792154251000, "height": 971712, "difficulty": 140577680051919.6, "changePercent": 5.924 }
+  ]
+}
+```
+
+- Oldest first. `changePercent` is the change applied at that height, percent; `null` for genesis (height 0).
+- All periods are served from one cached upstream record, so switching period tabs is free.
+- Chart: step line of `difficulty` against `timestamp`; bar chart of `changePercent` coloured by sign. Table: newest first (`adjustments.slice().reverse()`).
+
+##### `GET /v1/bitcoin/hashrate`
+
+Daily average network hashrate, plus the retargets inside the period. Query: `period` (default `1y`).
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/hashrate-difficulty",
+  "fetchedAt": 1797757710913, "stale": false, "period": "1m",
+  "currentHashrate": 9.211388475854022e20,
+  "currentDifficulty": 134676186573113.9,
+  "hashrates": [[1795219200000, 9.761081345311187e20], [1795305600000, 1.100847828949546e21]],
+  "difficulty": [
+    { "timestamp": 1795756640000, "height": 977760, "difficulty": 145088938867954.3, "changePercent": 7.61 },
+    { "timestamp": 1797059800000, "height": 979776, "difficulty": 134676186573113.9, "changePercent": -7.18 }
+  ]
+}
+```
+
+- `hashrates` is `[timestampMs, H/s]`, one point per UTC day, same tuple layout as OHLCV candles and DefiLlama TVL history. `all` is ~6,500 points (290 KB, 100 KB gzipped).
+- Typical chart (as on mempool.space): hashrate as a line on the left axis, `difficulty` as a step line on the right axis.
+
+##### `GET /v1/bitcoin/mining/pools`
+
+Pools ranked by blocks found in `period`. Query: `period` (default `1w`).
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/pools",
+  "fetchedAt": 1797757719060, "stale": false, "period": "1w",
+  "blockCount": 950,
+  "estimatedHashrate": 8.866e20, "estimatedHashrate3d": 8.319e20, "estimatedHashrate1w": 9.077e20,
+  "pools": [
+    { "slug": "foundryusa", "name": "Foundry USA", "link": "https://foundrydigital.com", "rank": 1,
+      "blockCount": 236, "share": 0.2484, "emptyBlocks": 0, "avgMatchRate": 99.98, "avgFeeDelta": -0.0224 }
+  ]
+}
+```
+
+- `share` is computed by Ferris: `blockCount / blockCount(total)`, 0–1. Use it for the pie chart.
+- `emptyBlocks`: blocks with only the coinbase transaction.
+- `avgMatchRate`: percent similarity of the pool's blocks to mempool.space's projected template (block "health").
+- `avgFeeDelta`: mean fee difference to the template as a fraction (`-0.02` = 2% fewer fees than expected).
+- Pool `slug` matches `pool.slug` on `/blocks`, so a block can be linked to its pool row.
+
+##### `GET /v1/bitcoin/mining/dominance`
+
+Each pool's weekly share of hashrate over time. Query: `period` (default `1y`).
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/pools-dominance",
+  "fetchedAt": 1797757719125, "stale": false, "period": "1y",
+  "pools": [
+    { "name": "Foundry USA", "points": [[1766361600000, 2.7378e20, 0.2618], [1766966400000, 3.1578e20, 0.2918]] },
+    { "name": "AntPool",     "points": [[1766361600000, 1.9270e20, 0.1843], [1766966400000, 1.9052e20, 0.1761]] }
+  ]
+}
+```
+
+- `points` is `[timestampMs, H/s, share 0–1]`, one per week. Ferris regroups mempool.space's flat rows per pool.
+- `pools` is ordered by share at the latest week, largest first, so `pools.slice(0, 8)` plus "Other" makes a clean stacked area chart. A pool may be missing on some weeks; treat that as 0.
+- Pools are keyed by `name` here (upstream gives no slug on this series).
+
+##### `GET /v1/bitcoin/mining/pool/{slug}`
+
+One pool's detail and full weekly hashrate history. `{slug}` is a `slug` from `mining/pools` (case-insensitive). The slug is checked against the cached all-time pool ranking first, so an unknown slug gets `404 POOL_NOT_FOUND` without an upstream call.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/mining/pool", "fetchedAt": 1797758410117, "stale": false,
+  "pool": {
+    "slug": "foundryusa", "name": "Foundry USA", "link": "https://foundrydigital.com",
+    "addresses": ["12KKDt4Mj7N5UAkQMN7LtPZMayenXHa8KL", "bc1qxhmdufsvnuaaaer4ynz88fspdsxq2h9e9cetdj"],
+    "blockCount": { "1w": 236, "24h": 32, "all": 77759 },
+    "blockShare": { "1w": 0.2484, "24h": 0.2406, "all": 0.0793 },
+    "estimatedHashrate": 2.1332e20, "reportedHashrate": null,
+    "avgBlockHealth": 99.43, "totalReward": 37207348739731.0
+  },
+  "hashrateHistory": [[1796601600000, 2.0695e20, 0.2100], [1797206400000, 2.4388e20, 0.2492]]
+}
+```
+
+- `hashrateHistory` is `[timestampMs, H/s, share 0–1]`, one per week, oldest first, since the pool's first block.
+- `addresses` are the payout addresses mempool.space uses to attribute blocks to the pool. `totalReward` is lifetime sats.
+- Link out with `https://mempool.space/mining/pool/{slug}`.
+
+##### `GET /v1/bitcoin/mining/rewards`
+
+Miner revenue totals over four trailing windows, with the fee/subsidy split computed by Ferris. No parameters.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/block-rewards",
+  "fetchedAt": 1797758409447, "stale": false,
+  "windows": [
+    { "window": "24h", "startHeight": 980763, "endHeight": 980906, "blockCount": 144,
+      "totalReward": 45238503587.0, "totalFees": 238503587.0, "totalSubsidy": 45000000000.0,
+      "feeSharePercent": 0.527, "txCount": 612960,
+      "avgFeesPerBlock": 1656274.9, "avgFeePerTx": 389.1, "avgTxPerBlock": 4256.7 },
+    { "window": "1w", "…": "…" }, { "window": "1m", "…": "…" }, { "window": "1y", "…": "…" }
+  ]
+}
+```
+
+- Windows are block counts, not clock time: 144 (`24h`), 1,008 (`1w`), 4,320 (`1m`), 52,560 (`1y`).
+- All amounts are sats. `feeSharePercent` = fees / total reward × 100. `avgFeePerTx` is sats per transaction.
+- Use for stat tiles: "Fees last 24h: 2.39 BTC (0.53% of miner revenue) · 612,960 txs · 389 sat avg fee".
+
+##### `GET /v1/bitcoin/blocks/revenue`
+
+Miner revenue over time split into fees and subsidy: the `blocks/rewards` and `blocks/fees` series joined on block height. Query: `period` (default `1y`). Shares cache slots with those two routes.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/block-rewards",
+  "fetchedAt": 1797758409519, "stale": false, "period": "1y",
+  "points": [
+    { "timestamp": 1797756253000, "avgHeight": 980904, "avgRewards": 313787269.0,
+      "avgFees": 1287269.0, "avgSubsidy": 312500000.0, "feeSharePercent": 0.41 }
+  ]
+}
+```
+
+- Sats per block. Chart as a stacked area (`avgSubsidy` + `avgFees`) or a line of `feeSharePercent`. Halvings show up as steps in `avgSubsidy` on `all`.
+- mempool.space buckets the two series separately; Ferris matches each rewards point to the fees point with the nearest height (within 6 blocks). For bucketed periods `avgSubsidy` can be off the exact schedule by a few thousand sats because of that averaging.
+- `all` is 1.0 MB (186 KB gzipped).
+
+##### Block series
+
+`GET /v1/bitcoin/blocks/fees`, `/blocks/rewards`, `/blocks/fee-rates`, `/blocks/sizes`. Query: `period` (default `1y`).
+
+For `24h` and `3d` every block is one point; for longer periods mempool.space averages blocks into buckets (`avgHeight` is the bucket's mean height). All share the envelope and `points` array, oldest first:
+
+```json
+{ "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mining/block-fees",
+  "fetchedAt": 1797757719232, "stale": false, "period": "1m",
+  "points": [ { "timestamp": 1795165879000, "avgHeight": 976715, "avgFees": 1075111.0 } ] }
+```
+
+| Route | Point fields |
+| --- | --- |
+| `blocks/fees` | `avgFees`: total fees per block, sats |
+| `blocks/rewards` | `avgRewards`: subsidy + fees per block, sats (subsidy is 312,500,000 since the 2024 halving) |
+| `blocks/fee-rates` | `p0 p10 p25 p50 p75 p90 p100`: fee-rate percentiles inside the block, sat/vB |
+| `blocks/sizes` | `avgSize` bytes, `avgWeight` WU (joined from mempool's two parallel series) |
+
+Ideas: fee share of miner revenue is already joined in [`blocks/revenue`](#get-v1bitcoinblocksrevenue); fee-rate bands as a percentile ribbon (`p10`–`p90`, `p50` line; `p100` is usually an outlier, keep it off the default view); block fullness = `avgWeight / 4e6`.
+
+Sizes at `all`: fees 440 KB (92 KB gz), sizes 570 KB (114 KB gz). Prefer `1y` or shorter by default.
+
+##### `GET /v1/bitcoin/blocks`
+
+The 15 most recent blocks, newest first. No parameters.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/blocks", "fetchedAt": 1797757710913, "stale": false,
+  "blocks": [
+    { "height": 980906, "hash": "000000000000000000006839fce5e11d1009b7bf1dbdde7a183c778e5b12774b",
+      "timestamp": 1797757565000, "txCount": 8024, "size": 1566651, "weight": 3994059,
+      "difficulty": 134676186573113.9, "pool": { "slug": "antpool", "name": "AntPool" },
+      "totalFees": 649766.0, "reward": 313149766.0, "medianFee": 0.2434, "avgFeeRate": 0.0,
+      "feeRange": [0.2302, 0.2434, 0.2434, 0.2434, 0.2434, 0.2434, 46.0], "matchRate": 99.87 }
+  ]
+}
+```
+
+- `feeRange` is 7 values: min, p10, p25, p50, p75, p90, max (sat/vB).
+- `pool` may be `null`. Link a block with `https://mempool.space/block/{hash}`.
+- Coinbase data, merkle roots and nonces are dropped.
+
+##### `GET /v1/bitcoin/fees`
+
+Fee estimates and the mempool as projected blocks. No parameters.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space", "fetchedAt": 1797757712196, "stale": false,
+  "recommended": { "fastest": 1.0, "halfHour": 0.5, "hour": 0.234, "economy": 0.2, "minimum": 0.1 },
+  "projectedBlocks": [
+    { "blockSize": 1890119.0, "blockVsize": 997887.5, "txCount": 6366, "totalFees": 492952.0,
+      "medianFee": 0.236, "feeRange": [0.234, 0.236, 0.236, 0.236, 0.2363, 0.2363, 16.09] }
+  ]
+}
+```
+
+- `recommended` is sat/vB with up to 3 decimals (sub-1 sat/vB rates are common now). `fastest` = next block, `halfHour` ≈ 3 blocks, `hour` ≈ 6 blocks.
+- `projectedBlocks` (up to 8) is how the current mempool would be mined; the last entry aggregates everything beyond. `blockVsize` near 1,000,000 means full.
+
+##### `GET /v1/bitcoin/mempool`
+
+Current backlog. No parameters.
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space", "fetchedAt": 1797757710967, "stale": false,
+  "count": 102540, "vsize": 38886503, "totalFee": 5545717.0,
+  "feeHistogram": [[2.677966, 50020.0], [1.7083057, 54118.0]]
+}
+```
+
+- `feeHistogram` is `[sat/vB, vbytes]`, highest fee rate first. Bands are ~50 kvB each, not fixed fee levels. Cumulative vsize down the list gives "how many MvB are ahead of fee rate X"; ÷ 1,000,000 ≈ blocks of backlog.
+
+##### `GET /v1/bitcoin/mempool/history`
+
+Mempool over time. Query: `period` (default `24h`), `buckets` (`true`/`false`, default `false`).
+
+```json
+{
+  "source": "mempool.space", "sourceUrl": "https://mempool.space/graphs/mempool",
+  "fetchedAt": 1797757721920, "stale": false, "period": "2h",
+  "feeLevels": [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, "…", 2000],
+  "points": [
+    { "timestamp": 1797750507000, "count": 112873.0, "vsize": 40295550.0, "vbytesPerSecond": 1015.0,
+      "minFee": 0.1, "totalFee": 6047633.0,
+      "vsizes": [40053787.0, 178647.0, 28636.0, "… 39 values"] }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `count` | Unconfirmed transactions (averaged for long periods, hence decimals) |
+| `vsize` | Total mempool size, vB (computed by Ferris as the sum of the buckets) |
+| `vbytesPerSecond` | Inflow rate, vB/s ("Transactions per second" chart on mempool.space) |
+| `minFee` | Minimum fee rate the node accepts, sat/vB |
+| `totalFee` | Sum of fees in the mempool, sats. Only on `2h` and `24h`. |
+| `vsizes` | Only with `buckets=true`: vB per fee bucket, 39 entries aligned with `feeLevels` |
+| `feeLevels` | Only with `buckets=true`: lower bound (sat/vB) of each bucket; bucket `i` covers `[feeLevels[i], feeLevels[i+1])`, the last one is open-ended |
+
+- Without `buckets`, one line chart per field. With `buckets`, a stacked area by fee level like mempool.space's mempool graph. Older rows that lacked the lowest buckets are zero-padded at the front, as mempool.space's own frontend does.
+- Point spacing: `2h` and `24h` are one per minute (≈ 140 / ≈ 1,440 points); longer periods are averaged.
+- `buckets=true` roughly triples the size: `24h` is 200 KB (33 KB gz) plain, 550 KB (95 KB gz) with buckets; `all` with buckets is 2.7 MB (750 KB gz). Use buckets only for the stacked chart.
+
+#### Choosing routes for common widgets
+
+| Widget | Calls | Refresh |
+| --- | --- | --- |
+| Network status card / header strip | `overview` | every 30 s |
+| Next difficulty adjustment gauge | `difficulty-adjustment` (or `overview.difficultyAdjustment`) | every 60 s |
+| Difficulty history | `difficulty-adjustments?period=…` | on open |
+| Hashrate & difficulty chart | `hashrate?period=…` | on open / every 10 min |
+| Mining pool pie + table | `mining/pools?period=1w` | every 10 min |
+| Pool detail page | `mining/pool/{slug}` | on open |
+| Miner revenue tiles | `mining/rewards` | every 10 min |
+| Fees vs. subsidy chart | `blocks/revenue?period=…` | on open |
+| Pool dominance over time | `mining/dominance?period=1y` | on open |
+| Fee market panel | `fees` + `mempool` | every 30 s |
+| Recent blocks ticker | `blocks` | every 30 s (new block ≈ 10 min) |
+| Mempool graph | `mempool/history?period=24h&buckets=true` | every 60 s for 2h/24h, on open otherwise |
+| Fee pressure | `blocks/fee-rates`, `blocks/fees` | on open |
+
+Pause polling when the tab is hidden (`document.visibilityState`).
+
+#### For backend consumers
+
+- Same routes, same JSON; no auth. Respect `Cache-Control` and `Retry-After`.
+- Do not hammer: all callers share one budget of 60 upstream calls per minute. A cold sweep of every route at every period is about 80 upstream calls, so a warm-up script should pace itself (one request per second is safe).
+- Rely on `fetchedAt`, not your receive time, for "as of" labels.
+
 ### Health
 
 `GET /healthz`
@@ -1097,6 +1544,10 @@ Defaults:
 - `TXFLOW_NETWORK` (`mainnet` | `testnet`; derived from the API host, required for custom hosts; mixed-network URLs fail at startup)
 - `DEFILLAMA_BASE_URL` (default: `https://api.llama.fi`; root of DefiLlama's TVL API. A paid plan uses `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths)
 - `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list and each protocol's TVL are reused before DefiLlama is asked again)
+- `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
+- `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
+- `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
+- `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)
