@@ -62,7 +62,7 @@ pub struct FetchTradesRequest {
     pub params: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FetchTradesParams {
     pub symbol: String,
     pub since: Option<u64>,
@@ -93,7 +93,7 @@ pub struct FetchOhlcvRequest {
     pub params: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FetchOhlcvParams {
     pub symbol: String,
     pub timeframe: Option<String>,
@@ -150,7 +150,7 @@ pub struct FetchOrderBookRequest {
     pub params: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FetchOrderBookParams {
     pub symbol: String,
     pub limit: Option<usize>,

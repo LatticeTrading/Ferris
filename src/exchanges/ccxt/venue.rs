@@ -154,7 +154,7 @@ impl ProviderConfig {
 }
 
 mod provider;
-pub(super) use provider::{exchange_error, Provider};
+pub(super) use provider::{exchange_error, rate_limited, Provider};
 
 #[cfg(test)]
 mod tests;

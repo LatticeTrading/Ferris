@@ -10,6 +10,7 @@ mod convert;
 mod liquidations;
 mod live;
 mod owner;
+mod pool;
 mod rest;
 mod statistics;
 pub(crate) mod statistics_profile;

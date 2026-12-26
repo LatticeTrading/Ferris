@@ -23,7 +23,8 @@ use super::{
     catalog::Catalog,
     catalogs::{pause_after, Catalogs},
     live::LiveHub,
-    rest::{fetch_snapshot, SnapshotRequest, SnapshotResponse},
+    pool::{SnapshotPool, SnapshotReply},
+    rest::{SnapshotRequest, SnapshotResponse},
     statistics::{fetch_statistics, report_catalog_failure},
     statistics_profile,
     stream::{live_scope, prepare_live, PreparedTopic},
@@ -74,7 +75,7 @@ enum Command {
     Snapshot {
         scope: CatalogScope,
         request: SnapshotRequest,
-        reply: oneshot::Sender<Result<SnapshotResponse, ExchangeError>>,
+        reply: SnapshotReply,
     },
     PrepareLive {
         scope: CatalogScope,
@@ -207,7 +208,8 @@ impl CcxtService {
             })
             .await
             .map_err(|_| owner_stopped(venue))?;
-        response.await.map_err(|_| owner_stopped(venue))?
+        let shared = response.await.map_err(|_| owner_stopped(venue))??;
+        Ok(Arc::unwrap_or_clone(shared))
     }
 
     pub(crate) async fn prepare_live(
@@ -377,6 +379,7 @@ async fn run_owner(
         catalogs: Catalogs::new(venue, config.clone()),
         config,
         observed: 0,
+        snapshots: SnapshotPool::new(venue),
     };
     // Commands whose catalog load just ended go before newer ones.
     let mut released = VecDeque::new();
@@ -420,6 +423,7 @@ struct OwnerLoop {
     catalogs: Catalogs<Command>,
     /// Generation last given to statistics that are read from the catalog.
     observed: u64,
+    snapshots: SnapshotPool,
 }
 
 impl OwnerLoop {
@@ -470,21 +474,14 @@ impl OwnerLoop {
                     }
                     return;
                 };
-                let snapshot = Arc::clone(&loaded.snapshot);
-                let mut provider = loaded.provider.fork();
-                let result = isolated(async {
-                    request.prepare(self.venue, scope, &provider)?;
-                    fetch_snapshot(
-                        self.venue,
-                        &mut provider,
-                        &snapshot.catalog,
-                        snapshot.timestamp,
-                        request,
-                    )
-                    .await
-                })
-                .await;
-                let _ = reply.send(result);
+                match isolated(async { request.prepare(self.venue, scope, &loaded.provider) }).await
+                {
+                    Ok(()) => {
+                        self.snapshots
+                            .submit(&loaded.snapshot, &loaded.provider, request, reply)
+                    }
+                    Err(error) => drop(reply.send(Err(error))),
+                }
             }
             Command::PrepareLive {
                 scope,
