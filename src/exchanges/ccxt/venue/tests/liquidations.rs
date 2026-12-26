@@ -42,17 +42,17 @@ const QUIET: Duration = Duration::from_millis(300);
 
 /// A venue peer that outlives its connections: it records every client frame,
 /// acknowledges (un)subscriptions and can drop the socket to force a reconnect.
-struct Peer {
-    url: String,
-    frames: Arc<Mutex<Vec<Value>>>,
+pub(super) struct Peer {
+    pub(super) url: String,
+    pub(super) frames: Arc<Mutex<Vec<Value>>>,
     outgoing: broadcast::Sender<Value>,
-    drop_connection: Arc<Notify>,
-    connections: Arc<AtomicUsize>,
-    task: JoinHandle<()>,
+    pub(super) drop_connection: Arc<Notify>,
+    pub(super) connections: Arc<AtomicUsize>,
+    pub(super) task: JoinHandle<()>,
 }
 
 impl Peer {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let frames = Arc::new(Mutex::new(Vec::new()));
@@ -125,12 +125,12 @@ impl Peer {
         }
     }
 
-    fn send(&self, frame: Value) {
+    pub(super) fn send(&self, frame: Value) {
         self.outgoing.send(frame).expect("a connected client");
     }
 
     /// Topics named by the client frames matching `op` (Bybit `args`, Binance `params`).
-    fn topics(&self, op: &str) -> Vec<String> {
+    pub(super) fn topics(&self, op: &str) -> Vec<String> {
         self.frames
             .lock()
             .iter()
@@ -146,7 +146,7 @@ impl Peer {
             .collect()
     }
 
-    async fn until(&self, label: &str, ready: impl Fn(&Peer) -> bool) {
+    pub(super) async fn until(&self, label: &str, ready: impl Fn(&Peer) -> bool) {
         timeout(WINDOW, async {
             while !ready(self) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -181,10 +181,10 @@ pub(super) struct Fixture {
 impl Fixture {
     pub(super) fn new(venue: Venue, url: &str, markets: Vec<Value>) -> Self {
         let scope = CatalogScope::Linear;
-        let ws = if venue == Venue::Binance {
-            json!({"linear": url})
-        } else {
-            json!({"public": {"linear": url}})
+        let ws = match venue {
+            Venue::Binance => json!({"linear": url}),
+            Venue::Aster => json!({"public": {"swap": url, "spot": url}}),
+            _ => json!({"public": {"linear": url}}),
         };
         let config = ProviderConfig {
             value: json!({
@@ -222,13 +222,22 @@ impl Fixture {
         channel: RealtimeChannel,
         symbol: &str,
     ) -> Result<PreparedTopic, crate::exchanges::traits::ExchangeError> {
+        self.prepare_with(channel, symbol, json!({})).await
+    }
+
+    pub(super) async fn prepare_with(
+        &self,
+        channel: RealtimeChannel,
+        symbol: &str,
+        params: Value,
+    ) -> Result<PreparedTopic, crate::exchanges::traits::ExchangeError> {
         let mut prepared = prepare_live(
             self.venue,
             channel,
             RealtimeTopic {
                 exchange: self.venue.public_id().into(),
                 symbol: symbol.into(),
-                params: json!({}),
+                params,
             },
             self.catalog.clone(),
             &self.provider,
@@ -249,7 +258,7 @@ impl Fixture {
     }
 }
 
-async fn next(receiver: &mut RealtimeReceiver) -> RealtimeUpdate {
+pub(super) async fn next(receiver: &mut RealtimeReceiver) -> RealtimeUpdate {
     timeout(WINDOW, receiver.recv())
         .await
         .expect("an update within the window")
@@ -267,7 +276,7 @@ async fn batch(receiver: &mut RealtimeReceiver, snapshot: bool) -> Vec<Liquidati
     }
 }
 
-async fn quiet(receiver: &mut RealtimeReceiver, label: &str) {
+pub(super) async fn quiet(receiver: &mut RealtimeReceiver, label: &str) {
     assert!(
         timeout(QUIET, receiver.recv()).await.is_err(),
         "unexpected update: {label}"
