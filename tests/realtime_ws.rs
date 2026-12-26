@@ -1317,6 +1317,125 @@ async fn websocket_protocol_delivers_acks_depth_views_errors_and_shutdown() {
     harness.stop().await;
 }
 
+/// Subscribe to BTC books, answer the first ping, then stop reading until the
+/// server has more unconfirmed data than it allows a client that is behind.
+async fn stalled_book_client(harness: &Harness, bind: &str) -> Client {
+    let (mut client, _) = connect_async(format!("ws://{bind}/v1/ws"))
+        .await
+        .expect("client should connect");
+    send_json(
+        &mut client,
+        json!({"op": "subscribe", "channel": "orderbook", "exchange": EXCHANGE, "symbol": BTC}),
+    )
+    .await;
+    next_type(&mut client, "subscribed").await;
+    harness
+        .upstream
+        .wait_until("upstream book subscription", |upstream| {
+            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        })
+        .await;
+    harness.upstream.emit_book("BTC", 1_000, 20);
+    next_orderbook(&mut client).await;
+    // The ping follows the book; reading it queues the answer.
+    let ping = timeout(WINDOW, client.next()).await.expect("ping in time");
+    assert!(matches!(ping, Some(Ok(TungsteniteMessage::Ping(_)))));
+    client.flush().await.expect("pong should send");
+    // The next ping is due a second after the first.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    for index in 0..80 {
+        harness.upstream.emit_book("BTC", 2_000 + index, 20);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    client
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_is_behind_gets_the_newest_book_and_none_older_than_an_error() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    let state = AppState::new(Arc::new(ExchangeRegistry::new()), harness.realtime.clone());
+    let app = Router::new()
+        .route("/v1/ws", get(web::trades_stream_ws))
+        .with_state(state);
+    let (bind, shutdown, server) = spawn_server(app).await;
+    let mut client = stalled_book_client(&harness, &bind).await;
+
+    // Held back; each replaces the previous, and the drop outdates the last.
+    for time in 3_000..3_010 {
+        upstream.emit_book("BTC", time, 20);
+    }
+    tokio::time::sleep(QUIET).await;
+    upstream.drop_connections();
+    upstream
+        .wait_until("resubscribe after the drop", |upstream| {
+            upstream.subscribe_frames("l2Book", "BTC").len() == 2
+        })
+        .await;
+    for time in 4_000..4_010 {
+        upstream.emit_book("BTC", time, 20);
+    }
+    tokio::time::sleep(QUIET).await;
+
+    let mut before = Vec::new();
+    loop {
+        let frame = next_json(&mut client).await;
+        if frame["type"] == "error" {
+            assert_eq!(frame["code"], "UPSTREAM_ERROR");
+            break;
+        }
+        before.push(frame["data"]["timestamp"].as_u64().expect("book time"));
+    }
+    assert!(before.is_sorted(), "books stay in order: {before:?}");
+    assert!(
+        before.iter().all(|time| *time < 3_000),
+        "a held book does not outlive its source's error: {before:?}"
+    );
+    let fresh = next_json(&mut client).await;
+    assert_eq!(fresh["type"], "orderbook");
+    assert_eq!(fresh["data"]["timestamp"], 4_009, "only the newest is sent");
+
+    // Reading again confirmed the backlog, so nothing is skipped any more.
+    for time in 5_000..5_005 {
+        upstream.emit_book("BTC", time, 20);
+    }
+    for time in 5_000..5_005 {
+        assert_eq!(next_orderbook(&mut client).await["data"]["timestamp"], time);
+    }
+
+    drop(client);
+    let _ = shutdown.send(());
+    let _ = server.await;
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_client_that_stops_answering_pings_is_closed() {
+    let harness = Harness::start().await;
+    let state = AppState::new(Arc::new(ExchangeRegistry::new()), harness.realtime.clone());
+    let app = Router::new()
+        .route("/v1/ws", get(web::trades_stream_ws))
+        .with_state(state);
+    let (bind, shutdown, server) = spawn_server(app).await;
+    let mut client = stalled_book_client(&harness, &bind).await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(66)).await;
+    tokio::time::resume();
+    // Let the server act before reading answers its pings again.
+    tokio::time::sleep(QUIET).await;
+    timeout(WINDOW, async {
+        while let Some(Ok(_)) = client.next().await {}
+    })
+    .await
+    .expect("a silent client must be closed");
+
+    let _ = shutdown.send(());
+    let _ = server.await;
+    harness.stop().await;
+}
+
 #[derive(Clone)]
 struct ExtendedStreams {
     frames: broadcast::Sender<(String, Value)>,

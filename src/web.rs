@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -17,13 +17,13 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::{
     sync::{
         broadcast,
-        mpsc::{channel, error::TrySendError, Sender},
+        mpsc::{channel, error::TrySendError, Receiver, Sender},
         watch, Mutex, Notify, RwLock,
     },
     task::JoinHandle,
@@ -695,6 +695,279 @@ const CLIENT_WRITE_BATCH: usize = 64;
 /// client sockets, so every flush is a packet: a busy client's burst leaves in
 /// one segment at most this much later, an idle client's frame immediately.
 const CLIENT_FLUSH_INTERVAL: Duration = Duration::from_millis(1);
+/// A client is behind while more than this many bytes are unconfirmed and pings
+/// take `CLIENT_BOOK_DELAY` longer than the best round trip seen. Without the
+/// second condition a distant client on a fast link, which always has much data
+/// in flight, would lose books.
+/// Measured at 256 kbps and 200 ms: 64 KB keeps books 2 s old, 32 KB 1 s, and
+/// 16 KB no longer fills the link.
+const CLIENT_BOOK_WINDOW: u64 = 32 * 1024;
+const CLIENT_BOOK_DELAY: Duration = Duration::from_millis(250);
+/// Longest round trip credited to distance rather than to a backlog.
+const CLIENT_MAX_ROUND_TRIP: Duration = Duration::from_secs(1);
+/// Pings measure what the client has read: at most one per this many bytes and,
+/// while answers are prompt, per this interval. Each costs a packet both ways:
+/// four per second and client added 18% CPU for 200 healthy clients.
+const CLIENT_PING_BYTES: u64 = 4 * 1024;
+const CLIENT_PING_INTERVAL: Duration = Duration::from_secs(1);
+/// A client that answered pings before and then stays silent this long is dead.
+const CLIENT_PONG_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Order books waiting for one client. A client that keeps up receives every
+/// book. For one that is behind, a newer book replaces the topic's waiting one.
+/// Progress is measured with WebSocket pings, because a socket write only shows
+/// that the kernel or a proxy took the bytes. A client that never answered a
+/// ping is not paced: its books are bounded like the outgoing queue.
+struct BookMailbox {
+    state: parking_lot::Mutex<BookState>,
+    ready: Notify,
+}
+
+#[derive(Default)]
+struct BookState {
+    /// In sending order. A replaced book keeps its topic's turn.
+    pending: VecDeque<PendingBook>,
+    /// Pings start with the first book, so other clients never see one.
+    has_books: bool,
+    written: u64,
+    confirmed: u64,
+    /// Outstanding pings: bytes written before each, and when it was written.
+    pings: VecDeque<(u64, tokio::time::Instant)>,
+    last_ping: Option<(u64, tokio::time::Instant)>,
+    last_pong: Option<tokio::time::Instant>,
+    best_round_trip: Option<Duration>,
+    /// The latest answered ping was late.
+    answered_late: bool,
+}
+
+struct PendingBook {
+    topic: Arc<str>,
+    frame: String,
+    since: tokio::time::Instant,
+}
+
+impl BookMailbox {
+    fn new() -> Self {
+        Self {
+            state: parking_lot::Mutex::default(),
+            ready: Notify::new(),
+        }
+    }
+
+    /// False when the client must be closed.
+    fn push(&self, topic: &Arc<str>, frame: String) -> bool {
+        let now = tokio::time::Instant::now();
+        {
+            let mut state = self.state.lock();
+            state.has_books = true;
+            if state.last_pong.is_none() && state.pending.len() >= CLIENT_OUTGOING_QUEUE_CAPACITY {
+                warn!("closing websocket client: outgoing queue is full");
+                return false;
+            }
+            let waiting = state
+                .newest_only(now)
+                .then(|| state.pending.iter().position(|book| book.topic == *topic))
+                .flatten();
+            if let Some(turn) = waiting {
+                state.pending[turn].frame = frame;
+                let mut index = 0;
+                state.pending.retain(|book| {
+                    index += 1;
+                    index <= turn + 1 || book.topic != *topic
+                });
+            } else {
+                state.pending.push_back(PendingBook {
+                    topic: topic.clone(),
+                    frame,
+                    since: now,
+                });
+            }
+        }
+        self.ready.notify_one();
+        true
+    }
+
+    /// Forget a topic's waiting books: it ended, or its source failed.
+    fn discard(&self, topic: &str) {
+        self.state
+            .lock()
+            .pending
+            .retain(|book| &*book.topic != topic);
+    }
+
+    /// The next frame to write: queued ones first, then a book. The lock spans
+    /// both looks, so a book never overtakes the `subscribed` or error queued
+    /// before it.
+    fn next_frame(&self, outgoing_receiver: &mut Receiver<Message>) -> Option<Message> {
+        let mut state = self.state.lock();
+        outgoing_receiver.try_recv().ok().or_else(|| state.take())
+    }
+
+    /// Account for a frame about to be written; returns the ping to write after it.
+    fn note_written(&self, bytes: usize) -> Option<Message> {
+        let mut state = self.state.lock();
+        state.written += bytes as u64;
+        let now = tokio::time::Instant::now();
+        let due = state.has_books
+            && state.last_ping.is_none_or(|(written, at)| {
+                state.written - written >= CLIENT_PING_BYTES
+                    && (state.answered_late || now - at >= CLIENT_PING_INTERVAL)
+            });
+        if !due {
+            return None;
+        }
+        let ping = (state.written, now);
+        state.last_ping = Some(ping);
+        state.pings.push_back(ping);
+        Some(Message::Ping(state.written.to_be_bytes().to_vec()))
+    }
+
+    /// A pong confirms its ping and all earlier ones; an unsolicited one nothing.
+    fn confirm(&self, payload: &[u8]) {
+        let Ok(written) = <[u8; 8]>::try_from(payload).map(u64::from_be_bytes) else {
+            return;
+        };
+        let mut state = self.state.lock();
+        let Some(index) = state.pings.iter().position(|ping| ping.0 == written) else {
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        let round_trip = now - state.pings[index].1;
+        state.pings.drain(..=index);
+        state.confirmed = written;
+        state.last_pong = Some(now);
+        state.best_round_trip = Some(
+            state
+                .best_round_trip
+                .map_or(round_trip, |best| best.min(round_trip)),
+        );
+        state.answered_late = state.is_late(round_trip);
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    fn is_dead(&self) -> bool {
+        let state = self.state.lock();
+        let (Some((_, pinged)), Some(answered)) = (state.pings.front(), state.last_pong) else {
+            return false;
+        };
+        (*pinged).max(answered).elapsed() >= CLIENT_PONG_TIMEOUT
+    }
+}
+
+impl BookState {
+    /// The next book to write, unless the client is behind.
+    fn take(&mut self) -> Option<Message> {
+        if self.pending.is_empty() || self.is_behind(tokio::time::Instant::now()) {
+            return None;
+        }
+        let book = self.pending.pop_front()?;
+        Some(Message::Text(book.frame))
+    }
+
+    /// Never true without an outstanding ping, whose answer resumes the writer.
+    fn is_behind(&self, now: tokio::time::Instant) -> bool {
+        self.written - self.confirmed > CLIENT_BOOK_WINDOW
+            && self
+                .pings
+                .front()
+                .is_some_and(|(_, at)| self.answered_late || self.is_late(now - *at))
+    }
+
+    fn is_late(&self, round_trip: Duration) -> bool {
+        self.best_round_trip
+            .is_some_and(|best| round_trip > best.min(CLIENT_MAX_ROUND_TRIP) + CLIENT_BOOK_DELAY)
+    }
+
+    /// Whether a new book replaces its topic's waiting one: the client is
+    /// behind, or the socket itself has stopped taking frames.
+    fn newest_only(&self, now: tokio::time::Instant) -> bool {
+        self.last_pong.is_some()
+            && (self.is_behind(now)
+                || self.pending.len() >= CLIENT_OUTGOING_QUEUE_CAPACITY / 2
+                || self
+                    .pending
+                    .front()
+                    .is_some_and(|book| now - book.since > CLIENT_BOOK_DELAY))
+    }
+}
+
+/// Writes one client's frames until the queue closes or the socket fails.
+/// Queued frames go first; books use what is left of the link.
+async fn write_client_frames<S>(
+    mut socket: S,
+    mut outgoing_receiver: Receiver<Message>,
+    books: Arc<BookMailbox>,
+) where
+    S: Sink<Message> + Unpin,
+{
+    let mut next_flush = tokio::time::Instant::now();
+    loop {
+        let message = match books.next_frame(&mut outgoing_receiver) {
+            Some(message) => message,
+            None => tokio::select! {
+                biased;
+                message = outgoing_receiver.recv() => match message {
+                    Some(message) => message,
+                    None => break,
+                },
+                _ = books.ready.notified() => continue,
+            },
+        };
+        if write_client_frame(&mut socket, &books, message)
+            .await
+            .is_err()
+        {
+            break;
+        }
+        // Flushed moments ago: this client is mid-burst. Let the rest of
+        // the burst queue up instead of sending one packet per frame.
+        if tokio::time::Instant::now() < next_flush {
+            tokio::time::sleep_until(next_flush).await;
+        }
+        // Coalesce what is already queued into one flush (one socket
+        // write). The bounded outgoing queue still closes a client that
+        // cannot keep up with anything but books.
+        let mut batched = 1;
+        let mut failed = false;
+        while batched < CLIENT_WRITE_BATCH {
+            let Some(message) = books.next_frame(&mut outgoing_receiver) else {
+                break;
+            };
+            if write_client_frame(&mut socket, &books, message)
+                .await
+                .is_err()
+            {
+                failed = true;
+                break;
+            }
+            batched += 1;
+        }
+        if failed || socket.flush().await.is_err() {
+            break;
+        }
+        next_flush = tokio::time::Instant::now() + CLIENT_FLUSH_INTERVAL;
+    }
+}
+
+async fn write_client_frame<S>(
+    socket: &mut S,
+    books: &BookMailbox,
+    message: Message,
+) -> Result<(), S::Error>
+where
+    S: Sink<Message> + Unpin,
+{
+    let ping = match &message {
+        Message::Text(text) => books.note_written(text.len()),
+        _ => None,
+    };
+    socket.feed(message).await?;
+    match ping {
+        Some(ping) => socket.feed(ping).await,
+        None => Ok(()),
+    }
+}
 
 pub async fn trades_stream_ws(
     ws: WebSocketUpgrade,
@@ -715,44 +988,18 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
     }
     let _lease = SocketLease(state.sockets.clone());
     let mut stopping = state.sockets.subscribe();
-    let (mut ws_sender, mut ws_receiver) = socket.split();
-    let (outgoing_sender, mut outgoing_receiver) =
-        channel::<Message>(CLIENT_OUTGOING_QUEUE_CAPACITY);
+    let (ws_sender, mut ws_receiver) = socket.split();
+    let (outgoing_sender, outgoing_receiver) = channel::<Message>(CLIENT_OUTGOING_QUEUE_CAPACITY);
+    let books = Arc::new(BookMailbox::new());
     let close_signal = Arc::new(Notify::new());
     let force_close = Arc::new(AtomicBool::new(false));
 
-    let mut writer_task = tokio::spawn(async move {
-        let mut next_flush = tokio::time::Instant::now();
-        while let Some(message) = outgoing_receiver.recv().await {
-            if ws_sender.feed(message).await.is_err() {
-                break;
-            }
-            // Flushed moments ago: this client is mid-burst. Let the rest of
-            // the burst queue up instead of sending one packet per frame.
-            if tokio::time::Instant::now() < next_flush {
-                tokio::time::sleep_until(next_flush).await;
-            }
-            // Coalesce what is already queued into one flush (one socket
-            // write). Order is unchanged, and the bounded outgoing queue still
-            // closes a client that cannot keep up.
-            let mut batched = 1;
-            let mut failed = false;
-            while batched < CLIENT_WRITE_BATCH {
-                let Ok(message) = outgoing_receiver.try_recv() else {
-                    break;
-                };
-                if ws_sender.feed(message).await.is_err() {
-                    failed = true;
-                    break;
-                }
-                batched += 1;
-            }
-            if failed || ws_sender.flush().await.is_err() {
-                break;
-            }
-            next_flush = tokio::time::Instant::now() + CLIENT_FLUSH_INTERVAL;
-        }
-    });
+    let mut writer_task = tokio::spawn(write_client_frames(
+        ws_sender,
+        outgoing_receiver,
+        books.clone(),
+    ));
+    let mut liveness = tokio::time::interval(CLIENT_PONG_TIMEOUT / 12);
 
     let mut subscriptions: HashMap<String, ClientSubscription> = HashMap::new();
     let mut stats_subscriptions: HashMap<String, MarketStatsClientSubscription> = HashMap::new();
@@ -767,6 +1014,14 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
                 force_close.store(true, Ordering::Release);
                 warn!("closing websocket client after forwarder backpressure");
                 break;
+            }
+            _ = liveness.tick() => {
+                if books.is_dead() {
+                    force_close.store(true, Ordering::Release);
+                    warn!("closing websocket client: it stopped answering pings");
+                    break;
+                }
+                continue;
             }
             next_message = ws_receiver.next() => next_message,
         };
@@ -790,6 +1045,7 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
                     break;
                 }
             }
+            Message::Pong(payload) => books.confirm(&payload),
             Message::Close(_) => {
                 break;
             }
@@ -829,6 +1085,7 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
                         &state,
                         command,
                         &outgoing_sender,
+                        &books,
                         &close_signal,
                         &mut subscriptions,
                         &mut stats_subscriptions,
@@ -873,6 +1130,7 @@ async fn handle_stream_command(
     state: &AppState,
     command: ParsedStreamCommand,
     outgoing_sender: &Sender<Message>,
+    books: &Arc<BookMailbox>,
     close_signal: &Arc<Notify>,
     subscriptions: &mut HashMap<String, ClientSubscription>,
     stats_subscriptions: &mut HashMap<String, MarketStatsClientSubscription>,
@@ -1080,6 +1338,8 @@ async fn handle_stream_command(
                 levels_limit,
                 receiver,
                 outgoing_sender.clone(),
+                books.clone(),
+                Arc::from(key.as_str()),
                 close_signal.clone(),
             );
 
@@ -1124,6 +1384,7 @@ async fn handle_stream_command(
             // before acknowledging, without any network unsubscribe round trip.
             existing.forward_task.abort();
             let _ = existing.forward_task.await;
+            books.discard(&client_key);
 
             send_ws_json(
                 outgoing_sender,
@@ -1186,12 +1447,15 @@ fn orderbook_view(orderbook: &CcxtOrderBook, levels_limit: usize) -> WsOrderBook
 
 /// One forwarder over the RAII receiver: it owns this viewer's demand, and
 /// dropping it (abort/unsubscribe/disconnect) removes exactly this viewer.
+#[allow(clippy::too_many_arguments)]
 fn spawn_realtime_forwarder(
     channel: RealtimeChannel,
     topic: RealtimeTopic,
     levels_limit: usize,
     mut receiver: RealtimeReceiver,
     outgoing_sender: Sender<Message>,
+    books: Arc<BookMailbox>,
+    client_key: Arc<str>,
     close_signal: Arc<Notify>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -1229,13 +1493,12 @@ fn spawn_realtime_forwarder(
                         },
                         RealtimeUpdate::OrderBook(orderbook) => {
                             let view = orderbook_view(&orderbook, levels_limit);
-                            match shared {
+                            let frame = match shared {
                                 Some((topic_json, encoded)) => {
                                     // Viewers whose depth exceeds the published
                                     // book all render the same complete view.
                                     let depth = view.asks.len().max(view.bids.len());
-                                    send_shared_frame(
-                                        &outgoing_sender,
+                                    shared_frame(
                                         "orderbook",
                                         topic_json,
                                         encoded,
@@ -1243,15 +1506,13 @@ fn spawn_realtime_forwarder(
                                         &view,
                                     )
                                 }
-                                None => send_ws_json(
-                                    &outgoing_sender,
-                                    &WsOrderBookUpdate {
-                                        message_type: "orderbook",
-                                        topic: &topic,
-                                        data: view,
-                                    },
-                                ),
-                            }
+                                None => encode_ws_json(&WsOrderBookUpdate {
+                                    message_type: "orderbook",
+                                    topic: &topic,
+                                    data: view,
+                                }),
+                            };
+                            frame.is_some_and(|frame| books.push(&client_key, frame))
                         }
                         RealtimeUpdate::Ohlcv(candles) => match shared {
                             Some((topic_json, encoded)) => send_shared_frame(
@@ -1301,14 +1562,18 @@ fn spawn_realtime_forwarder(
                             unreachable!("statistics demand is internal")
                         }
                         // Source lifecycle error: surface it as a WS error envelope and
-                        // never invent a successful update.
-                        RealtimeUpdate::Error(error) => send_topic_error(
-                            &outgoing_sender,
-                            channel.as_str(),
-                            &topic,
-                            "UPSTREAM_ERROR",
-                            error.to_string(),
-                        ),
+                        // never invent a successful update. A book still waiting
+                        // predates the error and must not follow it.
+                        RealtimeUpdate::Error(error) => {
+                            books.discard(&client_key);
+                            send_topic_error(
+                                &outgoing_sender,
+                                channel.as_str(),
+                                &topic,
+                                "UPSTREAM_ERROR",
+                                error.to_string(),
+                            )
+                        }
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => send_ws_json(
@@ -1334,9 +1599,7 @@ fn spawn_realtime_forwarder(
     })
 }
 
-/// Send `{"type":<kind>,"topic":<topic>,"data":<data>}` where the serialized
-/// `data` is shared across the publication's viewers. Byte-identical to
-/// serializing the corresponding `Ws*Update` envelope directly.
+/// Queues a [`shared_frame`].
 fn send_shared_frame<T: Serialize>(
     outgoing_sender: &Sender<Message>,
     kind: &str,
@@ -1345,16 +1608,22 @@ fn send_shared_frame<T: Serialize>(
     variant: (usize, BookAmountMode),
     data: &T,
 ) -> bool {
-    let Some(data) = encoded.get_or_encode(variant, || match serde_json::to_string(data) {
-        Ok(data) => Some(data),
-        Err(err) => {
-            warn!(error = %err, "failed to serialize websocket message");
-            None
-        }
-    }) else {
-        return false;
-    };
-    send_ws_text(outgoing_sender, data_frame(kind, topic_json, &data))
+    shared_frame(kind, topic_json, encoded, variant, data)
+        .is_some_and(|frame| send_ws_text(outgoing_sender, frame))
+}
+
+/// `{"type":<kind>,"topic":<topic>,"data":<data>}` where the serialized
+/// `data` is shared across the publication's viewers. Byte-identical to
+/// serializing the corresponding `Ws*Update` envelope directly.
+fn shared_frame<T: Serialize>(
+    kind: &str,
+    topic_json: &str,
+    encoded: &EncodedPayloads,
+    variant: (usize, BookAmountMode),
+    data: &T,
+) -> Option<String> {
+    let data = encoded.get_or_encode(variant, || encode_ws_json(data))?;
+    Some(data_frame(kind, topic_json, &data))
 }
 
 fn data_frame(kind: &str, topic_json: &str, data: &str) -> String {
@@ -1530,15 +1799,17 @@ fn send_error_frame<T: Serialize>(
 }
 
 fn send_ws_json<T: Serialize>(outgoing_sender: &Sender<Message>, payload: &T) -> bool {
-    let encoded = match serde_json::to_string(payload) {
-        Ok(encoded) => encoded,
+    encode_ws_json(payload).is_some_and(|encoded| send_ws_text(outgoing_sender, encoded))
+}
+
+fn encode_ws_json<T: Serialize>(payload: &T) -> Option<String> {
+    match serde_json::to_string(payload) {
+        Ok(encoded) => Some(encoded),
         Err(err) => {
             warn!(error = %err, "failed to serialize websocket message");
-            return false;
+            None
         }
-    };
-
-    send_ws_text(outgoing_sender, encoded)
+    }
 }
 
 fn send_ws_text(outgoing_sender: &Sender<Message>, encoded: String) -> bool {
@@ -1894,5 +2165,161 @@ mod tests {
         let key_b = markets_cache_key("bybit", &params_b, false).expect("key should build");
 
         assert_eq!(key_a, key_b);
+    }
+
+    fn text(frame: &str) -> Option<Message> {
+        Some(Message::Text(frame.to_string()))
+    }
+
+    /// A mailbox whose client answered its first ping, then fell behind.
+    /// Returns the ping whose answer releases it.
+    async fn behind() -> (BookMailbox, Vec<u8>) {
+        let books = BookMailbox::new();
+        let topic = Arc::from("warm-up");
+        assert!(books.push(&topic, "first".to_string()));
+        assert_eq!(books.state.lock().take(), text("first"));
+        let Some(Message::Ping(ping)) = books.note_written(5) else {
+            panic!("the first book is followed by a ping");
+        };
+        books.confirm(&ping);
+        tokio::time::advance(CLIENT_PING_INTERVAL).await;
+        let Some(Message::Ping(ping)) = books.note_written(CLIENT_BOOK_WINDOW as usize + 1) else {
+            panic!("a ping follows the written bytes");
+        };
+        tokio::time::advance(CLIENT_BOOK_DELAY + Duration::from_millis(1)).await;
+        (books, ping)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_client_that_is_behind_skips_to_the_newest_book() {
+        let (books, ping) = behind().await;
+        let (btc, eth) = (Arc::from("btc"), Arc::from("eth"));
+        for (topic, frame) in [(&btc, "b1"), (&eth, "e1"), (&btc, "b2"), (&btc, "b3")] {
+            assert!(books.push(topic, frame.to_string()));
+        }
+        assert_eq!(books.state.lock().take(), None);
+
+        // The replaced book keeps its topic's turn.
+        books.confirm(&ping);
+        assert_eq!(books.state.lock().take(), text("b3"));
+        assert_eq!(books.state.lock().take(), text("e1"));
+
+        // Caught up: a burst on one topic is delivered whole.
+        for frame in ["b4", "b5", "b6"] {
+            assert!(books.push(&btc, frame.to_string()));
+        }
+        for frame in ["b4", "b5", "b6"] {
+            assert_eq!(books.state.lock().take(), text(frame));
+        }
+        assert_eq!(books.state.lock().take(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn much_data_in_flight_does_not_make_a_distant_client_slow() {
+        let books = BookMailbox::new();
+        let topic = Arc::from("btc");
+        let round_trip = Duration::from_millis(700);
+        assert!(books.push(&topic, "first".to_string()));
+        books
+            .state
+            .lock()
+            .take()
+            .expect("nothing holds the first book");
+        for _ in 0..3 {
+            let Some(Message::Ping(ping)) = books.note_written(4 * CLIENT_BOOK_WINDOW as usize)
+            else {
+                panic!("a ping follows the written bytes");
+            };
+            tokio::time::advance(round_trip).await;
+            assert!(books.push(&topic, "next".to_string()));
+            assert_eq!(books.state.lock().take(), text("next"));
+            books.confirm(&ping);
+            tokio::time::advance(CLIENT_PING_INTERVAL).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_socket_that_stops_taking_frames_keeps_only_the_newest_books() {
+        let books = BookMailbox::new();
+        let topic = Arc::from("btc");
+        let Some(Message::Ping(ping)) = ({
+            assert!(books.push(&topic, "first".to_string()));
+            books.state.lock().take();
+            books.note_written(5)
+        }) else {
+            panic!("the first book is followed by a ping");
+        };
+        books.confirm(&ping);
+        // Nothing is taken: the writer is stuck in a socket write.
+        for index in 0..CLIENT_OUTGOING_QUEUE_CAPACITY * 2 {
+            assert!(books.push(&topic, format!("b{index}")));
+        }
+        assert!(books.state.lock().pending.len() <= CLIENT_OUTGOING_QUEUE_CAPACITY / 2);
+        tokio::time::advance(CLIENT_BOOK_DELAY + Duration::from_millis(1)).await;
+        assert!(books.push(&topic, "newest".to_string()));
+        assert_eq!(books.state.lock().take(), text("newest"));
+        assert_eq!(books.state.lock().take(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_frames_precede_books_and_an_ended_topic_leaves_none() {
+        let (books, ping) = behind().await;
+        let (btc, eth) = (Arc::from("btc"), Arc::from("eth"));
+        let (sender, receiver) = channel(CLIENT_OUTGOING_QUEUE_CAPACITY);
+        assert!(books.push(&btc, "before the error".to_string()));
+        assert!(books.push(&eth, "unsubscribed".to_string()));
+        for (topic, frame) in [("btc", "error"), ("eth", "unsubscribed ack")] {
+            books.discard(topic);
+            assert!(send_ws_text(&sender, frame.to_string()));
+        }
+        assert!(books.push(&btc, "after the error".to_string()));
+        books.confirm(&ping);
+        drop(sender);
+
+        let mut written: Vec<Message> = Vec::new();
+        write_client_frames(&mut written, receiver, Arc::new(books)).await;
+        written.retain(|message| matches!(message, Message::Text(_)));
+        assert_eq!(
+            written,
+            ["error", "unsubscribed ack", "after the error"].map(|frame| text(frame).unwrap())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_answers_pings_keeps_the_bounded_queue() {
+        let books = BookMailbox::new();
+        let topic = Arc::from("btc");
+        assert!(books.push(&topic, "first".to_string()));
+        assert!(books.state.lock().take().is_some());
+        assert!(books
+            .note_written(10 * CLIENT_BOOK_WINDOW as usize)
+            .is_some());
+        // Not an answer to any ping of ours.
+        books.confirm(b"");
+        books.confirm(&[0; 8]);
+        tokio::time::advance(10 * CLIENT_PONG_TIMEOUT).await;
+        assert!(!books.is_dead());
+
+        // Every book is delivered, none is held back or replaced.
+        for index in 0..CLIENT_OUTGOING_QUEUE_CAPACITY {
+            assert!(books.push(&topic, index.to_string()));
+        }
+        assert!(!books.push(&topic, "one too many".to_string()));
+        for index in 0..CLIENT_OUTGOING_QUEUE_CAPACITY {
+            assert_eq!(books.state.lock().take(), text(&index.to_string()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_answering_is_dead_only_with_a_ping_outstanding() {
+        let (books, ping) = behind().await;
+        tokio::time::advance(CLIENT_PONG_TIMEOUT - Duration::from_secs(1)).await;
+        assert!(!books.is_dead());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(books.is_dead());
+
+        books.confirm(&ping);
+        tokio::time::advance(10 * CLIENT_PONG_TIMEOUT).await;
+        assert!(!books.is_dead(), "an idle client owes no answer");
     }
 }
