@@ -37,61 +37,144 @@ macro_rules! dispatch {
     };
 }
 
+/// The market metadata one core loaded. Every field is a stock `Value`, so a
+/// clone shares the tables; it stays on its owner thread like the core does.
+#[derive(Clone)]
+pub(in crate::exchanges::ccxt) struct MarketState {
+    markets: ccxt::Value,
+    markets_by_id: ccxt::Value,
+    symbols: ccxt::Value,
+    ids: ccxt::Value,
+    currencies: ccxt::Value,
+    currencies_by_id: ccxt::Value,
+    base_currencies: ccxt::Value,
+    quote_currencies: ccxt::Value,
+    codes: ccxt::Value,
+    /// Stock keeps some lookup tables here (Hyperliquid's token names,
+    /// Extended's numeric currency ids, Bitfinex's margin ids).
+    options: ccxt::Value,
+}
+
+impl MarketState {
+    fn of(core: &ccxt::exchange::Exchange) -> Self {
+        Self {
+            markets: core.markets.clone(),
+            markets_by_id: core.markets_by_id.clone(),
+            symbols: core.symbols.clone(),
+            ids: core.ids.clone(),
+            currencies: core.currencies.clone(),
+            currencies_by_id: core.currencies_by_id.clone(),
+            base_currencies: core.baseCurrencies.clone(),
+            quote_currencies: core.quoteCurrencies.clone(),
+            codes: core.codes.clone(),
+            options: core.options.clone(),
+        }
+    }
+
+    fn install(&self, core: &mut ccxt::exchange::Exchange) {
+        core.markets = self.markets.clone();
+        core.markets_by_id = self.markets_by_id.clone();
+        core.symbols = self.symbols.clone();
+        core.ids = self.ids.clone();
+        core.currencies = self.currencies.clone();
+        core.currencies_by_id = self.currencies_by_id.clone();
+        core.baseCurrencies = self.base_currencies.clone();
+        core.quoteCurrencies = self.quote_currencies.clone();
+        core.codes = self.codes.clone();
+        core.options = self.options.clone();
+    }
+}
+
 impl Provider {
+    /// A core without markets; `load_markets` must succeed before it serves data.
     pub(in crate::exchanges::ccxt) fn new(
         venue: Venue,
         scope: CatalogScope,
         config: &ProviderConfig,
     ) -> Self {
+        Self::build(venue, scope, config, None)
+    }
+
+    /// A core that serves data without I/O, from markets another core of the
+    /// same venue, scope and configuration loaded.
+    pub(in crate::exchanges::ccxt) fn seeded(
+        venue: Venue,
+        scope: CatalogScope,
+        config: &ProviderConfig,
+        markets: &MarketState,
+    ) -> Self {
+        Self::build(venue, scope, config, Some(markets))
+    }
+
+    fn build(
+        venue: Venue,
+        scope: CatalogScope,
+        config: &ProviderConfig,
+        markets: Option<&MarketState>,
+    ) -> Self {
+        use ccxt::exchanges;
         let config = Some(config.for_scope(venue, scope));
+        macro_rules! wrap {
+            ($exchange:ident, $core:expr) => {{
+                let mut core = $core;
+                if let Some(markets) = markets {
+                    markets.install(&mut core.exchange);
+                }
+                Self::$exchange(ccxt::$exchange::from_core(core))
+            }};
+        }
         match venue {
-            Venue::Binance => Self::Binance(ccxt::Binance::new(config)),
-            Venue::Bybit => Self::Bybit(ccxt::Bybit::new(config)),
-            Venue::Hyperliquid => Self::Hyperliquid(ccxt::Hyperliquid::new(config)),
-            Venue::Lighter => Self::Lighter(ccxt::Lighter::new(config)),
-            Venue::Aster => Self::Aster(ccxt::Aster::new(config)),
-            Venue::Apex => Self::Apex(ccxt::Apex::new(config)),
-            Venue::Bitfinex => Self::Bitfinex(ccxt::Bitfinex::new(config)),
-            Venue::Kucoin => Self::Kucoin(ccxt::Kucoin::new(config)),
-            Venue::Nado => Self::Nado(ccxt::Nado::new(config)),
-            Venue::Extended => {
-                Self::Extended(super::super::venues::extended::rest_provider(config))
-            }
+            Venue::Binance => wrap!(Binance, exchanges::binance::BinanceCore::new(config)),
+            Venue::Bybit => wrap!(Bybit, exchanges::bybit::BybitCore::new(config)),
+            Venue::Hyperliquid => wrap!(
+                Hyperliquid,
+                exchanges::hyperliquid::HyperliquidCore::new(config)
+            ),
+            Venue::Lighter => wrap!(Lighter, exchanges::lighter::LighterCore::new(config)),
+            Venue::Aster => wrap!(Aster, exchanges::aster::AsterCore::new(config)),
+            Venue::Apex => wrap!(Apex, exchanges::apex::ApexCore::new(config)),
+            Venue::Bitfinex => wrap!(Bitfinex, exchanges::bitfinex::BitfinexCore::new(config)),
+            Venue::Kucoin => wrap!(Kucoin, exchanges::kucoin::KucoinCore::new(config)),
+            Venue::Nado => wrap!(Nado, exchanges::nado::NadoCore::new(config)),
+            Venue::Extended => wrap!(Extended, super::super::venues::extended::rest_core(config)),
         }
     }
 
-    pub(in crate::exchanges::ccxt) async fn load_markets(
-        &mut self,
-        reload: bool,
-    ) -> ccxt::Result<Vec<Market>> {
+    pub(in crate::exchanges::ccxt) fn market_state(&self) -> MarketState {
+        dispatch!(self, exchange => MarketState::of(&exchange.exchange))
+    }
+
+    /// Load metadata into a core made by [`Provider::new`]. A refresh uses a new
+    /// core too: this future may be dropped mid-call, which leaves stock's
+    /// dispatch guard set, and a core in that state answers a later reload with
+    /// its old markets.
+    pub(in crate::exchanges::ccxt) async fn load_markets(&mut self) -> ccxt::Result<Vec<Market>> {
         if let Self::Hyperliquid(exchange) = self {
-            if reload || exchange.markets().is_empty() {
-                let response = exchange
-                    .call_raw(
-                        "public_post_info",
-                        vec![ccxt::Value::from_json(&json!({"type":"spotMeta"}))],
-                    )
-                    .await?;
-                let raw = response.to_json();
-                let mut cached = JsonMap::new();
-                for token in raw["tokens"].as_array().into_iter().flatten() {
-                    let Some(index) = token["index"].as_u64() else {
-                        continue;
-                    };
-                    let Some(name) = token["name"].as_str() else {
-                        continue;
-                    };
-                    cached.insert(index.to_string(), JsonValue::String(name.to_string()));
-                }
-                exchange.set_options(Params::new().with_json(
-                    "cachedCurrenciesById",
-                    &JsonValue::Object(cached).to_string(),
-                ));
+            let response = exchange
+                .call_raw(
+                    "public_post_info",
+                    vec![ccxt::Value::from_json(&json!({"type":"spotMeta"}))],
+                )
+                .await?;
+            let raw = response.to_json();
+            let mut cached = JsonMap::new();
+            for token in raw["tokens"].as_array().into_iter().flatten() {
+                let Some(index) = token["index"].as_u64() else {
+                    continue;
+                };
+                let Some(name) = token["name"].as_str() else {
+                    continue;
+                };
+                cached.insert(index.to_string(), JsonValue::String(name.to_string()));
             }
+            exchange.set_options(Params::new().with_json(
+                "cachedCurrenciesById",
+                &JsonValue::Object(cached).to_string(),
+            ));
         }
         // Stock's fallible inherent method preserves acquisition errors rather
         // than presenting a failed load as an empty metadata snapshot.
-        dispatch!(self, exchange => exchange.try_load_markets(reload).await)
+        dispatch!(self, exchange => exchange.try_load_markets(false).await)
     }
 
     pub(in crate::exchanges::ccxt) fn precision_mode(&self) -> Result<i64, ExchangeError> {

@@ -136,7 +136,8 @@ pub(super) async fn fetch_statistics(
     };
     Ok(MarketStatsSourceSnapshot {
         rows,
-        // The owner-loaded catalog is authoritative and complete for its profile.
+        // The owner-loaded catalog is authoritative and complete for its profile;
+        // the owner withdraws that while the catalog cannot be refreshed.
         catalog_known: true,
         complete_catalogs: products,
         contexts_valid,

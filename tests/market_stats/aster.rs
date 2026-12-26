@@ -337,8 +337,9 @@ async fn aster_swap_identity_volumes_funding_and_absent_open_interest() {
 #[tokio::test]
 async fn aster_http_ws_share_acquisition_and_revise_deltas() {
     let (mock, upstream, upstream_stop, upstream_task) = server().await;
+    let service = super::ccxt_service(Venue::Aster, &upstream, 2_000);
     let source: Arc<dyn MarketDataExchange> =
-        super::ccxt_stats_exchange(Venue::Aster, &upstream, 2_000);
+        Arc::new(super::CcxtExchange::new(Venue::Aster, service.clone()));
     let (base, state, stop, task) = super::backend(source).await;
     let client = reqwest::Client::new();
 
@@ -401,6 +402,7 @@ async fn aster_http_ws_share_acquisition_and_revise_deltas() {
     let mut catalog = catalog();
     catalog[0]["status"] = json!("SETTLING");
     mock.catalog(catalog).await;
+    super::reload_catalog(&service, Venue::Aster).await.unwrap();
     tokio::time::sleep(Duration::from_secs(31)).await;
     let removed = super::ws_delta(&mut all_socket, &mut all).await;
     super::ws_delta(&mut selected_socket, &mut selected).await;
