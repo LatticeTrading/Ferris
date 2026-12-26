@@ -920,9 +920,9 @@ Each venue's window was checked on 2026-12-09 against its own candles 24 hours e
 
 Protocol TVL from [DefiLlama](https://defillama.com), served from this backend so the frontend never calls DefiLlama itself. Both endpoints are `GET`, return USD amounts and millisecond timestamps, and carry `source`, `sourceUrl` (link back to DefiLlama for attribution), `fetchedAt`, and `stale`.
 
-The upstream is the free API (`https://api.llama.fi`, no key). Responses are cut down to chart and table fields and cached in memory for 30 minutes (`DEFILLAMA_CACHE_TTL_SECONDS`), so a value can be up to 30 minutes older than DefiLlama's, which itself recomputes TVL hourly. `fetchedAt` says when the served value was read. When a refresh fails, the last good value is served with `stale: true` for up to 6 hours. Upstream use is capped at 60 requests per minute; past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`.
+The upstream is the free API (`https://api.llama.fi`, no key). Responses are cut down to chart and table fields and cached in memory for 30 minutes (`DEFILLAMA_CACHE_TTL_SECONDS`), so a value can be up to 30 minutes older than DefiLlama's, which itself recomputes TVL hourly. `fetchedAt` says when the served value was read. After that the next request starts a refresh and waits up to 250 ms for it; if DefiLlama is slower, the cached value is served with `stale: true` while the refresh continues, as long as it is less than 5 hours old (10 cache periods, at most 6 hours). Older values are not served without waiting for the refresh. When a refresh fails, the last good value is served with `stale: true` for up to 6 hours. Upstream use is capped at 60 requests per minute; past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`.
 
-Responses are gzipped for clients that send `Accept-Encoding: gzip`, and browsers may reuse them for 5 minutes (`Cache-Control: public, max-age=300`).
+Responses are gzipped for clients that send `Accept-Encoding: gzip`, and browsers may reuse them for 5 minutes (`Cache-Control: public, max-age=300`). A `stale: true` response carries `Cache-Control: no-cache` instead: request it again after a few seconds to get the refreshed value.
 
 #### `GET /v1/defillama/protocols`
 
@@ -1030,7 +1030,7 @@ Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FO
 
 Bitcoin network statistics from the free [mempool.space REST API](https://mempool.space/docs/api/rest), served from this backend so the frontend never calls mempool.space itself: difficulty and its adjustments, hashrate, mining pools, miner revenue, block fee/reward/fee-rate/size history, fee estimates, the mempool and its history, and the latest blocks. Price data is deliberately not proxied (no `/prices`, and the `USD` field on block series is dropped).
 
-Live data (fees, mempool, latest blocks, the current difficulty epoch, `2h`/`24h` series) is cached for 30 seconds (`MEMPOOL_LIVE_TTL_SECONDS`), charts for 10 minutes (`MEMPOOL_CHART_TTL_SECONDS`). Concurrent callers share one refresh. When a refresh fails, the last good value is served with `stale: true` for up to 2 hours. Upstream use is capped at 60 requests per minute (`MEMPOOL_REQUESTS_PER_MINUTE`); past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`. Only fixed period values and known pool slugs reach mempool.space.
+Live data (fees, mempool, latest blocks, the current difficulty epoch, `2h`/`24h` series) is cached for 30 seconds (`MEMPOOL_LIVE_TTL_SECONDS`), charts for 10 minutes (`MEMPOOL_CHART_TTL_SECONDS`). Concurrent callers share one refresh, which normally completes even if they disconnect. A request that finds an expired value waits up to 250 ms for the refresh; if mempool.space is slower, the expired value is served with `stale: true` while the refresh continues, as long as it is less than 10 cache periods old (5 minutes for live data, 100 minutes for charts). Older values are not served without waiting for the refresh. When a refresh fails, the last good value is served with `stale: true` for up to 2 hours. Upstream use is capped at 60 requests per minute (`MEMPOOL_REQUESTS_PER_MINUTE`); past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`. Only fixed period values and known pool slugs reach mempool.space.
 
 #### Quick start
 
@@ -1066,7 +1066,7 @@ const data = await res.json();
   | `source` | Always `"mempool.space"`. Show it as the data credit. |
   | `sourceUrl` | Link to the matching mempool.space page, for attribution. |
   | `fetchedAt` | When Ferris read the value from mempool.space, ms since epoch. For combined routes, the oldest part. |
-  | `stale` | `true` when the latest refresh failed and an older cached value is being served (at most 2 h old). Show a hint, not an error. |
+  | `stale` | `true` when an expired cached value is being served because its refresh is still running (at most 10 cache periods old) or failed (at most 2 h old). Show a hint, not an error, and request it again after a few seconds. |
   | `period` | Present on period-based routes; the period actually served (lowercase). |
 
 - All timestamps are **milliseconds** since the Unix epoch (mempool.space uses seconds; we convert).
@@ -1096,6 +1096,7 @@ Case-insensitive `period` query parameter. Only these values are accepted; anyth
 | --- | --- | --- |
 | Live: `overview`, `difficulty-adjustment`, `fees`, `mempool`, `blocks`, and any `2h`/`24h` period | 30 s | `public, max-age=15` |
 | Charts: every other period, plus `mining/rewards` and `mining/pool/{slug}` | 10 min | `public, max-age=120` |
+| Any response with `stale: true` | - | `no-cache` |
 
 A new block arrives about every 10 minutes, so polling live routes more often than every 15 to 30 seconds returns the same data. Chart routes can be fetched once when the chart opens. Every client shares the same cache, so concurrent users do not multiply upstream calls.
 
@@ -1476,7 +1477,7 @@ Pause polling when the tab is hidden (`document.visibilityState`).
 
 The [alternative.me Crypto Fear & Greed Index](https://alternative.me/crypto/fear-and-greed-index/): one value per UTC day from 0 (extreme fear) to 100 (extreme greed), with full daily history since 2018-02-01 (about 3,200 points). The frontend calls Ferris, never alternative.me.
 
-The upstream is the free API (`https://api.alternative.me/fng/?limit=0`, no key). The whole history is fetched in one request and cached in memory for 1 hour (`FEAR_GREED_CACHE_TTL_SECONDS`), or until shortly after the next daily value upstream announces, whichever comes first. Concurrent callers share one refresh. When a refresh fails, the last good value is served with `stale: true` for up to 48 hours; a failed refresh is not retried for 30 seconds (or the upstream `Retry-After`, capped at 10 minutes). Responses are gzipped and carry `Cache-Control: public, max-age=300`.
+The upstream is the free API (`https://api.alternative.me/fng/?limit=0`, no key). The whole history is fetched in one request and cached in memory for 1 hour (`FEAR_GREED_CACHE_TTL_SECONDS`), or until shortly after the next daily value upstream announces, whichever comes first. Concurrent callers share one refresh, which normally completes even if they disconnect. A request that finds the cached history expired waits up to 250 ms for the refresh; if alternative.me is slower, that history is served with `stale: true` while the refresh continues, as long as it is less than 10 hours old (10 cache periods). When a refresh fails, the last good value is served with `stale: true` for up to 48 hours; a failed refresh is not retried for 30 seconds (or the upstream `Retry-After`, capped at 10 minutes). Responses are gzipped and carry `Cache-Control: public, max-age=300`, or `no-cache` when `stale` is `true`.
 
 **Attribution is required.** alternative.me allows commercial use only when the source is credited right next to the displayed data. Render `source` and link `sourceUrl` beside the gauge or chart.
 

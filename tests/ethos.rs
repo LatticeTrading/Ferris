@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 struct Upstream {
     /// `path?query` of each request, and its `X-Ethos-Client` header.
     calls: Mutex<Vec<(String, Option<String>)>>,
+    /// Requests are not answered while a test holds this for writing.
+    gate: tokio::sync::RwLock<()>,
 }
 
 impl Upstream {
@@ -119,6 +121,7 @@ async fn mock(
         .lock()
         .unwrap()
         .push((format!("/{path}?{}", q.join("&")), client));
+    let _open = upstream.gate.read().await;
     let param = |name: &str| {
         query
             .iter()
@@ -428,6 +431,45 @@ async fn raw_passes_allowlisted_reads_through_unchanged() {
             "{path} reached Ethos"
         );
     }
+}
+
+#[tokio::test]
+async fn expired_values_are_served_early_and_refreshed_once() {
+    let harness = Harness::start().await;
+    let raw = format!("{}/v1/ethos/raw/markets?limit=1", harness.base);
+    let first = harness.body("/v1/ethos/markets").await;
+    reqwest::get(&raw).await.unwrap();
+    let advance = |seconds| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    advance(61).await;
+
+    let gate = harness.upstream.gate.write().await;
+    let requests = (0..20).map(|_| harness.body("/v1/ethos/markets"));
+    for body in futures_util::future::join_all(requests).await {
+        assert_eq!(body["stale"], true);
+        assert_eq!(body["fetchedAt"], first["fetchedAt"]);
+    }
+    let response = reqwest::get(&raw).await.unwrap();
+    assert_eq!(response.headers()["x-ethos-stale"], "true");
+    assert_eq!(response.headers()["cache-control"], "no-cache");
+    drop(gate);
+    while harness.body("/v1/ethos/markets").await["stale"] == true {}
+    // Two pages per load.
+    assert_eq!(harness.calls_to("/markets-v2?"), 4);
+
+    // Ten TTLs on, the caller waits for the refresh.
+    advance(301).await;
+    let gate = harness.upstream.gate.write().await;
+    let waiting = harness.body("/v1/ethos/markets");
+    assert!(tokio::time::timeout(Duration::from_millis(600), waiting)
+        .await
+        .is_err());
+    drop(gate);
+    assert_eq!(harness.body("/v1/ethos/markets").await["stale"], false);
+    assert_eq!(harness.calls_to("/markets-v2?"), 6);
 }
 
 /// Run with `cargo test --test ethos -- --ignored` to hit the real API.

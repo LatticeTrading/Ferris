@@ -33,6 +33,8 @@ struct Upstream {
     forced_status: AtomicU16,
     /// `time_until_update` on the newest row, seconds.
     until_update: AtomicU64,
+    /// Requests are not answered while a test holds this for writing.
+    gate: tokio::sync::RwLock<()>,
 }
 
 impl Upstream {
@@ -40,8 +42,9 @@ impl Upstream {
         self.calls.lock().unwrap().clone()
     }
 
-    fn respond(&self, query: String) -> Response {
+    async fn respond(&self, query: String) -> Response {
         self.calls.lock().unwrap().push(query);
+        let _open = self.gate.read().await;
         match self.forced_status.load(Ordering::SeqCst) {
             0 => Json(fixture(self.until_update.load(Ordering::SeqCst))).into_response(),
             429 => (
@@ -106,7 +109,7 @@ impl Harness {
                 "/fng/",
                 get(
                     |State(upstream): State<Arc<Upstream>>, RawQuery(query): RawQuery| async move {
-                        upstream.respond(query.unwrap_or_default())
+                        upstream.respond(query.unwrap_or_default()).await
                     },
                 ),
             )
@@ -272,6 +275,46 @@ async fn refresh_follows_the_daily_rollover() {
     harness.body("/v1/fear-greed?days=0").await;
     harness.body("/v1/fear-greed?days=0").await;
     assert_eq!(harness.upstream.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn previous_day_is_served_early_while_the_rollover_refresh_runs() {
+    // Upstream announced the next value for now, so the refresh is due after
+    // the two-minute grace.
+    let harness = Harness::start(CACHED, 0).await;
+    let first = harness.body("/v1/fear-greed?days=1").await;
+    let advance = |seconds| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    advance(121).await;
+
+    let gate = harness.upstream.gate.write().await;
+    let requests = (0..20).map(|_| harness.get("/v1/fear-greed?days=1", StatusCode::OK));
+    for (body, headers) in futures_util::future::join_all(requests).await {
+        assert_eq!(body["stale"], true);
+        assert_eq!(body["fetchedAt"], first["fetchedAt"]);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    }
+    drop(gate);
+    let mut body = harness.body("/v1/fear-greed?days=1").await;
+    while body["stale"] == true {
+        body = harness.body("/v1/fear-greed?days=1").await;
+    }
+    assert_eq!(harness.upstream.calls().len(), 2);
+
+    // Ten TTLs on, the caller waits for the refresh.
+    advance(10 * 3600 + 1).await;
+    let gate = harness.upstream.gate.write().await;
+    let waiting = harness.body("/v1/fear-greed?days=1");
+    assert!(tokio::time::timeout(Duration::from_millis(600), waiting)
+        .await
+        .is_err());
+    drop(gate);
+    let body = harness.body("/v1/fear-greed?days=1").await;
+    assert_eq!(body["stale"], false);
+    assert_eq!(harness.upstream.calls().len(), 3);
 }
 
 #[tokio::test]

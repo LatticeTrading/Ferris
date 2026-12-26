@@ -13,10 +13,7 @@
 //! credited right next to the displayed data. Every response carries `source`
 //! and `sourceUrl` for that.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
@@ -27,8 +24,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::Mutex;
 use tower_http::compression::CompressionLayer;
+
+use crate::proxy_cache::{self, now_ms, Downloads, Policy, RefreshError, Slot, Snapshot};
 
 const DEFAULT_BASE_URL: &str = "https://api.alternative.me";
 const SOURCE: &str = "alternative.me";
@@ -38,7 +36,6 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// A failed refresh keeps serving the last good value, flagged `stale`, for at
 /// most this long. The index moves once a day.
 const MAX_STALE: Duration = Duration::from_secs(48 * 3600);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
 /// Wait past the announced rollover before asking again, so the new day's
 /// value has been published.
 const ROLLOVER_GRACE: Duration = Duration::from_secs(120);
@@ -100,6 +97,23 @@ pub enum FearGreedError {
     UpstreamData(String),
     #[error("{0}")]
     Internal(String),
+}
+
+impl RefreshError for FearGreedError {
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after } => *retry_after,
+            _ => None,
+        }
+    }
+
+    fn is_definitive(&self) -> bool {
+        false
+    }
+
+    fn internal(message: String) -> Self {
+        Self::Internal(message)
+    }
 }
 
 impl IntoResponse for FearGreedError {
@@ -259,30 +273,19 @@ fn project(body: UpstreamBody, fetched_at_ms: u64) -> Result<Index, FearGreedErr
     })
 }
 
-struct Fetched {
-    data: Arc<Index>,
-    at: Instant,
-    wall_ms: u64,
-}
-
-#[derive(Default)]
-struct Slot {
-    value: Option<Fetched>,
-    error: Option<FearGreedError>,
-    refresh_at: Option<Instant>,
-}
-
-struct Snapshot {
-    data: Arc<Index>,
-    fetched_at: u64,
-    stale: bool,
+/// Until shortly after the rollover upstream announced.
+fn until_rollover(index: &Index) -> Duration {
+    index.next_update_at.map_or(Duration::MAX, |next| {
+        Duration::from_millis(next.saturating_sub(now_ms())) + ROLLOVER_GRACE
+    })
 }
 
 struct Inner {
     client: reqwest::Client,
     url: reqwest::Url,
     config: FearGreedConfig,
-    slot: Mutex<Slot>,
+    downloads: Downloads,
+    slot: Arc<Slot<Index, FearGreedError>>,
 }
 
 #[derive(Clone)]
@@ -318,58 +321,27 @@ impl FearGreedService {
             inner: Arc::new(Inner {
                 client,
                 url,
+                downloads: Downloads::new(1, config.request_timeout),
                 config,
-                slot: Mutex::new(Slot::default()),
+                slot: Arc::new(Slot::with_validity(until_rollover)),
             }),
         })
     }
 
-    /// Returns the cached index, refreshing it first when due. The lock is
-    /// held across the refresh, so concurrent callers share one request.
-    async fn index(&self) -> Result<Snapshot, FearGreedError> {
-        let mut slot = self.inner.slot.lock().await;
-        if slot.refresh_at.is_none_or(|at| Instant::now() >= at) {
-            match self.fetch().await {
-                Ok(index) => {
-                    let now_wall = now_ms();
-                    let mut wait = self.inner.config.ttl;
-                    if let Some(next) = index.next_update_at {
-                        let until = Duration::from_millis(next.saturating_sub(now_wall));
-                        wait = wait.min(until + ROLLOVER_GRACE);
-                    }
-                    slot.value = Some(Fetched {
-                        data: Arc::new(index),
-                        at: Instant::now(),
-                        wall_ms: now_wall,
-                    });
-                    slot.error = None;
-                    slot.refresh_at = Some(Instant::now() + wait);
-                }
-                Err(error) => {
-                    let backoff = self.inner.config.failure_backoff;
-                    let wait = match &error {
-                        FearGreedError::RateLimited {
-                            retry_after: Some(wait),
-                        } => (*wait).min(MAX_RETRY_AFTER).max(backoff),
-                        _ => backoff,
-                    };
-                    tracing::warn!(%error, "Fear & Greed refresh failed");
-                    slot.refresh_at = Some(Instant::now() + wait);
-                    slot.error = Some(error);
-                }
-            }
-        }
-        match (&slot.value, &slot.error) {
-            (Some(value), error) if error.is_none() || value.at.elapsed() <= MAX_STALE => {
-                Ok(Snapshot {
-                    data: value.data.clone(),
-                    fetched_at: value.wall_ms,
-                    stale: error.is_some(),
-                })
-            }
-            (_, Some(error)) => Err(error.clone()),
-            (_, None) => Err(FearGreedError::Internal("empty Fear & Greed cache".into())),
-        }
+    /// Returns the cached index, refreshing it when due.
+    async fn index(&self) -> Result<Snapshot<Index>, FearGreedError> {
+        let inner = &self.inner;
+        let policy = Policy {
+            source: "Fear & Greed",
+            ttl: inner.config.ttl,
+            failure_backoff: inner.config.failure_backoff,
+            max_stale: MAX_STALE,
+        };
+        proxy_cache::read(&inner.slot, &inner.downloads, policy, "fng", || {
+            let service = self.clone();
+            async move { service.fetch().await }
+        })
+        .await
     }
 
     async fn fetch(&self) -> Result<Index, FearGreedError> {
@@ -410,12 +382,6 @@ impl FearGreedService {
             .map_err(|error| FearGreedError::UpstreamData(error.to_string()))?;
         project(body, fetched_at)
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn request_error(error: reqwest::Error) -> FearGreedError {
@@ -488,7 +454,7 @@ async fn get_fear_greed(
     let mut response = Json(body).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(CLIENT_CACHE_CONTROL),
+        proxy_cache::cache_control(CLIENT_CACHE_CONTROL, index.stale),
     );
     Ok(response)
 }
