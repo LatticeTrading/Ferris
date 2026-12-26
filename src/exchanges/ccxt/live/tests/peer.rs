@@ -86,6 +86,7 @@ pub(super) fn session(spec: Arc<LiveSpec>) -> Session {
             run_session(
                 &mut url,
                 None, // no Binance slot
+                BOOK_SILENCE,
                 &control,
                 &changed,
                 &mut stopping,

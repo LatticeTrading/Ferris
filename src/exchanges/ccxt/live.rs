@@ -78,6 +78,32 @@ fn admit_owner(venue: Venue, held: usize, total: usize) -> Result<(), ExchangeEr
 const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIAL_RECONNECT: Duration = Duration::from_millis(500);
 const MAX_RECONNECT: Duration = Duration::from_secs(15);
+/// Silence after which a connection that carries an order book is replaced, on
+/// the venues `silence_is_death` names. Extended repeats the full book every
+/// minute whatever the market does, so the limit has to exceed 60 seconds;
+/// Binance and Aster push a changed book several times a second. Trades and
+/// candles may be silent for minutes and never start this clock.
+const BOOK_SILENCE: Duration = Duration::from_secs(75);
+/// A thin book can really be unchanged for longer than `BOOK_SILENCE`. Each
+/// replacement that did not help doubles the limit up to this one.
+const MAX_BOOK_SILENCE: Duration = Duration::from_secs(600);
+
+/// Venues whose dead peer only shows as missing data: stock has no application
+/// ping for them (see `Protocol::HEARTBEAT` for the others) and its client
+/// keeps the protocol-level Pong to itself.
+fn silence_is_death(venue: Venue) -> bool {
+    matches!(venue, Venue::Binance | Venue::Aster | Venue::Extended)
+}
+
+/// The limit after a connection that lived for `lived` was replaced at `limit`.
+fn next_silence(limit: Duration, lived: Duration) -> Duration {
+    if lived > limit * 10 {
+        BOOK_SILENCE
+    } else {
+        (limit * 2).min(MAX_BOOK_SILENCE)
+    }
+}
+
 /// The stock client keeps every message hash a connection has ever awaited
 /// and rebuilds a map of all of them for each frame, so frames get costlier
 /// with every feed that came and went (measured: +0.6us per retained hash and
@@ -552,6 +578,8 @@ struct RetiringFeed {
 enum SessionExit {
     Stop,
     Reconnect(ExchangeError),
+    /// `Reconnect` because nothing came within the book silence limit.
+    Silent(ExchangeError),
     Reconfigure(Venue),
     /// Too many retired message hashes are retained by the stock client.
     Recycle(Venue),
@@ -577,6 +605,7 @@ async fn run_url(
     mut stop: watch::Receiver<bool>,
 ) {
     let mut delay = INITIAL_RECONNECT;
+    let mut silence = BOOK_SILENCE;
     loop {
         let desired = desired_feeds(&control);
         let Some(first) = desired.first() else {
@@ -624,6 +653,7 @@ async fn run_url(
                             let exit = runtime.block_on(run_session(
                                 &mut worker_url,
                                 slot,
+                                silence,
                                 &worker_control,
                                 &worker_changed,
                                 &mut worker_stop,
@@ -663,6 +693,9 @@ async fn run_url(
         if let Some(thread) = session.thread.take() {
             let _ = thread.join();
         }
+        if matches!(exit, SessionExit::Silent(_)) {
+            silence = next_silence(silence, started.elapsed());
+        }
         match exit {
             SessionExit::Stop => break,
             SessionExit::Reconfigure(venue) => {
@@ -689,7 +722,7 @@ async fn run_url(
                 // Housekeeping, not a transport failure: reconnect immediately.
                 delay = INITIAL_RECONNECT;
             }
-            SessionExit::Reconnect(error) => {
+            SessionExit::Reconnect(error) | SessionExit::Silent(error) => {
                 for feed in desired_feeds(&control) {
                     publish_error(&feed, error.to_string());
                 }
@@ -718,6 +751,7 @@ fn publish_error(feed: &Feed, message: String) {
 async fn run_session(
     url: &mut String,
     slot: Option<usize>,
+    silence: Duration,
     control: &Mutex<Control>,
     changed: &Notify,
     stop: &mut watch::Receiver<bool>,
@@ -761,6 +795,7 @@ async fn run_session(
     let mut cache_routes: HashMap<i64, String> = HashMap::new();
     let mut hashes = Vec::new();
     let mut reconcile = true;
+    let mut last_data = tokio::time::Instant::now();
     let exit = 'session: loop {
         if *stop.borrow() {
             break SessionExit::Stop;
@@ -870,8 +905,23 @@ async fn run_session(
                 }
                 continue;
             },
+            _ = tokio::time::sleep_until(last_data + silence),
+                if silence_is_death(first.spec.venue) && active.values().any(|current| current.feed.spec.channel == LiveChannel::Client(RealtimeChannel::OrderBook)) =>
+            {
+                // Received but not dispatched yet: this thread was busy.
+                if ccxt_pro::pro::ws_client::get_client(url).is_some_and(|c| c.has_queued_messages()) {
+                    last_data = tokio::time::Instant::now();
+                    continue;
+                }
+                break SessionExit::Silent(ExchangeError::UpstreamRequest(format!(
+                    "{}: no data for {}s on a connection with an order book",
+                    first.spec.venue.public_id(),
+                    silence.as_secs()
+                )));
+            },
             result = provider.next(url, &hashes) => result,
         };
+        last_data = tokio::time::Instant::now();
         let result = match result {
             Ok(LiveEvent::Data(result)) => result,
             Ok(LiveEvent::Unsubscribed(hash)) => {

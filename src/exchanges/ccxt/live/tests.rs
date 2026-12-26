@@ -2,6 +2,7 @@ mod books;
 mod catalog;
 mod liquidations;
 mod peer;
+mod silence;
 
 use super::*;
 use crate::exchanges::ccxt::{statistics_profile, Venue};
