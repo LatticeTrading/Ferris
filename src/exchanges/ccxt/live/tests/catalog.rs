@@ -29,7 +29,7 @@ fn snapshot(generation: u64, ids: &[u64]) -> Arc<CatalogSnapshot> {
     })
 }
 
-fn config() -> Config {
+pub(super) fn config() -> Config {
     Config {
         host: "127.0.0.1".into(),
         port: 0,
