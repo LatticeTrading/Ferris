@@ -449,7 +449,11 @@ impl Harness {
         let addr = listener.local_addr().unwrap();
         let upstream_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let service = CcxtService::start(&config(&format!("http://{addr}"))).unwrap();
+        let service = CcxtService::start_with_linger(
+            &config(&format!("http://{addr}")),
+            Duration::ZERO, // feeds are released as soon as their last viewer leaves
+        )
+        .unwrap();
         let realtime = RealtimeService::new(service.clone());
         let mut registry = ExchangeRegistry::new();
         registry.register(Arc::new(CcxtExchange::new(

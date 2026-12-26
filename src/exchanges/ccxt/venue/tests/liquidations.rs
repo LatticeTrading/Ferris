@@ -26,7 +26,7 @@ use super::super::{CatalogScope, Provider, ProviderConfig, Venue};
 use crate::{
     exchanges::ccxt::{
         catalog::Catalog,
-        live::{CatalogWatch, LiveHub},
+        live::{CatalogWatch, LiveHub, LINGER},
         owner::CatalogSnapshot,
         stream::{prepare_live, PreparedTopic},
     },
@@ -213,7 +213,7 @@ impl Fixture {
             provider: Provider::new(venue, scope, &config),
             config,
             catalog,
-            hub: LiveHub::default(),
+            hub: LiveHub::new(LINGER),
         }
     }
 

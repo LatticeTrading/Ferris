@@ -1,5 +1,6 @@
 mod books;
 pub(in crate::exchanges::ccxt) mod catalog;
+mod linger;
 mod liquidations;
 
 use super::*;

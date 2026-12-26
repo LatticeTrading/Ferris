@@ -10,7 +10,10 @@ use std::{
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tokio::sync::{broadcast, Notify};
+use tokio::{
+    sync::{broadcast, Notify},
+    time::Instant,
+};
 
 use crate::{
     exchanges::{
@@ -430,8 +433,9 @@ impl Drop for RealtimeReceiver {
         if self.book_depth != 0 {
             self.state.depth.release(self.book_depth);
         }
+        // Before the count drops: whoever sees no viewers sees when the last left.
+        *self.state.left_at.lock() = Some(Instant::now());
         if self.state.viewers.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.state.epoch.fetch_add(1, Ordering::AcqRel);
             self.released.notify_one();
         }
     }
@@ -442,6 +446,8 @@ pub(crate) struct DeliveryState {
     pub viewers: AtomicUsize,
     pub epoch: AtomicU64,
     pub(crate) depth: DepthDemand,
+    /// When a viewer last left.
+    pub(crate) left_at: parking_lot::Mutex<Option<Instant>>,
 }
 
 /// Display depths requested by a feed's current book viewers. The acquisition
@@ -470,14 +476,13 @@ impl DepthDemand {
                 all.remove(&levels);
             }
         }
-        self.deepest.store(
-            all.keys().next_back().copied().unwrap_or(0),
-            Ordering::Release,
-        );
+        if let Some(deepest) = all.keys().next_back() {
+            self.deepest.store(*deepest, Ordering::Release);
+        }
     }
 
-    /// Depth the owner must publish to satisfy every current viewer. Without
-    /// registered demand the whole book is required.
+    /// Depth the owner must publish to satisfy every current viewer, or once
+    /// they all left, the last of them. The whole book before the first.
     pub(crate) fn required(&self) -> usize {
         match self.deepest.load(Ordering::Acquire) {
             0 => usize::MAX,

@@ -219,7 +219,11 @@ struct Harness {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Harness {
+    /// Feeds are released as soon as their last viewer leaves.
     async fn start() -> Self {
+        Self::start_with_linger(Duration::ZERO).await
+    }
+    async fn start_with_linger(linger: Duration) -> Self {
         let mock = Mock {
             calls: Arc::default(),
             frames: broadcast::channel(64).0,
@@ -263,7 +267,7 @@ impl Harness {
             nado_archive_base_url: "http://127.0.0.1:1".into(),
             nado_ws_url: "ws://127.0.0.1:1".into(),
         };
-        let service = CcxtService::start(&config).unwrap();
+        let service = CcxtService::start_with_linger(&config, linger).unwrap();
         let realtime = RealtimeService::new(service.clone());
         let mut registry = ExchangeRegistry::new();
         registry.register(Arc::new(CcxtExchange::new(

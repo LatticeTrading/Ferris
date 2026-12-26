@@ -203,7 +203,7 @@ async fn book_viewers_bound_conversion_depth_and_never_see_a_shallower_book() {
     drop(deep);
     assert_eq!(state.depth.required(), 5);
     drop(shallow);
-    assert_eq!(state.depth.required(), usize::MAX);
+    assert_eq!(state.depth.required(), 5, "the last viewer's depth stands");
 }
 
 #[test]

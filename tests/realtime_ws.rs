@@ -59,6 +59,8 @@ const EXCHANGE: &str = "hyperliquid";
 const WINDOW: Duration = Duration::from_secs(15);
 /// Quiet window used to prove that no further (stale) update follows.
 const QUIET: Duration = Duration::from_millis(300);
+/// A grace period no test outlasts.
+const LINGER: Duration = Duration::from_secs(60);
 
 type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -430,14 +432,19 @@ struct Harness {
 }
 
 impl Harness {
+    /// Feeds are released as soon as their last viewer leaves.
     async fn start() -> Self {
+        Self::start_with_linger(Duration::ZERO).await
+    }
+
+    async fn start_with_linger(linger: Duration) -> Self {
         let upstream = Upstream::start();
         let app = Router::new()
             .route("/info", post(info_handler))
             .route("/ws", get(ws_handler))
             .with_state(upstream.clone());
         let (bind, shutdown, server) = spawn_server(app).await;
-        let ccxt = CcxtService::start(&config(&format!("http://{bind}")))
+        let ccxt = CcxtService::start_with_linger(&config(&format!("http://{bind}")), linger)
             .expect("CCXT service should start");
         let realtime = RealtimeService::new(ccxt.clone());
         Self {
@@ -852,6 +859,151 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
     harness.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joining_viewer_gets_the_last_book_once_and_no_trades_or_candles() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    let candle_params = json!({"timeframe": "1m"});
+    let mut book = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 20}))
+        .await;
+    let mut trades = harness
+        .subscribe(RealtimeChannel::Trades, BTC, json!({}))
+        .await;
+    let mut candles = harness
+        .subscribe(RealtimeChannel::Ohlcv, BTC, candle_params.clone())
+        .await;
+    upstream
+        .wait_until("all three subscriptions", |upstream| {
+            ["l2Book", "trades", "candle"]
+                .iter()
+                .all(|kind| upstream.subscribe_frames(kind, "BTC").len() == 1)
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    upstream.emit_trade("BTC", 100, 100.5, 0.25, 1_700_000_000_001);
+    upstream.emit_candle("BTC", 1_700_000_000_000, 1_000.0);
+    recv_order_book(&mut book.receiver).await;
+    recv_trades(&mut trades.receiver).await;
+    recv_candles(&mut candles.receiver).await;
+
+    // The source is silent from here: only a replay can reach a joiner.
+    let mut late_book = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    let mut late_trades = harness
+        .subscribe(RealtimeChannel::Trades, BTC, json!({}))
+        .await;
+    let mut late_candles = harness
+        .subscribe(RealtimeChannel::Ohlcv, BTC, candle_params)
+        .await;
+    assert_eq!(
+        recv_order_book(&mut late_book.receiver).await.timestamp,
+        Some(1_700_000_000_001)
+    );
+    for receiver in [
+        &mut book.receiver,
+        &mut late_book.receiver,
+        &mut late_trades.receiver,
+        &mut late_candles.receiver,
+    ] {
+        assert!(
+            timeout(QUIET, receiver.recv()).await.is_err(),
+            "one book for the joiner, nothing for existing viewers or increments"
+        );
+    }
+
+    upstream.emit_book("BTC", 1_700_000_000_002, 20);
+    for receiver in [&mut book.receiver, &mut late_book.receiver] {
+        assert_eq!(
+            book_timestamps_until(receiver, 1_700_000_000_002).await,
+            [1_700_000_000_002]
+        );
+    }
+    assert_eq!(upstream.subscribe_frames("l2Book", "BTC").len(), 1);
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deeper_joining_viewer_waits_for_a_book_that_serves_it() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    let mut shallow = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    upstream
+        .wait_until("l2Book subscribe", |upstream| {
+            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    recv_order_book(&mut shallow.receiver).await;
+
+    let mut deep = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 20}))
+        .await;
+    assert!(
+        timeout(QUIET, deep.receiver.recv()).await.is_err(),
+        "a five-level book must not be replayed to a twenty-level viewer"
+    );
+    upstream.emit_book("BTC", 1_700_000_000_002, 20);
+    let book = recv_order_book(&mut deep.receiver).await;
+    assert_eq!(
+        (book.timestamp, book.bids.len()),
+        (Some(1_700_000_000_002), 20)
+    );
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_book_from_before_an_upstream_drop_is_not_replayed() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    let mut book = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    upstream
+        .wait_until("l2Book subscribe", |upstream| {
+            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    recv_order_book(&mut book.receiver).await;
+
+    upstream.drop_connections();
+    assert_eq!(update_kind(&recv_update(&mut book.receiver).await), "error");
+    // One joiner while the source is down, one after it is back.
+    let mut during = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    upstream
+        .wait_until("l2Book re-subscribe", |upstream| {
+            upstream.subscribe_frames("l2Book", "BTC").len() == 2
+        })
+        .await;
+    let mut after = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    for receiver in [&mut during.receiver, &mut after.receiver] {
+        assert!(
+            timeout(QUIET, receiver.recv()).await.is_err(),
+            "the pre-drop book must not be replayed"
+        );
+    }
+    upstream.emit_book("BTC", 1_700_000_000_002, 20);
+    for receiver in [
+        &mut book.receiver,
+        &mut during.receiver,
+        &mut after.receiver,
+    ] {
+        assert_eq!(
+            recv_order_book(receiver).await.timestamp,
+            Some(1_700_000_000_002)
+        );
+    }
+    harness.stop().await;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Mixed channels on one URL
 // ---------------------------------------------------------------------------
@@ -1118,6 +1270,146 @@ async fn reconnect_resets_the_snapshot_and_the_final_viewer_retires_the_connecti
     );
 
     drop(again);
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_viewer_returning_within_the_grace_period_finds_its_feed_live() {
+    let harness = Harness::start_with_linger(LINGER).await;
+    let upstream = harness.upstream.clone();
+    let book =
+        |levels: u64| harness.subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": levels}));
+    let mut first = book(20).await;
+    upstream
+        .wait_until("l2Book subscribe", |upstream| {
+            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    recv_order_book(&mut first.receiver).await;
+    drop(first);
+    upstream.wait_settled().await;
+
+    // The feed is maintained with nobody watching.
+    upstream.emit_book("BTC", 1_700_000_000_002, 20);
+    let mut returned = book(20).await;
+    let seen = book_timestamps_until(&mut returned.receiver, 1_700_000_000_002).await;
+    assert!(
+        matches!(
+            seen[..],
+            [1_700_000_000_002] | [1_700_000_000_001, 1_700_000_000_002]
+        ),
+        "the last book, then only what followed it: {seen:?}"
+    );
+    upstream.emit_book("BTC", 1_700_000_000_003, 20);
+    assert_eq!(
+        book_timestamps_until(&mut returned.receiver, 1_700_000_000_003).await,
+        [1_700_000_000_003]
+    );
+    assert_eq!(upstream.subscribe_frames("l2Book", "BTC").len(), 1);
+    assert!(upstream.unsubscribe_frames("l2Book", "BTC").is_empty());
+    assert_eq!(upstream.counters().connections, 1);
+
+    // A lingering feed does not hold up shutdown.
+    drop(returned);
+    timeout(Duration::from_secs(5), harness.stop())
+        .await
+        .expect("shutdown must not wait for the grace period");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trades_and_candles_are_released_at_once_while_the_book_lingers() {
+    let harness = Harness::start_with_linger(LINGER).await;
+    let upstream = harness.upstream.clone();
+    let mut book = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    let mut trades = harness
+        .subscribe(RealtimeChannel::Trades, BTC, json!({}))
+        .await;
+    let mut candles = harness
+        .subscribe(RealtimeChannel::Ohlcv, BTC, json!({"timeframe": "1m"}))
+        .await;
+    upstream
+        .wait_until("all three subscriptions", |upstream| {
+            ["l2Book", "trades", "candle"]
+                .iter()
+                .all(|kind| upstream.subscribe_frames(kind, "BTC").len() == 1)
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    upstream.emit_trade("BTC", 100, 100.5, 0.25, 1_700_000_000_001);
+    upstream.emit_candle("BTC", 1_700_000_000_000, 1_000.0);
+    recv_order_book(&mut book.receiver).await;
+    recv_trades(&mut trades.receiver).await;
+    recv_candles(&mut candles.receiver).await;
+
+    drop((book, trades, candles));
+    upstream
+        .wait_until("trades and candles unsubscribe", |upstream| {
+            ["trades", "candle"]
+                .iter()
+                .all(|kind| upstream.unsubscribe_frames(kind, "BTC").len() == 1)
+        })
+        .await;
+    upstream.wait_settled().await;
+    assert!(upstream.unsubscribe_frames("l2Book", "BTC").is_empty());
+    assert_eq!(upstream.counters().active, 1);
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_the_grace_period_releases_the_feed_and_then_the_connection() {
+    let linger = Duration::from_millis(600);
+    let harness = Harness::start_with_linger(linger).await;
+    let upstream = harness.upstream.clone();
+    let mut btc = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    let mut eth = harness
+        .subscribe(RealtimeChannel::OrderBook, ETH, json!({"levels": 5}))
+        .await;
+    upstream
+        .wait_until("both subscribes", |upstream| {
+            ["BTC", "ETH"]
+                .iter()
+                .all(|coin| upstream.subscribe_frames("l2Book", coin).len() == 1)
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    upstream.emit_book("ETH", 1_700_000_000_001, 20);
+    recv_order_book(&mut btc.receiver).await;
+    recv_order_book(&mut eth.receiver).await;
+
+    let left = std::time::Instant::now();
+    drop(eth);
+    upstream
+        .wait_until("ETH unsubscribe", |upstream| {
+            upstream.unsubscribe_frames("l2Book", "ETH").len() == 1
+        })
+        .await;
+    assert!(left.elapsed() >= linger, "released within the grace period");
+    let mut eth = harness
+        .subscribe(RealtimeChannel::OrderBook, ETH, json!({"levels": 5}))
+        .await;
+    assert!(
+        timeout(QUIET, eth.receiver.recv()).await.is_err(),
+        "a released feed's book must not be replayed"
+    );
+    upstream.emit_book("BTC", 1_700_000_000_002, 20);
+    assert_eq!(
+        book_timestamps_until(&mut btc.receiver, 1_700_000_000_002).await,
+        [1_700_000_000_002],
+        "the shared stream was interrupted"
+    );
+
+    drop((btc, eth));
+    upstream
+        .wait_until("released connection", |upstream| {
+            upstream.counters().active == 0
+        })
+        .await;
+    assert_eq!(upstream.counters().connections, 1);
     harness.stop().await;
 }
 
@@ -1470,24 +1762,47 @@ async fn extended_stream(
     })
 }
 
+async fn extended_server(
+    streams: &ExtendedStreams,
+    assets: &[&str],
+) -> (String, oneshot::Sender<()>, JoinHandle<()>) {
+    let markets: Vec<Value> = assets
+        .iter()
+        .map(|asset| {
+            json!({
+                "name": format!("{asset}-USD"), "assetName": asset, "collateralAssetName": "USD",
+                "status": "ACTIVE", "active": true, "isRfq": false,
+                "tradingConfig": {"minOrderSize": "0.0001", "minOrderSizeChange": "0.00001",
+                    "minPriceChange": "1"}
+            })
+        })
+        .collect();
+    let app = Router::new()
+        .route(
+            "/api/v1/info/assets",
+            get(|| async {
+                Json(json!({"status":"OK","data":[
+                    {"id":1,"name":"USD","symbol":"USD","precision":6,"isActive":true,"type":"SPOT"}
+                ]}))
+            }),
+        )
+        .route(
+            "/api/v1/info/markets",
+            get(move || async move { Json(json!({"status": "OK", "data": markets})) }),
+        )
+        .route("/stream/orderbooks/:market", get(extended_stream))
+        .route("/stream/publicTrades/:market", get(extended_stream))
+        .route("/stream/candles/:market/:kind", get(extended_stream))
+        .with_state(streams.clone());
+    spawn_server(app).await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn extended_delivers_trades_and_separate_price_candle_caches() {
     let (frames, _) = broadcast::channel(16);
     let (connected, mut connections) = watch::channel(Vec::new());
     let streams = ExtendedStreams { frames, connected };
-    let app = Router::new()
-        .route("/api/v1/info/assets", get(|| async { Json(json!({"status":"OK","data":[
-            {"id":1,"name":"USD","symbol":"USD","precision":6,"isActive":true,"type":"SPOT"}
-        ]})) }))
-        .route("/api/v1/info/markets", get(|| async { Json(json!({"status":"OK","data":[{
-            "name":"BTC-USD","assetName":"BTC","collateralAssetName":"USD","status":"ACTIVE","active":true,"isRfq":false,
-            "tradingConfig":{"minOrderSize":"0.0001","minOrderSizeChange":"0.00001","minPriceChange":"1"}
-        }]})) }))
-        .route("/stream/orderbooks/:market", get(extended_stream))
-        .route("/stream/publicTrades/:market", get(extended_stream))
-        .route("/stream/candles/:market/:kind", get(extended_stream))
-        .with_state(streams.clone());
-    let (bind, shutdown, server) = spawn_server(app).await;
+    let (bind, shutdown, server) = extended_server(&streams, &["BTC"]).await;
     let mut config = config(&format!("http://{bind}"));
     config.extended_ws_url = format!("ws://{bind}/stream");
     let ccxt = CcxtService::start(&config).unwrap();
@@ -1580,6 +1895,88 @@ async fn extended_delivers_trades_and_separate_price_candle_caches() {
         .await
         .unwrap()
         .unwrap();
+    ccxt.shutdown().await.unwrap();
+    let _ = shutdown.send(());
+    server.await.unwrap();
+}
+
+/// Extended opens one connection per feed and may hold 42 of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_connection_budget_gives_up_the_longest_lingering_feed_first() {
+    let (frames, _) = broadcast::channel(16);
+    let (connected, mut connections) = watch::channel(Vec::new());
+    let streams = ExtendedStreams { frames, connected };
+    let assets: Vec<String> = (0..44).map(|index| format!("M{index}")).collect();
+    let names: Vec<&str> = assets.iter().map(String::as_str).collect();
+    let (bind, shutdown, server) = extended_server(&streams, &names).await;
+    let mut config = config(&format!("http://{bind}"));
+    config.extended_ws_url = format!("ws://{bind}/stream");
+    let ccxt = CcxtService::start_with_linger(&config, LINGER).unwrap();
+    let realtime = RealtimeService::new(ccxt.clone());
+    let subscribe = |market: usize| {
+        realtime.subscribe(
+            RealtimeChannel::OrderBook,
+            RealtimeTopic {
+                exchange: "extended".into(),
+                symbol: format!("M{market}-USD"),
+                params: json!({"levels": 1}),
+            },
+        )
+    };
+    let path = |market: usize| format!("/stream/orderbooks/M{market}-USD");
+    let publish = |market: usize, sequence: u64| {
+        let frame = json!({
+            "ts": 1_700_000_000_000u64 + sequence, "seq": sequence,
+            "type": if sequence == 1 { "SNAPSHOT" } else { "DELTA" },
+            "data": {"m": format!("M{market}-USD"), "b": [{"p": "60000", "q": sequence.to_string()}],
+                "a": [{"p": "60001", "q": "3"}]}
+        });
+        streams.frames.send((path(market), frame)).unwrap();
+    };
+    let mut viewers = Vec::new();
+    for market in 0..42 {
+        let mut viewer = subscribe(market).await.unwrap();
+        timeout(
+            WINDOW,
+            connections.wait_for(|paths| paths.contains(&path(market))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        publish(market, 1);
+        recv_order_book(&mut viewer.receiver).await;
+        viewers.push(viewer);
+    }
+    let refused = subscribe(42).await.err().expect("every feed is watched");
+    assert!(refused
+        .to_string()
+        .contains("live connection budget reached"));
+
+    // M0 leaves before M1; both keep their connection.
+    for market in 0..2 {
+        publish(market, 2);
+        recv_order_book(&mut viewers[market].receiver).await;
+    }
+    viewers.remove(0);
+    viewers.remove(0);
+    let added = subscribe(42).await.expect("a lingering feed must give way");
+    timeout(
+        WINDOW,
+        connections.wait_for(|paths| {
+            paths.contains(&path(42)) && paths.contains(&path(1)) && !paths.contains(&path(0))
+        }),
+    )
+    .await
+    .expect("the feed that left first goes first")
+    .unwrap();
+    let mut returned = subscribe(1).await.unwrap();
+    let book = recv_order_book(&mut returned.receiver).await;
+    assert_eq!(book.nonce, Some(2), "M1 was still live");
+    assert!(subscribe(43).await.is_err(), "nothing lingers any more");
+    assert_eq!(connections.borrow().len(), 42);
+
+    drop((viewers, added, returned));
+    realtime.shutdown().await.unwrap();
     ccxt.shutdown().await.unwrap();
     let _ = shutdown.send(());
     server.await.unwrap();

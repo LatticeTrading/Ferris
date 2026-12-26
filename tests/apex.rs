@@ -215,7 +215,8 @@ impl Harness {
             nado_archive_base_url: "http://127.0.0.1:1".into(),
             nado_ws_url: "ws://127.0.0.1:1".into(),
         };
-        let service = CcxtService::start(&config).unwrap();
+        // Feeds are released as soon as their last viewer leaves.
+        let service = CcxtService::start_with_linger(&config, Duration::ZERO).unwrap();
         let realtime = RealtimeService::new(service.clone());
         let mut registry = ExchangeRegistry::new();
         for venue in Venue::ALL {
