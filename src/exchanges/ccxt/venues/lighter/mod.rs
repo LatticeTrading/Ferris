@@ -63,6 +63,16 @@ pub(in crate::exchanges::ccxt) fn api(config: &Config) -> Result<JsonValue, Exch
     }))
 }
 
+pub(in crate::exchanges::ccxt) fn configure(
+    _config: &Config,
+    value: &mut JsonValue,
+) -> Result<(), ExchangeError> {
+    // Stock allows each core the full 60 requests per minute (1,000 ms apart).
+    // Snapshots, statistics polls and metadata loads share that budget.
+    value["rateLimit"] = json!(1_180);
+    Ok(())
+}
+
 pub(in crate::exchanges::ccxt) fn scope(
     scope: CatalogScope,
 ) -> Result<CatalogScope, ExchangeError> {
@@ -130,7 +140,7 @@ pub(in crate::exchanges::ccxt) fn symbol_override(
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, catalog_ttl, category, configure, data_default, display_quote, market_types,
+    catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
     trading_metadata,
 };
 

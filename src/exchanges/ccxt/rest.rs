@@ -45,7 +45,7 @@ pub(super) enum SnapshotResponse {
 }
 
 impl SnapshotRequest {
-    fn operation(&self) -> Operation {
+    pub(super) fn operation(&self) -> Operation {
         match self {
             Self::Trades(_) => Operation::Trades,
             Self::Ohlcv(_) => Operation::Ohlcv,
@@ -66,6 +66,24 @@ impl SnapshotRequest {
             Self::Trades(request) => &request.params,
             Self::Ohlcv(request) => &request.params,
             Self::Book(request) => &request.params,
+        }
+    }
+
+    /// Stock's limiter may keep the next request waiting for several seconds
+    /// after one of these (Aster and Binance charge by the number of rows).
+    pub(super) fn is_large(&self) -> bool {
+        match self {
+            Self::Trades(_) => false,
+            Self::Ohlcv(request) => request.limit.is_some_and(|limit| limit >= 500),
+            Self::Book(request) => request
+                .limit
+                .map(|limit| limit as u64)
+                .or_else(|| {
+                    integer_param(&request.params, &["levels", "depth", "limit"])
+                        .ok()
+                        .flatten()
+                })
+                .is_some_and(|limit| limit > 100),
         }
     }
 
