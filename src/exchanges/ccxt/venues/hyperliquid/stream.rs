@@ -8,7 +8,8 @@ use crate::{
         ccxt::{
             catalog::CatalogMarket,
             stream::{
-                control::{Controlled, Protocol},
+                control::{Controlled, Incoming, Protocol, Subscription, UnsubscribeMode},
+                diff_book::DiffBook,
                 params::{field, integer},
                 LiveChannel, LiveSpec,
             },
@@ -19,7 +20,14 @@ use crate::{
     realtime::RealtimeChannel,
 };
 
-pub(in crate::exchanges::ccxt) use crate::exchanges::ccxt::stream::control::stock_unsubscribe as unsubscribe_mode;
+/// Books are kept from diffs (`l2`): a subscription must start from its own
+/// snapshot, so it waits until the one before it has ended.
+pub(in crate::exchanges::ccxt) fn unsubscribe_mode(channel: LiveChannel) -> UnsubscribeMode {
+    match channel {
+        LiveChannel::Client(RealtimeChannel::OrderBook) => UnsubscribeMode::Native,
+        _ => UnsubscribeMode::Stock,
+    }
+}
 
 const VENUE: Venue = Venue::Hyperliquid;
 pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
@@ -79,10 +87,17 @@ pub(in crate::exchanges::ccxt) fn subscription_params(
         params["subscription"] = json!({});
     }
     let subscription = &mut params["subscription"];
-    subscription["coin"] = json!(super::native_coin(market)?);
+    let coin = super::native_coin(market)?;
+    if channel == RealtimeChannel::OrderBook {
+        // `l2Book` sends a book every 18 seconds, or 5 levels with `fast`.
+        subscription["type"] = json!("l2");
+        subscription["c"] = json!(coin);
+        return Ok(());
+    }
+    subscription["coin"] = json!(coin);
     subscription["type"] = json!(match channel {
         RealtimeChannel::Trades => "trades",
-        RealtimeChannel::OrderBook => "l2Book",
+        RealtimeChannel::OrderBook => unreachable!("returned above"),
         RealtimeChannel::Ohlcv => "candle",
         RealtimeChannel::Liquidations => {
             unreachable!("Hyperliquid liquidations are rejected before preparation")
@@ -128,9 +143,9 @@ pub(in crate::exchanges::ccxt) fn book_params(
     }
     // subscription_params supplies the native coin and channel afterward.
     if let Some(figures) = figures {
-        params["subscription"] = json!({"nSigFigs": figures});
+        params["subscription"] = json!({"s": figures});
         if let Some(mantissa) = mantissa {
-            params["subscription"]["mantissa"] = json!(mantissa);
+            params["subscription"]["m"] = json!(mantissa);
         }
     }
     Ok(())
@@ -181,12 +196,60 @@ pub(in crate::exchanges::ccxt) async fn url(
 pub(in crate::exchanges::ccxt) type Provider =
     Controlled<ccxt_pro::pro::hyperliquid::HyperliquidCore, HyperliquidControl>;
 
-/// Liveness only: stock keeps subscriptions, unwatch and every parser.
+/// Liveness, and books from `l2`: stock keeps every parser, and subscriptions
+/// and unwatch of the other channels.
 pub(in crate::exchanges::ccxt) struct HyperliquidControl;
 impl Protocol for HyperliquidControl {
     type Core = ccxt_pro::pro::hyperliquid::HyperliquidCore;
     const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));
     fn ping(core: &mut Self::Core) -> Option<Value> {
         Some(core.ping(Value::Null))
+    }
+    /// Books only; `l2` data names nothing but the coin.
+    fn subscription(spec: &LiveSpec, _: &Value) -> Result<Subscription, ExchangeError> {
+        let request = &spec.params["subscription"];
+        let coin = request["c"]
+            .as_str()
+            .ok_or_else(|| ExchangeError::Internal("missing Hyperliquid book coin".into()))?;
+        Ok(Subscription {
+            topic: coin.to_string(),
+            hash: spec.hash.clone(),
+            snapshot_required: false,
+            unsubscribe: Some(Value::from_json(
+                &json!({"method": "unsubscribe", "subscription": request}),
+            )),
+        })
+    }
+    fn incoming(message: &Value) -> Incoming {
+        let data = || ccxt::value::get_value_k(message, "data");
+        // The end of an `l2` subscription, also of one the venue did not have.
+        let ended = match ccxt::value::get_value_k(message, "channel").as_str() {
+            Some("l2") => return super::l2::incoming(message),
+            Some("pong") => return Incoming::Pong,
+            Some("subscriptionResponse") => {
+                let data = data().to_json();
+                (data["method"] == "unsubscribe").then(|| data["subscription"].clone())
+            }
+            Some("error") => data()
+                .as_str()
+                .and_then(|text| text.strip_prefix("Already unsubscribed: "))
+                .and_then(|text| serde_json::from_str(text).ok()),
+            _ => None,
+        };
+        match ended {
+            Some(subscription) if subscription["type"] == "l2" => Incoming::Ack {
+                topics: subscription["c"]
+                    .as_str()
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect(),
+                unsubscribe: true,
+                accepted: true,
+            },
+            _ => Incoming::Other,
+        }
+    }
+    fn full_book(coin: &str, book: &DiffBook) -> Value {
+        super::l2::full(coin, book)
     }
 }

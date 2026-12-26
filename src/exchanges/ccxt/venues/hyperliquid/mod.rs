@@ -18,6 +18,7 @@ use crate::{
 
 use super::scope_error;
 
+mod l2;
 pub(in crate::exchanges::ccxt) mod rest;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;
@@ -132,8 +133,8 @@ pub(in crate::exchanges::ccxt) fn identity(
 ///
 /// Perpetuals (native and HIP3 deployer-prefixed) use the catalog native name
 /// (`info.name`, e.g. `BTC` or `xyz:XYZ100`); spot uses the stock market id.
-/// These are the exact strings stock itself sends for `l2Book`,
-/// `candleSnapshot`, `recentTrades` and the Pro subscription `coin`, so request
+/// These are the exact strings stock itself sends for `l2Book` (the `l2` feed
+/// takes the same ones), `candleSnapshot`, `recentTrades` and the Pro subscription `coin`, so request
 /// construction never re-derives a handle from display text and two deployers
 /// listing the same asset stay isolated.
 pub(in crate::exchanges::ccxt) fn native_coin(

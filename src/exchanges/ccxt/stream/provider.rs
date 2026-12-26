@@ -315,6 +315,15 @@ impl LiveProvider {
             outbox.push(spec, !unwatch);
             return Ok(());
         }
+        if let Self::Hyperliquid(core) = self {
+            // Its other channels stay under stock control.
+            if Self::unsubscribe_mode(spec) == UnsubscribeMode::Native {
+                if unwatch {
+                    return core.unsubscribe(spec);
+                }
+                core.subscribe(spec)?;
+            }
+        }
         let symbol = Value::from(spec.symbol.as_str());
         let params = Value::from_json(&spec.params);
         if spec.channel == LiveChannel::Statistics {

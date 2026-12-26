@@ -122,6 +122,15 @@ struct UpstreamState {
     withhold_unsubs: AtomicBool,
 }
 
+/// The `l2` book feed names the coin `c`.
+fn coin_key(kind: &str) -> &'static str {
+    if kind == "l2" {
+        "c"
+    } else {
+        "coin"
+    }
+}
+
 /// Test handle for the fixture: observes upstream frames and drives data.
 #[derive(Clone)]
 struct Upstream(Arc<UpstreamState>);
@@ -159,7 +168,7 @@ impl Upstream {
             .filter(|frame| {
                 frame["method"] == "subscribe"
                     && frame["subscription"]["type"] == kind
-                    && frame["subscription"]["coin"] == coin
+                    && frame["subscription"][coin_key(kind)] == coin
             })
             .collect()
     }
@@ -170,7 +179,7 @@ impl Upstream {
             .filter(|frame| {
                 frame["method"] == "unsubscribe"
                     && frame["subscription"]["type"] == kind
-                    && frame["subscription"]["coin"] == coin
+                    && frame["subscription"][coin_key(kind)] == coin
             })
             .collect()
     }
@@ -188,7 +197,7 @@ impl Upstream {
     fn ack_unsubscribe(&self, kind: &str, coin: &str) {
         self.emit(json!({
             "channel": "subscriptionResponse",
-            "data": {"method": "unsubscribe", "subscription": {"type": kind, "coin": coin}}
+            "data": {"method": "unsubscribe", "subscription": {"type": kind, coin_key(kind): coin}}
         }));
     }
 
@@ -219,7 +228,7 @@ impl Upstream {
         let bids: Vec<Value> = (0..levels)
             .map(|index| {
                 json!({
-                    "px": format!("{}", 100.0 + index as f64),
+                    "px": format!("{}", 100.0 - index as f64),
                     "sz": format!("{}", 1.0 + index as f64),
                     "n": index + 1
                 })
@@ -235,8 +244,8 @@ impl Upstream {
             })
             .collect();
         self.emit(json!({
-            "channel": "l2Book",
-            "data": {"coin": coin, "time": time, "levels": [bids, asks]}
+            "channel": "l2",
+            "data": {"s": {"coin": coin, "time": time, "levels": [bids, asks]}}
         }));
     }
 
@@ -685,8 +694,8 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
 
     // Both viewers attach to one upstream source for the same topic.
     upstream
-        .wait_until("shared l2Book subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        .wait_until("shared l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
 
@@ -720,7 +729,7 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
         .await;
     upstream
         .wait_until("ETH subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "ETH").len() == 1
+            upstream.subscribe_frames("l2", "ETH").len() == 1
         })
         .await;
 
@@ -728,7 +737,7 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
     drop(cold);
     upstream
         .wait_until("ETH unsubscribe frame", |upstream| {
-            upstream.unsubscribe_frames("l2Book", "ETH").len() == 1
+            upstream.unsubscribe_frames("l2", "ETH").len() == 1
         })
         .await;
 
@@ -755,11 +764,11 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
 
     // Let the late acknowledgement arrive; the owner must observe it and
     // re-subscribe rather than letting the stale ack retire the readded feed.
-    upstream.ack_unsubscribe("l2Book", "ETH");
+    upstream.ack_unsubscribe("l2", "ETH");
     upstream.release_unsubscribe_acks();
     upstream
         .wait_until("readded ETH re-subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "ETH").len() >= 2
+            upstream.subscribe_frames("l2", "ETH").len() >= 2
         })
         .await;
     upstream.wait_settled().await;
@@ -790,7 +799,7 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
         Some(1_700_000_000_003)
     );
     assert_eq!(
-        upstream.subscribe_frames("l2Book", "BTC").len(),
+        upstream.subscribe_frames("l2", "BTC").len(),
         1,
         "the warm BTC source must never be re-subscribed for another viewer"
     );
@@ -801,7 +810,7 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
     drop(readded);
     upstream
         .wait_until("second ETH unsubscribe frame", |upstream| {
-            upstream.unsubscribe_frames("l2Book", "ETH").len() >= 2
+            upstream.unsubscribe_frames("l2", "ETH").len() >= 2
         })
         .await;
     let mut replaced = harness
@@ -809,7 +818,7 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
         .await;
     upstream
         .wait_until("replaced ETH re-subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "ETH").len() >= 3
+            upstream.subscribe_frames("l2", "ETH").len() >= 3
         })
         .await;
     upstream.wait_settled().await;
@@ -826,6 +835,11 @@ async fn book_source_is_shared_across_display_depths_and_retired_feeds_do_not_le
     drop(replaced);
     let mut immediate = harness
         .subscribe(RealtimeChannel::OrderBook, ETH, json!({"levels": 5}))
+        .await;
+    upstream
+        .wait_until("immediate ETH re-subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "ETH").len() >= 4
+        })
         .await;
     upstream.emit_book("ETH", 1_700_000_000_010, 20);
     upstream.emit_book("ETH", 1_700_000_000_011, 20);
@@ -875,7 +889,7 @@ async fn a_joining_viewer_gets_the_last_book_once_and_no_trades_or_candles() {
         .await;
     upstream
         .wait_until("all three subscriptions", |upstream| {
-            ["l2Book", "trades", "candle"]
+            ["l2", "trades", "candle"]
                 .iter()
                 .all(|kind| upstream.subscribe_frames(kind, "BTC").len() == 1)
         })
@@ -920,7 +934,7 @@ async fn a_joining_viewer_gets_the_last_book_once_and_no_trades_or_candles() {
             [1_700_000_000_002]
         );
     }
-    assert_eq!(upstream.subscribe_frames("l2Book", "BTC").len(), 1);
+    assert_eq!(upstream.subscribe_frames("l2", "BTC").len(), 1);
     harness.stop().await;
 }
 
@@ -932,8 +946,8 @@ async fn a_deeper_joining_viewer_waits_for_a_book_that_serves_it() {
         .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
         .await;
     upstream
-        .wait_until("l2Book subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        .wait_until("l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
     upstream.emit_book("BTC", 1_700_000_000_001, 20);
@@ -963,8 +977,8 @@ async fn a_book_from_before_an_upstream_drop_is_not_replayed() {
         .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
         .await;
     upstream
-        .wait_until("l2Book subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        .wait_until("l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
     upstream.emit_book("BTC", 1_700_000_000_001, 20);
@@ -977,8 +991,8 @@ async fn a_book_from_before_an_upstream_drop_is_not_replayed() {
         .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
         .await;
     upstream
-        .wait_until("l2Book re-subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 2
+        .wait_until("l2 re-subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 2
         })
         .await;
     let mut after = harness
@@ -1004,6 +1018,65 @@ async fn a_book_from_before_an_upstream_drop_is_not_replayed() {
     harness.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_book_of_another_aggregation_waits_for_the_end_of_the_one_before() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    // Keeps the connection open while the book changes.
+    let _trades = harness
+        .subscribe(RealtimeChannel::Trades, BTC, json!({}))
+        .await;
+    let mut exact = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
+        .await;
+    upstream
+        .wait_until("l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
+        })
+        .await;
+    upstream.emit_book("BTC", 1_700_000_000_001, 20);
+    recv_order_book(&mut exact.receiver).await;
+
+    upstream.withhold_unsubscribe_acks();
+    drop(exact);
+    let mut rounded = harness
+        .subscribe(
+            RealtimeChannel::OrderBook,
+            BTC,
+            json!({"levels": 5, "nSigFigs": 3}),
+        )
+        .await;
+    upstream
+        .wait_until("l2 unsubscribe", |upstream| {
+            upstream.unsubscribe_frames("l2", "BTC").len() == 1
+        })
+        .await;
+    // Both name only the coin, so this one could be of either.
+    upstream.emit_book("BTC", 1_700_000_000_002, 20);
+    assert!(
+        timeout(QUIET, rounded.receiver.recv()).await.is_err(),
+        "a book of the retiring subscription must not be published"
+    );
+    assert_eq!(upstream.subscribe_frames("l2", "BTC").len(), 1);
+    upstream.ack_unsubscribe("l2", "BTC");
+    upstream
+        .wait_until("rounded l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 2
+        })
+        .await;
+    assert_eq!(
+        upstream.subscribe_frames("l2", "BTC")[1]["subscription"]["s"],
+        3
+    );
+    upstream.emit_book("BTC", 1_700_000_000_003, 20);
+    assert_eq!(
+        recv_order_book(&mut rounded.receiver).await.timestamp,
+        Some(1_700_000_000_003)
+    );
+    assert_eq!(upstream.counters().connections, 1);
+    harness.stop().await;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Mixed channels on one URL
 // ---------------------------------------------------------------------------
@@ -1026,7 +1099,7 @@ async fn mixed_channels_share_one_url_and_deliver_final_events_without_replay() 
     upstream
         .wait_until("all three channel subscriptions", |upstream| {
             upstream.subscribe_frames("trades", "BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "BTC").len() == 1
+                && upstream.subscribe_frames("l2", "BTC").len() == 1
                 && upstream.subscribe_frames("candle", "BTC").len() == 1
         })
         .await;
@@ -1152,8 +1225,8 @@ async fn reconnect_resets_the_snapshot_and_the_final_viewer_retires_the_connecti
         .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 20}))
         .await;
     upstream
-        .wait_until("initial l2Book subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        .wait_until("initial l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
     upstream.emit_book("BTC", 1_700_000_000_001, 20);
@@ -1189,7 +1262,7 @@ async fn reconnect_resets_the_snapshot_and_the_final_viewer_retires_the_connecti
             if counters.connections == 2
                 && counters.active == 1
                 && counters.closed >= 1
-                && upstream.subscribe_frames("l2Book", "BTC").len() == 2
+                && upstream.subscribe_frames("l2", "BTC").len() == 2
             {
                 return;
             }
@@ -1237,8 +1310,8 @@ async fn reconnect_resets_the_snapshot_and_the_final_viewer_retires_the_connecti
         })
         .await;
     upstream
-        .wait_until("fresh l2Book subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 3
+        .wait_until("fresh l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 3
         })
         .await;
     upstream.emit_book("BTC", 1_700_000_000_011, 20);
@@ -1281,8 +1354,8 @@ async fn a_viewer_returning_within_the_grace_period_finds_its_feed_live() {
         |levels: u64| harness.subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": levels}));
     let mut first = book(20).await;
     upstream
-        .wait_until("l2Book subscribe", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+        .wait_until("l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
     upstream.emit_book("BTC", 1_700_000_000_001, 20);
@@ -1306,8 +1379,8 @@ async fn a_viewer_returning_within_the_grace_period_finds_its_feed_live() {
         book_timestamps_until(&mut returned.receiver, 1_700_000_000_003).await,
         [1_700_000_000_003]
     );
-    assert_eq!(upstream.subscribe_frames("l2Book", "BTC").len(), 1);
-    assert!(upstream.unsubscribe_frames("l2Book", "BTC").is_empty());
+    assert_eq!(upstream.subscribe_frames("l2", "BTC").len(), 1);
+    assert!(upstream.unsubscribe_frames("l2", "BTC").is_empty());
     assert_eq!(upstream.counters().connections, 1);
 
     // A lingering feed does not hold up shutdown.
@@ -1332,7 +1405,7 @@ async fn trades_and_candles_are_released_at_once_while_the_book_lingers() {
         .await;
     upstream
         .wait_until("all three subscriptions", |upstream| {
-            ["l2Book", "trades", "candle"]
+            ["l2", "trades", "candle"]
                 .iter()
                 .all(|kind| upstream.subscribe_frames(kind, "BTC").len() == 1)
         })
@@ -1353,7 +1426,7 @@ async fn trades_and_candles_are_released_at_once_while_the_book_lingers() {
         })
         .await;
     upstream.wait_settled().await;
-    assert!(upstream.unsubscribe_frames("l2Book", "BTC").is_empty());
+    assert!(upstream.unsubscribe_frames("l2", "BTC").is_empty());
     assert_eq!(upstream.counters().active, 1);
     harness.stop().await;
 }
@@ -1373,7 +1446,7 @@ async fn the_end_of_the_grace_period_releases_the_feed_and_then_the_connection()
         .wait_until("both subscribes", |upstream| {
             ["BTC", "ETH"]
                 .iter()
-                .all(|coin| upstream.subscribe_frames("l2Book", coin).len() == 1)
+                .all(|coin| upstream.subscribe_frames("l2", coin).len() == 1)
         })
         .await;
     upstream.emit_book("BTC", 1_700_000_000_001, 20);
@@ -1385,7 +1458,7 @@ async fn the_end_of_the_grace_period_releases_the_feed_and_then_the_connection()
     drop(eth);
     upstream
         .wait_until("ETH unsubscribe", |upstream| {
-            upstream.unsubscribe_frames("l2Book", "ETH").len() == 1
+            upstream.unsubscribe_frames("l2", "ETH").len() == 1
         })
         .await;
     assert!(left.elapsed() >= linger, "released within the grace period");
@@ -1460,7 +1533,7 @@ async fn websocket_protocol_delivers_acks_depth_views_errors_and_shutdown() {
 
     upstream
         .wait_until("single shared upstream subscription", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
 
@@ -1624,7 +1697,7 @@ async fn stalled_book_client(harness: &Harness, bind: &str) -> Client {
     harness
         .upstream
         .wait_until("upstream book subscription", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+            upstream.subscribe_frames("l2", "BTC").len() == 1
         })
         .await;
     harness.upstream.emit_book("BTC", 1_000, 20);
@@ -1662,7 +1735,7 @@ async fn a_client_that_is_behind_gets_the_newest_book_and_none_older_than_an_err
     upstream.drop_connections();
     upstream
         .wait_until("resubscribe after the drop", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 2
+            upstream.subscribe_frames("l2", "BTC").len() == 2
         })
         .await;
     for time in 4_000..4_010 {

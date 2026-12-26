@@ -1023,6 +1023,28 @@ fn resubscribe(
     Ok(())
 }
 
+/// Unsubscribe a feed and drop what is held for it.
+fn retire(
+    provider: &mut LiveProvider,
+    active: &mut HashMap<String, ActiveFeed>,
+    retiring: &mut HashMap<String, RetiringFeed>,
+    key: String,
+) -> Result<(), ExchangeError> {
+    let mut old = active.remove(&key).expect("active key");
+    old.invalidate();
+    provider.clear_retained(old.retained.take());
+    provider.clear_feed(&old.feed.spec);
+    provider.enqueue(&old.feed.spec, true)?;
+    retiring.insert(
+        key,
+        RetiringFeed {
+            spec: Arc::clone(&old.feed.spec),
+            deadline: tokio::time::Instant::now() + UNSUBSCRIBE_TIMEOUT,
+        },
+    );
+    Ok(())
+}
+
 async fn run_session(
     url: &mut String,
     slot: Option<usize>,
@@ -1103,20 +1125,9 @@ async fn run_session(
                 break SessionExit::Reconnect(capacity("pending unsubscribe limit reached"));
             }
             for key in removed {
-                let mut old = active.remove(&key).expect("active key");
-                old.invalidate();
-                provider.clear_retained(old.retained.take());
-                provider.clear_feed(&old.feed.spec);
-                if let Err(error) = provider.enqueue(&old.feed.spec, true) {
+                if let Err(error) = retire(&mut provider, &mut active, &mut retiring, key) {
                     break 'session SessionExit::Reconnect(error);
                 }
-                retiring.insert(
-                    key,
-                    RetiringFeed {
-                        spec: Arc::clone(&old.feed.spec),
-                        deadline: tokio::time::Instant::now() + UNSUBSCRIBE_TIMEOUT,
-                    },
-                );
             }
             let now = tokio::time::Instant::now();
             for feed in desired {
@@ -1126,8 +1137,10 @@ async fn run_session(
                 // A native retirement cannot be cancelled locally: the peer
                 // may already have processed it. Serialize re-add behind ACK,
                 // while all unrelated hashes continue to run on this socket.
-                if retiring.get(&feed.spec.key).is_some_and(|retired| {
-                    LiveProvider::unsubscribe_mode(&retired.spec) == UnsubscribeMode::Native
+                // Another shape of the same hash (book aggregation) waits too.
+                if retiring.values().any(|retired| {
+                    retired.spec.hash == feed.spec.hash
+                        && LiveProvider::unsubscribe_mode(&retired.spec) == UnsubscribeMode::Native
                 }) {
                     continue;
                 }
@@ -1171,15 +1184,27 @@ async fn run_session(
                 }
             } => {
                 let now = tokio::time::Instant::now();
-                for current in active.values_mut().filter(|feed| feed.book_deadline.is_some_and(|at| at <= now)) {
+                let mut renewed = Vec::new();
+                for (key, current) in active.iter_mut().filter(|(_, feed)| feed.book_deadline.is_some_and(|at| at <= now)) {
                     current.feed.missed_books.fetch_add(1, Ordering::Relaxed);
                     let spec = Arc::clone(&current.feed.spec);
+                    if spec.venue == Venue::Hyperliquid {
+                        // A second subscribe is refused and sends no snapshot.
+                        renewed.push(key.clone());
+                        continue;
+                    }
                     if LiveProvider::unsubscribe_mode(&spec) != UnsubscribeMode::Stock {
                         break 'session SessionExit::Reconnect(ExchangeError::UpstreamRequest(
                             format!("{}: no order book after subscribing to {}", spec.venue.public_id(), spec.symbol),
                         ));
                     }
                     if let Err(error) = resubscribe(&mut provider, url, current) {
+                        break 'session SessionExit::Reconnect(error);
+                    }
+                }
+                // Subscribed again once the acknowledgment is in.
+                for key in renewed {
+                    if let Err(error) = retire(&mut provider, &mut active, &mut retiring, key) {
                         break 'session SessionExit::Reconnect(error);
                     }
                 }
