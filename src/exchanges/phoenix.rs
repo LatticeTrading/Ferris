@@ -15,7 +15,7 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 use crate::{
     exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
@@ -31,6 +31,7 @@ use crate::{
         RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
     },
     realtime::{
+        native::{PEER_SILENCE, PING_EVERY},
         DeliveryState, NativeRealtimeOwner, NativeSubscriptionPlan, Publication, RealtimeChannel,
         RealtimeReceiver, RealtimeSubscription, RealtimeTopic, RealtimeUpdate,
     },
@@ -523,11 +524,53 @@ impl NativeRealtimeOwner for PhoenixExchange {
     }
 }
 
+/// Phoenix sockets live outside the native hub but die the same way.
+struct PhoenixSocket {
+    socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    ping: tokio::time::Interval,
+}
+
+impl PhoenixSocket {
+    async fn dial(ws: &str) -> Option<Self> {
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(10), connect_async(ws))
+            .await
+            .ok()?
+            .ok()?;
+        let start = tokio::time::Instant::now() + PING_EVERY;
+        Some(Self {
+            socket,
+            ping: tokio::time::interval_at(start, PING_EVERY),
+        })
+    }
+
+    async fn send(&mut self, message: Message) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), self.socket.send(message)).await,
+            Ok(Ok(()))
+        )
+    }
+
+    /// The next frame, or `None` once the socket is closed, broken or silent.
+    async fn next(&mut self) -> Option<Message> {
+        let silent = tokio::time::Instant::now() + PEER_SILENCE;
+        loop {
+            tokio::select! {
+                message = self.socket.next() => return message?.ok(),
+                _ = tokio::time::sleep_until(silent) => return None,
+                _ = self.ping.tick() => {
+                    if !self.send(Message::Ping(Vec::new())).await {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn spawn_mids_worker(cache: Arc<PhoenixMidCache>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let connection = connect_async(&cache.ws).await;
-            let Ok((mut socket, _)) = connection else {
+            let Some(mut socket) = PhoenixSocket::dial(&cache.ws).await else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
@@ -535,14 +578,10 @@ fn spawn_mids_worker(cache: Arc<PhoenixMidCache>) -> JoinHandle<()> {
                 "type": "subscribe",
                 "subscription": {"channel": "allMids"}
             });
-            if socket
-                .send(Message::Text(subscription.to_string()))
-                .await
-                .is_err()
-            {
+            if !socket.send(Message::Text(subscription.to_string())).await {
                 continue;
             }
-            while let Some(Ok(message)) = socket.next().await {
+            while let Some(message) = socket.next().await {
                 let Message::Text(text) = message else {
                     continue;
                 };
@@ -595,9 +634,9 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
         }
         let connection = tokio::select! {
             _ = feed.released.notified() => return,
-            result = connect_async(&ws) => result,
+            socket = PhoenixSocket::dial(&ws) => socket,
         };
-        let Ok((mut socket, _)) = connection else {
+        let Some(mut socket) = connection else {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
@@ -609,12 +648,11 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
             }
             RealtimeChannel::Liquidations => unreachable!("rejected during preparation"),
         };
-        if socket
+        if !socket
             .send(Message::Text(
                 json!({"type":"subscribe", "subscription":subscription}).to_string(),
             ))
             .await
-            .is_err()
         {
             continue;
         }
@@ -623,7 +661,7 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
                 _ = feed.released.notified() => return,
                 message = socket.next() => message,
             };
-            let Some(Ok(message)) = message else {
+            let Some(message) = message else {
                 break;
             };
             let Message::Text(text) = message else {
@@ -658,6 +696,9 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
             .load(std::sync::atomic::Ordering::Acquire)
             != 0
         {
+            let _ = feed.sender.send(Publication::new(RealtimeUpdate::Error(
+                "Phoenix websocket lost; reconnecting".into(),
+            )));
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
