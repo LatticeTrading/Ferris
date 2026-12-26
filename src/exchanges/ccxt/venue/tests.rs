@@ -1,3 +1,4 @@
+mod aster;
 mod budget;
 mod liquidations;
 

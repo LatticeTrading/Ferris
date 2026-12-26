@@ -37,7 +37,10 @@ pub(in crate::exchanges::ccxt) enum LiveProvider {
     Bybit(venues::bybit::stream::Provider),
     Hyperliquid(venues::hyperliquid::stream::Provider),
     Lighter(venues::lighter::stream::Provider),
-    Aster(ccxt_pro::pro::aster::AsterCore),
+    Aster(
+        ccxt_pro::pro::aster::AsterCore,
+        venues::aster::stream::Outbox,
+    ),
     Extended(ccxt_pro::pro::extended::ExtendedCore),
     Apex(venues::apex::stream::Provider),
     Bitfinex(venues::bitfinex::stream::Provider),
@@ -52,7 +55,7 @@ macro_rules! dispatch {
             LiveProvider::Bybit($core) => $body,
             LiveProvider::Hyperliquid($core) => $body,
             LiveProvider::Lighter($core) => $body,
-            LiveProvider::Aster($core) => $body,
+            LiveProvider::Aster($core, _) => $body,
             LiveProvider::Extended($core) => $body,
             LiveProvider::Apex($core) => $body,
             LiveProvider::Bitfinex($core) => $body,
@@ -108,7 +111,10 @@ impl LiveProvider {
             Venue::Lighter => Self::Lighter(Controlled::new(
                 ccxt_pro::pro::lighter::LighterCore::new(config),
             )),
-            Venue::Aster => Self::Aster(ccxt_pro::pro::aster::AsterCore::new(config)),
+            Venue::Aster => Self::Aster(
+                ccxt_pro::pro::aster::AsterCore::new(config),
+                venues::aster::stream::Outbox::new(),
+            ),
             Venue::Apex => Self::Apex(venues::apex::stream::provider(config)),
             Venue::Bitfinex => Self::Bitfinex(venues::bitfinex::stream::provider(config)),
             Venue::Kucoin => Self::Kucoin(venues::kucoin::stream::provider(config)),
@@ -134,7 +140,7 @@ impl LiveProvider {
             Self::Lighter(core) => {
                 super::super::venues::lighter::stream::url(&mut core.core, spec).await?
             }
-            Self::Aster(core) => super::super::venues::aster::stream::url(core, spec).await?,
+            Self::Aster(core, _) => super::super::venues::aster::stream::url(core, spec).await?,
             Self::Apex(core) => venues::apex::stream::url(&mut core.core, spec).await?,
             Self::Bitfinex(core) => venues::bitfinex::stream::url(&mut core.core, spec).await?,
             Self::Kucoin(core) => venues::kucoin::stream::url(&mut core.core, spec).await?,
@@ -173,7 +179,7 @@ impl LiveProvider {
             Self::Bitfinex(core) => core.bind_url(url),
             Self::Kucoin(core) => core.bind_url(url),
             Self::Nado(core) => core.bind_url(url),
-            Self::Binance(_) | Self::Aster(_) | Self::Extended(_) => {}
+            Self::Binance(_) | Self::Aster(..) | Self::Extended(_) => {}
         }
         if let Self::Kucoin(core) = self {
             venues::kucoin::stream::bind_url(&mut core.core, url);
@@ -305,6 +311,10 @@ impl LiveProvider {
             }
             core.subscribe(spec)?;
         }
+        if let Self::Aster(_, outbox) = self {
+            outbox.push(spec, !unwatch);
+            return Ok(());
+        }
         let symbol = Value::from(spec.symbol.as_str());
         let params = Value::from_json(&spec.params);
         if spec.channel == LiveChannel::Statistics {
@@ -408,7 +418,9 @@ impl LiveProvider {
                 Self::Kucoin(core) => core.next(url, hashes).await,
                 Self::Nado(core) => core.next(url, hashes).await,
                 Self::Binance(core) => stock!(core),
-                Self::Aster(core) => stock!(core),
+                Self::Aster(core, outbox) => {
+                    venues::aster::stream::next(core, outbox, url, hashes).await
+                }
                 Self::Extended(core) => stock!(core),
             }
         })

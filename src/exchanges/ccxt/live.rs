@@ -663,7 +663,10 @@ fn first_book_wait(venue: Venue) -> Option<Duration> {
     match venue {
         Venue::Binance | Venue::Extended => None,
         // No snapshot on subscribe: the first frame is the next change.
-        Venue::Aster | Venue::Kucoin => Some(Duration::from_secs(75)),
+        Venue::Kucoin => Some(Duration::from_secs(75)),
+        // Aster sends no snapshot either, but active books change several times
+        // a second. A quiet one (spot: minutes) costs a repeated request, which
+        // Aster ignores.
         _ => Some(Duration::from_secs(10)),
     }
 }
