@@ -102,6 +102,7 @@ impl Protocol for BitfinexControl {
             topic: spec.hash.clone(),
             hash: spec.hash.clone(),
             snapshot_required: spec.channel == LiveChannel::Client(RealtimeChannel::OrderBook),
+            unsubscribe: None,
         })
     }
     fn unsubscribe(id: &str) -> Value {

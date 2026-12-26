@@ -15,7 +15,10 @@ use ccxt::{
     Value,
 };
 
-use super::{LiveChannel, LiveSpec};
+use super::{
+    diff_book::{BookUpdate, DiffBook},
+    LiveChannel, LiveSpec,
+};
 use crate::exchanges::traits::ExchangeError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +53,8 @@ pub(in crate::exchanges::ccxt) struct Subscription {
     pub topic: String,
     pub hash: String,
     pub snapshot_required: bool,
+    /// Set where the topic alone does not say what to unsubscribe.
+    pub unsubscribe: Option<Value>,
 }
 
 pub(in crate::exchanges::ccxt) enum Incoming {
@@ -78,6 +83,14 @@ pub(in crate::exchanges::ccxt) enum Incoming {
         topic: String,
         snapshot: bool,
     },
+    /// Part of a book stock cannot follow. It is kept here, and stock gets a
+    /// full book (`Protocol::full_book`) for every change.
+    Book {
+        topic: String,
+        update: BookUpdate,
+    },
+    /// Answer to `Protocol::ping`.
+    Pong,
 }
 
 /// Topic-correlated control protocol. Qualify before reuse: unsubscribe ACK
@@ -107,6 +120,7 @@ pub(in crate::exchanges::ccxt) trait Protocol: Send {
             topic: spec.hash.clone(),
             hash: spec.hash.clone(),
             snapshot_required: false,
+            unsubscribe: None,
         })
     }
     fn unsubscribe(_topic: &str) -> Value {
@@ -114,6 +128,10 @@ pub(in crate::exchanges::ccxt) trait Protocol: Send {
     }
     fn incoming(_message: &Value) -> Incoming {
         Incoming::Other
+    }
+    /// The message that gives stock a book sent as `Incoming::Book`.
+    fn full_book(_topic: &str, _book: &DiffBook) -> Value {
+        unreachable!("no diff book on this venue")
     }
     /// Optional override for the incremental-book snapshot replay index. The
     /// default keeps the stock behavior unchanged.
@@ -146,7 +164,15 @@ struct Held {
     awaiting_subscribe: bool,
     awaiting_snapshot: bool,
     channel_id: Option<String>,
+    /// The book of `Incoming::Book` updates, and when stock last got it. None
+    /// until this subscription's own snapshot, and again once it is in doubt.
+    book: Option<(DiffBook, Instant)>,
 }
+
+/// A pong shows that every book not updated since is still current. Those that
+/// were silent for longer than this are given to stock again, as a feed that
+/// only sends changes cannot be told from a stalled one otherwise.
+const QUIET_BOOK: Duration = Duration::from_secs(1);
 
 const CONTROL_HASH: &str = "ferris:native-control";
 const UNSUBSCRIBE: &str = "ferris_native_unsubscribe";
@@ -165,6 +191,8 @@ pub(in crate::exchanges::ccxt) struct Controlled<C, P> {
     routes: HashMap<String, (String, Vec<String>)>,
     seen_ids: HashSet<String>,
     events: VecDeque<Result<LiveEvent, ExchangeError>>,
+    /// Full books for stock, in place of the message just intercepted.
+    full_books: Vec<Value>,
     url: String,
     /// Liveness checks since the last inbound frame.
     silent_periods: u32,
@@ -181,6 +209,7 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
             routes: HashMap::new(),
             seen_ids: HashSet::new(),
             events: VecDeque::new(),
+            full_books: Vec::new(),
             url: String::new(),
             silent_periods: 0,
             heartbeat_due: Instant::now(),
@@ -210,6 +239,7 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
                 unsubscribe_sent: false,
                 awaiting_subscribe: true,
                 channel_id: None,
+                book: None,
             },
         );
         Ok(())
@@ -375,6 +405,21 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
                 }
             }
             Incoming::Data { topic, snapshot } => self.data(&topic, snapshot),
+            Incoming::Book { topic, update } => {
+                self.update_book(&topic, update);
+                true
+            }
+            Incoming::Pong => {
+                for (topic, held) in &mut self.held {
+                    if let Some((book, sent)) = &mut held.book {
+                        if !held.retiring && sent.elapsed() > QUIET_BOOK {
+                            *sent = Instant::now();
+                            self.full_books.push(P::full_book(topic, book));
+                        }
+                    }
+                }
+                false
+            }
             Incoming::Ack {
                 topics,
                 unsubscribe,
@@ -383,6 +428,38 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
                 self.ack(topics, unsubscribe, accepted);
                 true
             }
+        }
+    }
+
+    fn update_book(&mut self, topic: &str, update: BookUpdate) {
+        let Some(held) = self.held.get_mut(topic).filter(|held| !held.retiring) else {
+            return;
+        };
+        let updated = match (held.book.take(), update) {
+            (_, BookUpdate::Snapshot { time, levels }) => DiffBook::new(time, levels),
+            (
+                Some((mut book, sent)),
+                BookUpdate::Diff {
+                    time,
+                    levels,
+                    removed,
+                },
+            ) => match book.apply(time, levels, removed) {
+                Ok(false) => {
+                    held.book = Some((book, sent));
+                    return;
+                }
+                changed => changed.map(|_| book),
+            },
+            // Of the subscription before this one.
+            (None, BookUpdate::Diff { .. }) => return,
+        };
+        match updated {
+            Ok(book) => {
+                self.full_books.push(P::full_book(topic, &book));
+                held.book = Some((book, Instant::now()));
+            }
+            Err(error) => self.fail(format!("lost the order book of {topic}: {error}")),
         }
     }
 
@@ -397,7 +474,12 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
         false
     }
 
+    /// Ends the session. What is still read until then may follow a message that
+    /// was lost, so no book is continued.
     fn fail(&mut self, message: String) {
+        for held in self.held.values_mut() {
+            held.book = None;
+        }
         self.events
             .push_back(Err(ExchangeError::UpstreamRequest(message)));
         self.wake();
@@ -480,6 +562,7 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> ExchangeBase for Controlled<C, P> {
             if method == UNSUBSCRIBE {
                 let topic = args[0].as_str().expect("internal native topic");
                 let mut identity = topic.to_string();
+                let mut request = None;
                 if let Some(held) = self.held.get_mut(topic) {
                     if held.unsubscribe_sent {
                         return Value::Null;
@@ -491,11 +574,11 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> ExchangeBase for Controlled<C, P> {
                         identity = id.clone();
                     }
                     held.unsubscribe_sent = true;
+                    request = held.subscription.unsubscribe.take();
                 }
+                let request = request.unwrap_or_else(|| P::unsubscribe(&identity));
                 let client = ccxt_pro::pro::ws_client::get_client(&self.url);
-                if !client.is_some_and(|client| {
-                    client.send_text(P::unsubscribe(&identity).to_json().to_string())
-                }) {
+                if !client.is_some_and(|client| client.send_text(request.to_json().to_string())) {
                     self.events.push_back(Err(ExchangeError::UpstreamRequest(
                         "native unsubscribe send failed".into(),
                     )));
@@ -510,9 +593,15 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> ExchangeBase for Controlled<C, P> {
             if matches!(
                 method,
                 "handle_message" | "handle_list_message" | "handle_text_message"
-            ) && args.get(1).is_some_and(|message| self.intercept(message))
-            {
-                return Value::Null;
+            ) {
+                let consumed = args.get(1).is_some_and(|message| self.intercept(message));
+                for book in std::mem::take(&mut self.full_books) {
+                    let args = vec![args[0].clone(), book];
+                    self.core.call_dynamic("handle_message", args).await;
+                }
+                if consumed {
+                    return Value::Null;
+                }
             }
             if method == "get_cache_index" {
                 if let (Some(orderbook), Some(deltas)) = (args.first(), args.get(1)) {

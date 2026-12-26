@@ -142,7 +142,7 @@ async fn serve(socket: WebSocket, upstream: Upstream) {
                 for round in 0..rounds {
                     for feed in 0..feeds {
                         let text = format!(
-                            r#"{{"channel":"l2Book","data":{{"coin":"{}","time":{},"levels":{}}}}}"#,
+                            r#"{{"channel":"l2","data":{{"s":{{"coin":"{}","time":{},"levels":{}}}}}}}"#,
                             coin(feed), base + round as u64, levels
                         );
                         if sender.feed(AxumWsMessage::Text(text.into())).await.is_err() { return; }

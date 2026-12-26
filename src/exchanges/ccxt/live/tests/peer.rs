@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::exchanges::ccxt::venue::{CatalogScope, ProviderConfig};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -23,7 +23,7 @@ pub(super) async fn spec(venue: Venue, channel: RealtimeChannel, peer: &str) -> 
         symbol: symbol.into(),
         timeframe: None,
         depth: None,
-        params: json!({}),
+        params: json!({"subscription": {"type": "l2", "c": "BTC"}}),
         market: json!({
             "id": id, "symbol": symbol, "base": "BTC", "baseName": "BTC", "quote": "USD",
             "settle": "USD", "type": "swap", "spot": false, "swap": true, "future": false,
@@ -46,6 +46,12 @@ pub(super) async fn spec(venue: Venue, channel: RealtimeChannel, peer: &str) -> 
 
 /// A peer that accepts, reports every text frame and never says anything.
 pub(super) async fn silent_peer() -> (String, mpsc::UnboundedReceiver<String>) {
+    answering_peer(|_| None).await
+}
+
+pub(super) async fn answering_peer(
+    answer: fn(&str) -> Option<String>,
+) -> (String, mpsc::UnboundedReceiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = listener.local_addr().unwrap().to_string();
     let (seen, frames) = mpsc::unbounded_channel();
@@ -57,6 +63,9 @@ pub(super) async fn silent_peer() -> (String, mpsc::UnboundedReceiver<String>) {
                 let _ = seen.send("connected".into());
                 while let Some(Ok(message)) = socket.next().await {
                     if let Message::Text(text) = message {
+                        if let Some(answer) = answer(&text) {
+                            socket.send(Message::Text(answer)).await.unwrap();
+                        }
                         let _ = seen.send(text);
                     }
                 }

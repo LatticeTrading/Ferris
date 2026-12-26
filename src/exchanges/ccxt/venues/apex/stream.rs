@@ -132,6 +132,7 @@ impl Protocol for ApexControl {
             topic,
             hash: spec.hash.clone(),
             snapshot_required: spec.channel == LiveChannel::Client(RealtimeChannel::OrderBook),
+            unsubscribe: None,
         })
     }
 

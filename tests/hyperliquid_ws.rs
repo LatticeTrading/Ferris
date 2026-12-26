@@ -152,6 +152,15 @@ struct UpstreamState {
     close: broadcast::Sender<()>,
 }
 
+/// The `l2` book feed names the coin `c`.
+fn coin_key(kind: &str) -> &'static str {
+    if kind == "l2" {
+        "c"
+    } else {
+        "coin"
+    }
+}
+
 /// Test handle for the fixture: observes upstream traffic and drives data.
 #[derive(Clone)]
 struct Upstream(Arc<UpstreamState>);
@@ -204,7 +213,7 @@ impl Upstream {
             .filter(|frame| {
                 frame["method"] == "subscribe"
                     && frame["subscription"]["type"] == kind
-                    && frame["subscription"]["coin"] == coin
+                    && frame["subscription"][coin_key(kind)] == coin
             })
             .collect()
     }
@@ -215,7 +224,7 @@ impl Upstream {
             .filter(|frame| {
                 frame["method"] == "unsubscribe"
                     && frame["subscription"]["type"] == kind
-                    && frame["subscription"]["coin"] == coin
+                    && frame["subscription"][coin_key(kind)] == coin
             })
             .collect()
     }
@@ -265,8 +274,8 @@ impl Upstream {
             })
             .collect();
         self.emit(json!({
-            "channel": "l2Book",
-            "data": {"coin": coin, "time": time, "levels": [bids, asks]}
+            "channel": "l2",
+            "data": {"s": {"coin": coin, "time": time, "levels": [bids, asks]}}
         }));
     }
 
@@ -822,10 +831,10 @@ async fn primary_and_usdc_hip3_channels_share_one_connection_and_route_native_co
     h.upstream
         .wait_until("all six upstream subscriptions", |upstream| {
             upstream.subscribe_frames("trades", "BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "BTC").len() == 1
+                && upstream.subscribe_frames("l2", "BTC").len() == 1
                 && upstream.subscribe_frames("candle", "BTC").len() == 1
                 && upstream.subscribe_frames("trades", "xyz:BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "xyz:BTC").len() == 1
+                && upstream.subscribe_frames("l2", "xyz:BTC").len() == 1
                 && upstream.subscribe_frames("candle", "xyz:BTC").len() == 1
         })
         .await;
@@ -892,12 +901,12 @@ async fn primary_and_usdc_hip3_channels_share_one_connection_and_route_native_co
     h.upstream
         .wait_until("xyz native-coin unsubscribes", |upstream| {
             upstream.unsubscribe_frames("trades", "xyz:BTC").len() == 1
-                && upstream.unsubscribe_frames("l2Book", "xyz:BTC").len() == 1
+                && upstream.unsubscribe_frames("l2", "xyz:BTC").len() == 1
                 && upstream.unsubscribe_frames("candle", "xyz:BTC").len() == 1
         })
         .await;
     assert!(h.upstream.unsubscribe_frames("trades", "BTC").is_empty());
-    assert!(h.upstream.unsubscribe_frames("l2Book", "BTC").is_empty());
+    assert!(h.upstream.unsubscribe_frames("l2", "BTC").is_empty());
     assert!(h.upstream.unsubscribe_frames("candle", "BTC").is_empty());
 
     // The remaining primary feeds stay warm on the same shared connection.
@@ -952,7 +961,7 @@ async fn usdh_collateral_hip3_delivers_its_own_generation() {
     h.upstream
         .wait_until("abc native-coin subscriptions", |upstream| {
             upstream.subscribe_frames("trades", "abc:BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "abc:BTC").len() == 1
+                && upstream.subscribe_frames("l2", "abc:BTC").len() == 1
                 && upstream.subscribe_frames("candle", "abc:BTC").len() == 1
         })
         .await;
@@ -1045,9 +1054,9 @@ async fn same_underlying_across_dexes_isolates_channels_and_retired_frames() {
             upstream.subscribe_frames("trades", "BTC").len() == 1
                 && upstream.subscribe_frames("trades", "xyz:BTC").len() == 1
                 && upstream.subscribe_frames("trades", "abc:BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "xyz:BTC").len() == 1
-                && upstream.subscribe_frames("l2Book", "abc:BTC").len() == 1
+                && upstream.subscribe_frames("l2", "BTC").len() == 1
+                && upstream.subscribe_frames("l2", "xyz:BTC").len() == 1
+                && upstream.subscribe_frames("l2", "abc:BTC").len() == 1
         })
         .await;
     assert_eq!(h.upstream.counters().connections, 1);
@@ -1087,7 +1096,7 @@ async fn same_underlying_across_dexes_isolates_channels_and_retired_frames() {
     h.upstream
         .wait_until("xyz dex retirement", |upstream| {
             upstream.unsubscribe_frames("trades", "xyz:BTC").len() == 1
-                && upstream.unsubscribe_frames("l2Book", "xyz:BTC").len() == 1
+                && upstream.unsubscribe_frames("l2", "xyz:BTC").len() == 1
         })
         .await;
     assert!(h.upstream.unsubscribe_frames("trades", "BTC").is_empty());
@@ -1095,11 +1104,8 @@ async fn same_underlying_across_dexes_isolates_channels_and_retired_frames() {
         .upstream
         .unsubscribe_frames("trades", "abc:BTC")
         .is_empty());
-    assert!(h.upstream.unsubscribe_frames("l2Book", "BTC").is_empty());
-    assert!(h
-        .upstream
-        .unsubscribe_frames("l2Book", "abc:BTC")
-        .is_empty());
+    assert!(h.upstream.unsubscribe_frames("l2", "BTC").is_empty());
+    assert!(h.upstream.unsubscribe_frames("l2", "abc:BTC").is_empty());
 
     // A late frame for the retired dex must not be published to any other dex.
     h.upstream.emit_trade("xyz:BTC", 14, 999.0, 9.0, TIME + 3);
@@ -1285,17 +1291,64 @@ async fn reconnect_resubscribes_every_channel_and_dex() {
     h.stop().await;
 }
 
+/// A diff that does not fit loses the book: viewers are told, and see nothing
+/// until a new subscription has its own snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_diff_that_does_not_fit_costs_an_error_and_never_a_wrong_book() {
+    let h = Harness::start().await;
+    let mut book = h
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 20}))
+        .await;
+    h.upstream
+        .wait_until("l2 subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
+        })
+        .await;
+    let diff = |time: u64, price: &str, removed: usize| {
+        h.upstream.emit(json!({"channel": "l2", "data": {"u": {
+            "c": "BTC", "t": time, "l": [[{"p": price, "s": "7"}], []], "r": [[removed], []]
+        }}}));
+    };
+    h.upstream.emit_book("BTC", TIME, 100.0, 3);
+    diff(TIME + 1, "99.5", 0);
+    assert_eq!(recv_order_book(&mut book.receiver).await.bids[0].0, 100.0);
+    let next = recv_order_book(&mut book.receiver).await;
+    assert_eq!(next.timestamp, Some(TIME + 1));
+    assert_eq!(next.bids[..], [(99.5, 7.0), (99.0, 2.0), (98.0, 3.0)]);
+    assert_eq!(next.asks.len(), 3);
+
+    diff(TIME + 2, "99.7", 3); // there is no fourth level
+    diff(TIME + 3, "99.8", 0);
+    assert_eq!(kind(&recv_update(&mut book.receiver).await), "error");
+    h.upstream
+        .wait_until("l2 re-subscribe", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 2
+        })
+        .await;
+    diff(TIME + 4, "99.9", 0);
+    expect_quiet(&mut book.receiver, "a book without its snapshot").await;
+    h.upstream.emit_book("BTC", TIME + 5, 110.0, 3);
+    let fresh = recv_order_book(&mut book.receiver).await;
+    assert_eq!(
+        (fresh.timestamp, fresh.bids[0]),
+        (Some(TIME + 5), (110.0, 1.0))
+    );
+
+    drop(book);
+    h.stop().await;
+}
+
 /// Every channel/coin pair has been subscribed at least `count` times.
 fn count_channels(upstream: &Upstream, count: usize) -> bool {
     let expect = |kind: &str, coin: &str| upstream.subscribe_frames(kind, coin).len() >= count;
     expect("trades", "BTC")
-        && expect("l2Book", "BTC")
+        && expect("l2", "BTC")
         && expect("candle", "BTC")
         && expect("trades", "xyz:BTC")
-        && expect("l2Book", "xyz:BTC")
+        && expect("l2", "xyz:BTC")
         && expect("candle", "xyz:BTC")
         && expect("trades", "abc:BTC")
-        && expect("l2Book", "abc:BTC")
+        && expect("l2", "abc:BTC")
         && expect("candle", "abc:BTC")
 }
 
@@ -1374,7 +1427,7 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
 
     h.upstream
         .wait_until("client-driven upstream subscriptions", |upstream| {
-            upstream.subscribe_frames("l2Book", "BTC").len() == 1
+            upstream.subscribe_frames("l2", "BTC").len() == 1
                 && upstream.subscribe_frames("trades", "abc:BTC").len() == 1
                 && upstream.subscribe_frames("candle", "xyz:BTC").len() == 1
         })
@@ -1382,10 +1435,10 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
     assert_eq!(h.upstream.counters().connections, 1);
 
     // Aggregation is routed to stock, not silently dropped.
-    let book = h.upstream.subscribe_frames("l2Book", "BTC");
-    assert_eq!(book[0]["subscription"]["coin"], json!("BTC"));
-    assert_eq!(book[0]["subscription"]["nSigFigs"], json!(5));
-    assert_eq!(book[0]["subscription"]["mantissa"], Value::Null);
+    let book = h.upstream.subscribe_frames("l2", "BTC");
+    assert_eq!(book[0]["subscription"]["c"], json!("BTC"));
+    assert_eq!(book[0]["subscription"]["s"], json!(5));
+    assert_eq!(book[0]["subscription"]["m"], Value::Null);
 
     h.upstream.emit_book("BTC", TIME, 100.0, 20);
     let view = next_typed(&mut client, "orderbook", BTC).await;
@@ -1419,12 +1472,12 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
     assert_eq!(unsubscribed["topic"]["symbol"], json!(BTC));
     h.upstream
         .wait_until("primary book native-coin unsubscribe", |upstream| {
-            upstream.unsubscribe_frames("l2Book", "BTC").len() == 1
+            upstream.unsubscribe_frames("l2", "BTC").len() == 1
         })
         .await;
-    let frame = &h.upstream.unsubscribe_frames("l2Book", "BTC")[0];
-    assert_eq!(frame["subscription"]["coin"], json!("BTC"));
-    assert_eq!(frame["subscription"]["nSigFigs"], json!(5));
+    let frame = &h.upstream.unsubscribe_frames("l2", "BTC")[0];
+    assert_eq!(frame["subscription"]["c"], json!("BTC"));
+    assert_eq!(frame["subscription"]["s"], json!(5));
     assert!(h
         .upstream
         .unsubscribe_frames("trades", "abc:BTC")
