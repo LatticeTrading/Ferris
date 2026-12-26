@@ -66,6 +66,7 @@ struct ServerState {
     api: mpsc::Sender<WebSocket>,
     log: Arc<Mutex<Vec<Value>>>,
     tags_fail: Arc<AtomicBool>,
+    meta_fail: Arc<AtomicBool>,
 }
 struct Mock {
     api: String,
@@ -75,6 +76,7 @@ struct Mock {
     api_peers: mpsc::Receiver<WebSocket>,
     log: Arc<Mutex<Vec<Value>>>,
     tags_fail: Arc<AtomicBool>,
+    meta_fail: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 impl Drop for Mock {
@@ -98,6 +100,10 @@ async fn info(
         .push(json!({"body": body, "version": version}));
     let ok = |data: Value| Json(json!({"success":true,"code":0,"data":data})).into_response();
     match body["type"].as_str().unwrap_or_default() {
+        "perpMeta" if s.meta_fail.load(Ordering::SeqCst) => {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            (StatusCode::INTERNAL_SERVER_ERROR, "{}").into_response()
+        }
         "perpMeta" => Json(fixture("perpMeta.json")).into_response(),
         "marketTags" if s.tags_fail.load(Ordering::SeqCst) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
@@ -141,11 +147,13 @@ impl Mock {
         let (api_tx, api_peers) = mpsc::channel(32);
         let log = Arc::new(Mutex::new(Vec::new()));
         let tags_fail = Arc::new(AtomicBool::new(false));
+        let meta_fail = Arc::new(AtomicBool::new(false));
         let state = ServerState {
             node: node_tx,
             api: api_tx,
             log: log.clone(),
             tags_fail: tags_fail.clone(),
+            meta_fail: meta_fail.clone(),
         };
         let app = Router::new()
             .route("/info", post(info))
@@ -183,6 +191,7 @@ impl Mock {
             api_peers,
             log,
             tags_fail,
+            meta_fail,
             task,
         }
     }
@@ -361,6 +370,46 @@ async fn catalog_labels_identity_and_version_header() {
         assert_eq!(a.identity, b.identity);
         assert_eq!(b.info.category, None);
     }
+}
+
+#[tokio::test]
+async fn catalog_failure_is_shared_and_the_last_good_copy_expires() {
+    let mock = Mock::start().await;
+    let markets = |e: &TxflowExchange| {
+        let e = e.clone();
+        async move {
+            let params = FetchMarketsParams {
+                params: Value::Null,
+                include_inactive: false,
+            };
+            e.fetch_markets(params).await
+        }
+    };
+    let meta_requests = || async {
+        let types = mock.types().await;
+        types.iter().filter(|t| *t == "perpMeta").count()
+    };
+    let later = |secs| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        tokio::time::resume();
+    };
+    mock.meta_fail.store(true, Ordering::SeqCst);
+    let cold = mock.exchange();
+    let results = futures_util::future::join_all((0..20).map(|_| markets(&cold))).await;
+    assert!(results.iter().all(Result::is_err));
+    assert_eq!(meta_requests().await, 1);
+
+    mock.meta_fail.store(false, Ordering::SeqCst);
+    let e = mock.exchange();
+    let good = markets(&e).await.unwrap().len();
+    mock.meta_fail.store(true, Ordering::SeqCst);
+    later(301).await;
+    let results = futures_util::future::join_all((0..20).map(|_| markets(&e))).await;
+    assert!(results.iter().all(|r| r.as_ref().unwrap().len() == good));
+    assert_eq!(meta_requests().await, 3);
+    later(3300).await;
+    assert!(markets(&e).await.is_err(), "older than the age bound");
 }
 
 #[tokio::test]

@@ -5,12 +5,13 @@ use axum::{
         ws::{Message, WebSocket},
         State, WebSocketUpgrade,
     },
+    http::StatusCode,
     routing::get,
     Json, Router,
 };
 use ferris_market_data_backend::{
     exchanges::{perpl::PerplExchange, traits::MarketDataExchange},
-    models::{CapabilityState, FetchTradesParams, RealtimeMode},
+    models::{CapabilityState, FetchMarketsParams, FetchTradesParams, RealtimeMode},
     realtime::{
         NativeRealtimeOwner, NativeSubscriptionPlan, RealtimeChannel, RealtimeSubscription,
         RealtimeTopic, RealtimeUpdate,
@@ -21,7 +22,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
@@ -37,6 +38,9 @@ struct ServerState {
     chain: u64,
     peers: mpsc::Sender<WebSocket>,
     catalogs: Arc<AtomicUsize>,
+    /// HTTP status of the catalog; a mismatching chain stands for invalid data.
+    status: Arc<AtomicU16>,
+    wrong_chain: Arc<AtomicBool>,
 }
 struct Mock {
     api: String,
@@ -44,6 +48,9 @@ struct Mock {
     peers: mpsc::Receiver<WebSocket>,
     task: JoinHandle<()>,
     catalogs: Arc<AtomicUsize>,
+    /// HTTP status of the catalog; a mismatching chain stands for invalid data.
+    status: Arc<AtomicU16>,
+    wrong_chain: Arc<AtomicBool>,
 }
 impl Drop for Mock {
     fn drop(&mut self) {
@@ -54,7 +61,11 @@ impl Mock {
     async fn start(chain: u64) -> Self {
         let (tx, peers) = mpsc::channel(32);
         let catalogs = Arc::new(AtomicUsize::new(0));
+        let status = Arc::new(AtomicU16::new(200));
+        let wrong_chain = Arc::new(AtomicBool::new(false));
         let state = ServerState {
+            status: status.clone(),
+            wrong_chain: wrong_chain.clone(),
             chain,
             peers: tx,
             catalogs: catalogs.clone(),
@@ -63,7 +74,9 @@ impl Mock {
             s.catalogs.fetch_add(1,Ordering::SeqCst);
             let mut markets=(1..=32).map(|id|fixture_market(id,&format!("M{id}"),2,3)).collect::<Vec<_>>();
             markets.push(fixture_market(42,"BTC",2,3));markets.push(fixture_market(73,"ETH",3,2));
-            Json(json!({"chain":{"chain_id":s.chain},"instances":[{"id":7,"collateral_token_id":9}],"tokens":[{"id":9,"decimals":7}],"markets":markets}))
+            let chain = if s.wrong_chain.load(Ordering::SeqCst) { 1 } else { s.chain };
+            let status = StatusCode::from_u16(s.status.load(Ordering::SeqCst)).unwrap();
+            (status, Json(json!({"chain":{"chain_id":chain},"instances":[{"id":7,"collateral_token_id":9}],"tokens":[{"id":9,"decimals":7}],"markets":markets})))
         })).route("/ws/v1/market-data",get(|ws:WebSocketUpgrade,State(s):State<ServerState>|async move {
             ws.on_upgrade(move |socket|async move {let _=s.peers.send(socket).await;})
         })).with_state(state);
@@ -78,6 +91,8 @@ impl Mock {
             peers,
             task,
             catalogs,
+            status,
+            wrong_chain,
         }
     }
     fn exchange(&self, chain: u64) -> PerplExchange {
@@ -275,6 +290,47 @@ async fn resolves_numeric_identity_shares_depths_batches_and_cleans_up_final_lea
     peer.closed().await;
     assert_eq!(mock.catalogs.load(Ordering::SeqCst), 1);
     e.shutdown_native().await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_failure_is_shared_and_old_scales_are_bounded() {
+    let mock = Mock::start(143).await;
+    let e = mock.exchange(143);
+    let markets = || {
+        e.fetch_markets(FetchMarketsParams {
+            params: Value::Null,
+            include_inactive: false,
+        })
+    };
+    let later = |secs| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        tokio::time::resume();
+    };
+    let requests = || mock.catalogs.load(Ordering::SeqCst);
+    mock.status.store(429, Ordering::SeqCst);
+    let cold = futures_util::future::join_all((0..20).map(|_| markets())).await;
+    assert!(cold.iter().all(Result::is_err));
+    assert_eq!(requests(), 1);
+
+    mock.status.store(200, Ordering::SeqCst);
+    later(6).await;
+    markets().await.unwrap();
+    mock.status.store(429, Ordering::SeqCst);
+    later(31).await;
+    let covered = futures_util::future::join_all((0..20).map(|_| markets())).await;
+    assert!(covered.iter().all(Result::is_ok));
+    assert_eq!(requests(), 3);
+    later(60).await;
+    assert!(markets().await.is_err(), "scales older than 90 s");
+
+    // A catalog that contradicts the configuration is never papered over.
+    mock.status.store(200, Ordering::SeqCst);
+    later(6).await;
+    markets().await.unwrap();
+    mock.wrong_chain.store(true, Ordering::SeqCst);
+    later(31).await;
+    assert!(markets().await.is_err());
 }
 
 #[tokio::test]
