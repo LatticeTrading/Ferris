@@ -1,3 +1,4 @@
+mod catalog_cache;
 pub mod ccxt;
 pub mod perpl;
 pub mod phoenix;

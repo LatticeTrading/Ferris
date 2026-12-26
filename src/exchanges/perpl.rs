@@ -2,7 +2,10 @@
 //! Uses Perpl's bulk ticker endpoint for all-market observations; never fans out
 //! per-market ticker requests. Public REST history does not document trades.
 use crate::{
-    exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    exchanges::{
+        catalog_cache::{CatalogCache, Fetched},
+        traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    },
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
         CapabilityReason, CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade,
@@ -33,13 +36,16 @@ mod wire;
 const API: &str = "https://app.perpl.xyz/api";
 const SOURCE: &str = "perpl:v1/market-data/ticker";
 const POLL: Duration = Duration::from_secs(30);
+/// Decimal scales come from the catalog and a wrong one misprices everything, so
+/// a last good catalog gets no longer than stats get before they are stale (90 s).
+const CATALOG_MAX_AGE: Duration = Duration::from_secs(90);
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1024;
 #[derive(Clone)]
 pub struct PerplExchange {
     client: reqwest::Client,
     api: String,
-    cache: Arc<Mutex<Option<(Instant, Arc<Vec<Market>>)>>>,
+    catalog: Arc<CatalogCache<Vec<Market>>>,
     stats_cache: Arc<Mutex<Option<(Instant, Arc<(Instant, Vec<MarketStatsRow>)>)>>>,
     chain_id: u64,
     live: Arc<crate::realtime::native::SharedHub<realtime::PerplProtocol>>,
@@ -229,7 +235,7 @@ impl PerplExchange {
         Ok(Self {
             client,
             api: api.clone(),
-            cache: Arc::new(Mutex::new(None)),
+            catalog: Arc::new(CatalogCache::new(POLL, CATALOG_MAX_AGE)),
             stats_cache: Arc::new(Mutex::new(None)),
             chain_id,
             network_key: json!([chain_id, &api, ws.as_str()]).to_string(),
@@ -252,17 +258,17 @@ impl PerplExchange {
                 "Perpl returned HTTP {status} for {path}"
             )));
         }
-        r.json()
+        let body = r
+            .bytes()
             .await
+            .map_err(|e| ExchangeError::UpstreamRequest(e.to_string()))?;
+        serde_json::from_slice(&body)
             .map_err(|e| ExchangeError::UpstreamData(format!("invalid Perpl response: {e}")))
     }
-    async fn markets(&self) -> Result<Arc<Vec<Market>>, ExchangeError> {
-        let mut c = self.cache.lock().await;
-        if let Some((until, v)) = c.as_ref() {
-            if Instant::now() < *until {
-                return Ok(v.clone());
-            }
-        }
+    async fn markets(&self) -> Result<Arc<Fetched<Vec<Market>>>, ExchangeError> {
+        self.catalog.get(|| self.clone().load_markets()).await
+    }
+    async fn load_markets(self) -> Result<Vec<Market>, ExchangeError> {
         let mut context: Context = self.get("/v1/pub/context").await?;
         if context.instances.is_empty() || context.tokens.is_empty() {
             return Err(ExchangeError::UpstreamData(
@@ -307,9 +313,7 @@ impl PerplExchange {
                 ));
             }
         }
-        let v = Arc::new(context.markets);
-        *c = Some((Instant::now() + POLL, v.clone()));
-        Ok(v)
+        Ok(context.markets)
     }
     async fn resolve(&self, s: &str) -> Result<Market, ExchangeError> {
         let input = s.trim();
@@ -802,7 +806,8 @@ impl MarketStatsSource for PerplExchange {
         &self,
         _: FetchMarketStatsParams,
     ) -> Result<MarketStatsSourceSnapshot, ExchangeError> {
-        let ms = self.markets().await?;
+        // Funding is read from the catalog itself, so an old one is no observation.
+        let ms = self.catalog.current(|| self.clone().load_markets()).await?;
         let mut cache = self.stats_cache.lock().await;
         let now = Instant::now();
         let (rows, received) = if let Some((until, r)) = cache.as_ref() {
