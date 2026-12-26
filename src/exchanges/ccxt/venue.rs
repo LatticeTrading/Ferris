@@ -111,6 +111,12 @@ impl ProviderConfig {
         Ok(Self { value, catalog_ttl })
     }
 
+    /// The one limit stock applies to a whole HTTP call, connecting included.
+    pub(super) fn request_timeout(&self) -> std::time::Duration {
+        let millis = self.value["timeout"].as_u64();
+        std::time::Duration::from_millis(millis.expect("validated CCXT request timeout"))
+    }
+
     /// Age at which this venue's loaded metadata is reloaded on demand.
     pub(super) fn catalog_ttl(&self) -> std::time::Duration {
         self.catalog_ttl

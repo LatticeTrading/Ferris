@@ -222,7 +222,8 @@ impl IntoResponse for FetchMarketsApiError {
                 ExchangeError::UnsupportedFeature(message) => {
                     (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE", message)
                 }
-                ExchangeError::UpstreamRequest(message) => {
+                ExchangeError::UpstreamRequest(message)
+                | ExchangeError::UpstreamConnection(message) => {
                     (StatusCode::BAD_GATEWAY, "UPSTREAM_REQUEST_FAILED", message)
                 }
                 ExchangeError::UpstreamData(message) => {

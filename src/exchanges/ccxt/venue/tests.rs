@@ -16,6 +16,35 @@ use tokio::{
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
+#[test]
+fn only_a_missing_answer_is_a_connection_error() {
+    let convert =
+        |venue, kind, message| exchange_error(venue, ccxt::ExchangeError::new(kind, message));
+    assert!(matches!(
+        convert(Venue::Aster, "NetworkError", "error sending request"),
+        ExchangeError::UpstreamConnection(_)
+    ));
+    for (kind, message) in [
+        ("RateLimitExceeded", "bybit {\"retCode\":10006}"),
+        ("DDoSProtection", "blocked"),
+        ("ExchangeNotAvailable", "HTTP 502: "),
+        ("RequestTimeout", "HTTP 504: "),
+    ] {
+        assert!(
+            matches!(
+                convert(Venue::Bybit, kind, message),
+                ExchangeError::UpstreamRequest(_)
+            ),
+            "{kind}"
+        );
+    }
+    // An API answer stock files under the same kind.
+    assert!(matches!(
+        convert(Venue::Aster, "NetworkError", "aster {\"code\":-1001}"),
+        ExchangeError::UpstreamRequest(_)
+    ));
+}
+
 async fn trade_owner_delivers_new_rows(venue: Venue) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());

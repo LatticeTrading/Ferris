@@ -399,7 +399,9 @@ async fn run_owner(
                 let result = tokio::select! {
                     biased;
                     _ = stop.changed() => break,
-                    result = run_snapshot(venue, scope, &config, state, request) => result,
+                    result = reply.run(request, config.request_timeout(), async |request| {
+                        run_snapshot(venue, scope, &config, state, request).await
+                    }) => result,
                 };
                 reply.send(result);
             }
@@ -524,6 +526,7 @@ async fn run_snapshot(
     if matches!(
         &result,
         Err(ExchangeError::UpstreamRequest(_)
+            | ExchangeError::UpstreamConnection(_)
             | ExchangeError::UpstreamData(_)
             | ExchangeError::Internal(_))
     ) {

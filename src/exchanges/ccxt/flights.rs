@@ -3,7 +3,12 @@
 //! This is not a cache: a request leaves the table before its result is
 //! published, so callers only join an acquisition that was pending when they asked.
 
-use std::{collections::HashMap, future::Future, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::{
     future::{BoxFuture, Shared, WeakShared},
@@ -78,6 +83,39 @@ impl Reply {
     /// Every waiter has left. Nobody can join any more either.
     pub(super) fn is_abandoned(&self) -> bool {
         self.sender.is_closed()
+    }
+
+    /// Run the acquisition. A lost connection would fail a whole group for one
+    /// call, so while several waiters remain it is tried once more. An attempt
+    /// that took `timeout` may have timed out, and those are never repeated.
+    pub(super) async fn run(
+        &self,
+        request: SnapshotRequest,
+        timeout: Duration,
+        mut attempt: impl AsyncFnMut(SnapshotRequest) -> Result<SnapshotResponse, ExchangeError>,
+    ) -> Result<SnapshotResponse, ExchangeError> {
+        let started = Instant::now();
+        let result = attempt(request).await;
+        if matches!(result, Err(ExchangeError::UpstreamConnection(_)))
+            && started.elapsed() < timeout
+            && self.waiters() > 1
+        {
+            return attempt(self.entry.key.request.clone()).await;
+        }
+        result
+    }
+
+    fn waiters(&self) -> usize {
+        let flights = self.entry.flights.0.lock();
+        let flight = flights
+            .get_key_value(&self.entry.key)
+            .filter(|(key, _)| Arc::ptr_eq(key, &self.entry.key))
+            .and_then(|(_, flight)| flight.upgrade());
+        // Unlock first: this handle may turn out to be the last one.
+        drop(flights);
+        flight
+            .and_then(|flight| flight.strong_count())
+            .map_or(0, |count| count - 1)
     }
 
     pub(super) fn send(self, result: Result<SnapshotResponse, ExchangeError>) {

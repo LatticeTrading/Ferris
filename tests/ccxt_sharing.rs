@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use axum::{
+    body::Body,
     extract::State,
     http::{StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -38,6 +39,15 @@ struct Call {
 impl Call {
     fn answer(self, body: Value) {
         self.reply.send(Json(body).into_response()).unwrap();
+    }
+
+    /// Reset the connection after the first bytes of the body.
+    fn cut_off(self) {
+        let body = Body::from_stream(futures_util::stream::iter([
+            Ok("{\"retCode\":0,"),
+            Err(std::io::Error::other("reset")),
+        ]));
+        self.reply.send(Response::new(body)).unwrap();
     }
 
     fn param(&self, name: &str) -> Option<String> {
@@ -90,6 +100,10 @@ type Candles = BoxFuture<'static, Result<Vec<CcxtOhlcv>, ExchangeError>>;
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_with_timeout(30_000).await
+    }
+
+    async fn start_with_timeout(request_timeout_ms: u64) -> Self {
         let (sender, calls) = mpsc::unbounded_channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -100,7 +114,7 @@ impl Harness {
         let config = Config {
             host: "127.0.0.1".into(),
             port: 0,
-            request_timeout_ms: 30_000,
+            request_timeout_ms,
             hyperliquid_base_url: unused(),
             hyperliquid_catalog_ttl_ms: 30_000,
             extended_rest_base_url: "http://127.0.0.1:1/api/v1".into(),
@@ -238,6 +252,56 @@ async fn an_upstream_error_reaches_every_waiter_once() {
     let next = h.waiting(10, Value::Null).await;
     h.candle_call(10).await.answer(candles(2));
     closes_at(next, 2).await;
+    h.stop().await;
+}
+
+fn lost(result: Result<Vec<CcxtOhlcv>, ExchangeError>) -> bool {
+    matches!(result, Err(ExchangeError::UpstreamConnection(_)))
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_retried_once_for_a_group() {
+    let mut h = Harness::start().await;
+    let first = h.waiting(10, Value::Null).await;
+    let second = h.waiting(10, Value::Null).await;
+    h.candle_call(10).await.cut_off();
+    let retry = h.candle_call(10).await;
+    // The flight is still pending, so it can still be joined.
+    let third = h.waiting(10, Value::Null).await;
+    retry.answer(candles(2));
+    for waiter in [first, second, third] {
+        closes_at(waiter, 2).await;
+    }
+
+    let first = h.waiting(10, Value::Null).await;
+    let second = h.waiting(10, Value::Null).await;
+    h.candle_call(10).await.cut_off();
+    h.candle_call(10).await.cut_off();
+    assert!(lost(finish(first).await));
+    assert!(lost(finish(second).await));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_not_retried_for_one_waiter() {
+    let mut h = Harness::start().await;
+    let left = h.waiting(10, Value::Null).await;
+    let alone = h.waiting(10, Value::Null).await;
+    let call = h.candle_call(10).await;
+    drop(left);
+    call.cut_off();
+    assert!(lost(finish(alone).await));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_timeout_is_not_retried() {
+    let mut h = Harness::start_with_timeout(500).await;
+    let first = h.waiting(10, Value::Null).await;
+    let second = h.waiting(10, Value::Null).await;
+    let _held = h.candle_call(10).await;
+    assert!(lost(finish(first).await));
+    assert!(lost(finish(second).await));
     h.stop().await;
 }
 

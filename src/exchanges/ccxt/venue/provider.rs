@@ -168,6 +168,13 @@ pub(in crate::exchanges::ccxt) fn exchange_error(
         // Every catalog profile is source-qualified; this is a dispatch defect,
         // not permission to change the supported venue set on a failed request.
         ExchangeError::Internal(message)
+    } else if error.kind == "NetworkError"
+        && !error.message.starts_with(&format!("{} ", venue.ccxt_id()))
+    {
+        // Transport failures have the bare kind; HTTP statuses, rate limits and
+        // DDoS protection have subclasses. A few API codes share the bare kind
+        // (Aster -1001), but stock puts the exchange id before every API answer.
+        ExchangeError::UpstreamConnection(message)
     } else {
         ExchangeError::UpstreamRequest(message)
     }
