@@ -134,7 +134,7 @@ fn price_change_24h_reads_each_venues_native_members_without_deriving_any() {
             // `percentage` is not published, only the venue's own reference.
             Venue::Hyperliquid,
             Perp,
-            "hyperliquid:ccxt:fetchTickers",
+            "hyperliquid:ccxt:loadMarkets",
             json!({"prevDayPx":"47431.0","markPx":"49937.0","midPx":"49933.5"}),
             [None, None, None, Some(47431.0), None],
         ),

@@ -2,10 +2,13 @@
 //! Transport layers of the real executable: what is compressed, what is not,
 //! and how long a browser may remember a preflight answer.
 
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
+
+#[path = "support/offline.rs"]
+mod offline;
 
 struct ChildGuard(std::process::Child);
 
@@ -21,29 +24,7 @@ async fn market_routes_are_compressed_the_websocket_is_not_and_preflights_are_re
     let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = reserved.local_addr().unwrap();
     drop(reserved);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ferris-market-data-backend"));
-    command
-        .env("HOST", "127.0.0.1")
-        .env("PORT", addr.port().to_string());
-    // No venue is reachable: nothing here needs one, and nothing may leave.
-    for name in [
-        "HYPERLIQUID_BASE_URL",
-        "BINANCE_BASE_URL",
-        "BYBIT_BASE_URL",
-        "ASTER_BASE_URL",
-        "LIGHTER_REST_BASE_URL",
-        "BITFINEX_REST_BASE_URL",
-        "KUCOIN_REST_BASE_URL",
-        "KUCOIN_FUTURES_REST_BASE_URL",
-        "NADO_GATEWAY_BASE_URL",
-        "NADO_ARCHIVE_BASE_URL",
-    ] {
-        command.env(name, "http://127.0.0.1:1");
-    }
-    command
-        .env("EXTENDED_REST_BASE_URL", "http://127.0.0.1:1/api/v1")
-        .env("APEX_REST_BASE_URL", "http://127.0.0.1:1/api");
-    let mut process = ChildGuard(command.spawn().unwrap());
+    let mut process = ChildGuard(offline::backend(addr.port()).spawn().unwrap());
     // reqwest negotiates and hides gzip; ask by hand to see the header.
     let client = reqwest::Client::builder().no_gzip().build().unwrap();
     while client

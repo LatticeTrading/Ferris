@@ -1,0 +1,266 @@
+//! A venue's loaded catalogs and the policy for reloading them.
+//!
+//! One [`Catalogs`] belongs to a venue's owner loop. Loads run as tasks, each on
+//! a provider of its own (a fork, so connections and rate limiter are shared), so the loop keeps serving while one is under way; a
+//! finished load comes back through [`Catalogs::finished`] and
+//! [`Catalogs::settle`].
+//!
+//! - A copy within the venue's TTL is served as it is.
+//! - An expired copy is still served at once, and one reload starts behind it.
+//! - A copy older than [`MAX_AGE`], or none at all, is not served: requests
+//!   park until the load they share ends, and share its error if it fails.
+//! - A failed reload keeps the copy and its receipt time. The next one waits
+//!   out a growing pause, so a venue in trouble is not asked by every client.
+//!
+//! Nothing reloads without a request: an idle venue costs no upstream calls.
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use futures_util::FutureExt;
+use tokio::{task::JoinSet, time::Instant};
+use tracing::warn;
+
+use crate::exchanges::traits::ExchangeError;
+
+use super::{
+    catalog::Catalog,
+    live::CatalogWatch,
+    owner::{panic_message, CatalogSnapshot},
+    statistics::now_millis,
+    venue::{exchange_error, CatalogScope, Provider, ProviderConfig, Venue},
+};
+
+/// Oldest copy a request may still get while the venue does not answer.
+/// Listings change rarely (none in 7,293 rows over seven minutes on
+/// 2026-12-26), but a venue that has been down this long must not look healthy.
+pub(super) const MAX_AGE: Duration = Duration::from_secs(3_600);
+const FIRST_PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+
+/// Pause after `failures` consecutive failed loads.
+pub(super) fn pause_after(failures: u32) -> Duration {
+    FIRST_PAUSE
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(LONGEST_PAUSE)
+}
+
+pub(super) struct Loaded {
+    pub snapshot: Arc<CatalogSnapshot>,
+    /// The stock core that loaded it. It sends no further requests itself:
+    /// callers fork it, so a failed call cannot damage the loaded metadata.
+    pub provider: Provider,
+    /// Why the latest reload failed; `None` once one succeeds.
+    pub failed: Option<ExchangeError>,
+}
+
+struct Slot<W> {
+    loaded: Option<Loaded>,
+    loading: bool,
+    failures: u32,
+    retry_at: Option<Instant>,
+    parked: Vec<W>,
+    watch: Option<Arc<CatalogWatch>>,
+}
+
+impl<W> Default for Slot<W> {
+    fn default() -> Self {
+        Self {
+            loaded: None,
+            loading: false,
+            failures: 0,
+            retry_at: None,
+            parked: Vec::new(),
+            watch: None,
+        }
+    }
+}
+
+/// What a load brought, stamped when it arrived: the owner may be busy and take
+/// it in later, which must not make it look newer.
+pub(super) struct Received {
+    provider: Provider,
+    catalog: Catalog,
+    at: Instant,
+    timestamp: u64,
+}
+
+type Outcome = (CatalogScope, Result<Received, ExchangeError>);
+
+/// `W` is whatever waits for a load; the owner parks its commands.
+pub(super) struct Catalogs<W> {
+    venue: Venue,
+    config: ProviderConfig,
+    slots: HashMap<CatalogScope, Slot<W>>,
+    loads: JoinSet<Outcome>,
+}
+
+impl<W> Catalogs<W> {
+    pub fn new(venue: Venue, config: ProviderConfig) -> Self {
+        Self {
+            venue,
+            config,
+            slots: HashMap::new(),
+            loads: JoinSet::new(),
+        }
+    }
+
+    /// The copy a request may use now. An expired one starts its own reload.
+    pub fn usable(&mut self, scope: CatalogScope) -> Option<&Loaded> {
+        let now = Instant::now();
+        let slot = self.slots.get(&scope)?;
+        let age = now.saturating_duration_since(slot.loaded.as_ref()?.snapshot.received_at);
+        if age >= MAX_AGE.max(self.config.catalog_ttl()) {
+            return None;
+        }
+        if age >= self.config.catalog_ttl() && slot.retry_at.is_none_or(|at| at <= now) {
+            self.load(scope);
+        }
+        self.loaded(scope)
+    }
+
+    /// The copy at any age, without starting a reload.
+    pub fn loaded(&self, scope: CatalogScope) -> Option<&Loaded> {
+        self.slots.get(&scope)?.loaded.as_ref()
+    }
+
+    /// Hold `waiter` until the next load of `scope` ends, starting that load
+    /// unless one is already under way. A waiter has nothing to fall back on,
+    /// so it does not wait out the pause between background reloads.
+    pub fn park(&mut self, scope: CatalogScope, waiter: W) {
+        self.slots.entry(scope).or_default().parked.push(waiter);
+        self.load(scope);
+    }
+
+    /// The cell live feeds read the current copy from.
+    pub fn watch(&mut self, scope: CatalogScope) -> Option<Arc<CatalogWatch>> {
+        let slot = self.slots.get_mut(&scope)?;
+        let snapshot = &slot.loaded.as_ref()?.snapshot;
+        let watch = slot
+            .watch
+            .get_or_insert_with(|| Arc::new(CatalogWatch::new(Arc::clone(snapshot))));
+        Some(Arc::clone(watch))
+    }
+
+    fn load(&mut self, scope: CatalogScope) {
+        let slot = self.slots.entry(scope).or_default();
+        if slot.loading {
+            return;
+        }
+        slot.loading = true;
+        let current = slot.loaded.as_ref().map(|loaded| loaded.provider.fork());
+        let (venue, config) = (self.venue, self.config.clone());
+        self.loads
+            .spawn(async move { (scope, load(venue, scope, &config, current).await) });
+    }
+
+    /// The next load to end; pending while none is under way. Cancel safe.
+    pub async fn finished(&mut self) -> Outcome {
+        match self.loads.join_next().await {
+            Some(Ok(outcome)) => outcome,
+            // Loads catch their own panics and nothing aborts them early.
+            Some(Err(error)) => panic!("catalog load task failed: {error}"),
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Record an ended load and return who waited for it, with its error if it
+    /// failed. On success every waiter finds the new copy.
+    pub fn settle(&mut self, (scope, result): Outcome) -> (Vec<W>, Option<ExchangeError>) {
+        let slot = self.slots.entry(scope).or_default();
+        slot.loading = false;
+        let error = match result {
+            Ok(received) => {
+                let generation = slot
+                    .loaded
+                    .as_ref()
+                    .map_or(1, |old| old.snapshot.generation + 1);
+                let snapshot = Arc::new(CatalogSnapshot {
+                    venue: self.venue,
+                    scope,
+                    catalog: received.catalog,
+                    timestamp: received.timestamp,
+                    received_at: received.at,
+                    generation,
+                });
+                if let Some(watch) = &slot.watch {
+                    watch.publish(Arc::clone(&snapshot));
+                }
+                slot.loaded = Some(Loaded {
+                    snapshot,
+                    provider: received.provider,
+                    failed: None,
+                });
+                slot.failures = 0;
+                slot.retry_at = None;
+                None
+            }
+            Err(error) => {
+                slot.failures = slot.failures.saturating_add(1);
+                let pause = pause_after(slot.failures);
+                slot.retry_at = Some(Instant::now() + pause);
+                warn!(
+                    venue = self.venue.public_id(),
+                    ?scope,
+                    failures = slot.failures,
+                    pause_seconds = pause.as_secs(),
+                    kept_age_seconds = slot
+                        .loaded
+                        .as_ref()
+                        .map(|loaded| loaded.snapshot.received_at.elapsed().as_secs()),
+                    %error,
+                    "catalog load failed"
+                );
+                if let Some(loaded) = &mut slot.loaded {
+                    loaded.failed = Some(error.clone());
+                }
+                Some(error)
+            }
+        };
+        (std::mem::take(&mut slot.parked), error)
+    }
+}
+
+/// One load, on `current` (a fork of the served provider) or a new one. Stock
+/// signals failure by error or by panic and can leave its core half changed;
+/// both drop this provider, never the copy already being served.
+async fn load(
+    venue: Venue,
+    scope: CatalogScope,
+    config: &ProviderConfig,
+    current: Option<Provider>,
+) -> Result<Received, ExchangeError> {
+    std::panic::AssertUnwindSafe(async {
+        let reload = current.is_some();
+        let mut provider = current.unwrap_or_else(|| Provider::new(venue, scope, config));
+        let markets = provider
+            .load_markets(reload)
+            .await
+            .map_err(|error| exchange_error(venue, error))?;
+        if markets.is_empty() {
+            return Err(ExchangeError::UpstreamData(format!(
+                "{} returned an empty catalog for {scope:?}",
+                venue.public_id()
+            )));
+        }
+        let (at, timestamp) = (Instant::now(), now_millis());
+        let catalog = Catalog::from_markets(venue, markets, provider.precision_mode()?)?;
+        Ok(Received {
+            provider,
+            catalog,
+            at,
+            timestamp,
+        })
+    })
+    .catch_unwind()
+    .await
+    .unwrap_or_else(|panic| {
+        Err(ExchangeError::UpstreamRequest(format!(
+            "{} CCXT provider panicked while loading {scope:?}: {}",
+            venue.public_id(),
+            panic_message(panic)
+        )))
+    })
+}
+
+#[cfg(test)]
+mod tests;

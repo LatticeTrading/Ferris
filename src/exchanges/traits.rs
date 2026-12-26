@@ -5,7 +5,7 @@ use crate::market_stats::MarketStatsSourceSnapshot;
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, ExchangeDataCapabilities,
     FetchMarketStatsParams, FetchMarketsParams, FetchOhlcvParams, FetchOrderBookParams,
-    FetchTickersParams, FetchTradesParams, MarketStatsCapabilities, UnifiedMarket,
+    FetchTickersParams, FetchTradesParams, MarketCatalog, MarketStatsCapabilities,
 };
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ExchangeError {
@@ -103,7 +103,7 @@ pub trait MarketDataExchange: Send + Sync {
     async fn fetch_markets(
         &self,
         params: FetchMarketsParams,
-    ) -> Result<Vec<UnifiedMarket>, ExchangeError>;
+    ) -> Result<MarketCatalog, ExchangeError>;
     async fn fetch_tickers(
         &self,
         _params: FetchTickersParams,

@@ -4,7 +4,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use axum::{
@@ -19,12 +19,12 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Value};
 use tokio::{
     sync::{
         broadcast,
         mpsc::{channel, error::TrySendError, Sender},
-        watch, Mutex, Notify, RwLock,
+        watch, Notify,
     },
     task::JoinHandle,
 };
@@ -55,7 +55,6 @@ use market_stats_stream::spawn_market_stats_forwarder;
 pub struct AppState {
     exchange_registry: Arc<ExchangeRegistry>,
     realtime: RealtimeService,
-    markets_cache: MarketsCache,
     market_stats: MarketStatsCoordinator,
     sockets: watch::Sender<SocketLifecycle>,
 }
@@ -66,7 +65,6 @@ impl AppState {
             market_stats: MarketStatsCoordinator::new(exchange_registry.clone()),
             exchange_registry,
             realtime,
-            markets_cache: MarketsCache::new(Duration::from_secs(30)),
             sockets: watch::channel(SocketLifecycle::default()).0,
         }
     }
@@ -104,88 +102,12 @@ impl Drop for SocketLease {
     }
 }
 
-#[derive(Clone)]
-struct MarketsCache {
-    inner: Arc<MarketsCacheInner>,
-}
-
-struct MarketsCacheInner {
-    ttl: Duration,
-    entries: RwLock<HashMap<String, CachedMarketsResponse>>,
-    key_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-}
-
-#[derive(Clone)]
-struct CachedMarketsResponse {
-    response: FetchMarketsResponse,
-    expires_at: Instant,
-}
-
-impl MarketsCache {
-    fn new(ttl: Duration) -> Self {
-        Self {
-            inner: Arc::new(MarketsCacheInner {
-                ttl,
-                entries: RwLock::new(HashMap::new()),
-                key_locks: Mutex::new(HashMap::new()),
-            }),
-        }
-    }
-
-    async fn get(&self, key: &str) -> Option<FetchMarketsResponse> {
-        let now = Instant::now();
-
-        {
-            let entries = self.inner.entries.read().await;
-            if let Some(entry) = entries.get(key) {
-                if entry.expires_at > now {
-                    return Some(entry.response.clone());
-                }
-            } else {
-                return None;
-            }
-        }
-
-        let mut entries = self.inner.entries.write().await;
-        if let Some(entry) = entries.get(key) {
-            if entry.expires_at > now {
-                return Some(entry.response.clone());
-            }
-            entries.remove(key);
-        }
-
-        None
-    }
-
-    async fn insert(&self, key: String, response: FetchMarketsResponse) {
-        let expires_at = Instant::now() + self.inner.ttl;
-        let mut entries = self.inner.entries.write().await;
-        entries.insert(
-            key,
-            CachedMarketsResponse {
-                response,
-                expires_at,
-            },
-        );
-    }
-
-    async fn lock_for(&self, key: &str) -> Arc<Mutex<()>> {
-        let mut key_locks = self.inner.key_locks.lock().await;
-        key_locks
-            .entry(key.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum FetchMarketsApiError {
     #[error("validation error: {0}")]
     Validation(String),
     #[error("invalid exchange: {0}")]
     InvalidExchange(String),
-    #[error("internal error: {0}")]
-    Internal(String),
     #[error(transparent)]
     Exchange(#[from] ExchangeError),
 }
@@ -212,9 +134,6 @@ impl IntoResponse for FetchMarketsApiError {
                 "INVALID_EXCHANGE",
                 format!("Exchange '{exchange_id}' is not supported"),
             ),
-            FetchMarketsApiError::Internal(message) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", message)
-            }
             FetchMarketsApiError::Exchange(exchange_error) => match exchange_error {
                 ExchangeError::BadSymbol(message) => {
                     (StatusCode::BAD_REQUEST, "BAD_SYMBOL", message)
@@ -435,90 +354,22 @@ pub async fn fetch_markets(
         return Err(FetchMarketsApiError::InvalidExchange(exchange_id));
     };
 
-    let canonical_params = normalize_markets_params(request.params);
-    let include_inactive = request.include_inactive;
-    let cache_key = markets_cache_key(&exchange_id, &canonical_params, include_inactive)?;
-
-    if let Some(cached) = state.markets_cache.get(&cache_key).await {
-        return Ok(Json(cached));
-    }
-
-    let key_lock = state.markets_cache.lock_for(&cache_key).await;
-    let _key_guard = key_lock.lock().await;
-
-    if let Some(cached) = state.markets_cache.get(&cache_key).await {
-        return Ok(Json(cached));
-    }
-
-    let markets = exchange
+    let params = match request.params {
+        Value::Null => json!({}),
+        params => params,
+    };
+    // Every adapter keeps its own catalog; `timestamp` is when it was received.
+    let catalog = exchange
         .fetch_markets(FetchMarketsParams {
-            params: canonical_params,
-            include_inactive,
+            params,
+            include_inactive: request.include_inactive,
         })
         .await?;
-
-    let response = FetchMarketsResponse {
+    Ok(Json(FetchMarketsResponse {
         exchange: exchange_id,
-        markets,
-        timestamp: now_unix_millis(),
-    };
-
-    state
-        .markets_cache
-        .insert(cache_key, response.clone())
-        .await;
-
-    Ok(Json(response))
-}
-
-fn normalize_markets_params(params: Value) -> Value {
-    if params.is_null() {
-        return Value::Object(Map::new());
-    }
-
-    canonicalize_json(&params)
-}
-
-fn markets_cache_key(
-    exchange: &str,
-    params: &Value,
-    include_inactive: bool,
-) -> Result<String, FetchMarketsApiError> {
-    let encoded_params = serde_json::to_string(params).map_err(|err| {
-        FetchMarketsApiError::Internal(format!("failed to encode markets params: {err}"))
-    })?;
-
-    Ok(format!(
-        "exchange={exchange}|includeInactive={include_inactive}|params={encoded_params}"
-    ))
-}
-
-fn canonicalize_json(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries = map
-                .iter()
-                .map(|(key, value)| (key.clone(), canonicalize_json(value)))
-                .collect::<Vec<_>>();
-            entries.sort_by(|left, right| left.0.cmp(&right.0));
-
-            let mut out = Map::new();
-            for (key, value) in entries {
-                out.insert(key, value);
-            }
-
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json).collect()),
-        _ => value.clone(),
-    }
-}
-
-fn now_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        markets: catalog.markets,
+        timestamp: catalog.timestamp,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1871,28 +1722,5 @@ mod tests {
             .to_string(),
         );
         assert!(unsupported.is_err());
-    }
-
-    #[test]
-    fn markets_cache_key_is_stable_for_equivalent_params() {
-        let params_a = normalize_markets_params(json!({
-            "b": 1,
-            "a": {
-                "y": 2,
-                "x": 1
-            }
-        }));
-        let params_b = normalize_markets_params(json!({
-            "a": {
-                "x": 1,
-                "y": 2
-            },
-            "b": 1
-        }));
-
-        let key_a = markets_cache_key("bybit", &params_a, false).expect("key should build");
-        let key_b = markets_cache_key("bybit", &params_b, false).expect("key should build");
-
-        assert_eq!(key_a, key_b);
     }
 }

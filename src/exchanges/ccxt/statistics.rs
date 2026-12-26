@@ -80,7 +80,7 @@ pub(super) async fn fetch_statistics(
     let mut acquired = Acquired::default();
 
     venues::dispatch!(venue, exchange => exchange::statistics::acquire(
-        provider, scope, catalog, params, &mut acquired, &mut failures
+        provider, scope, snapshot, params, &mut acquired, &mut failures
     ).await);
 
     let mut rows = Vec::new();
@@ -145,6 +145,20 @@ pub(super) async fn fetch_statistics(
         next_poll_at,
         source_failures: failures,
     })
+}
+
+/// The values are new but the catalog they are listed by could not be reloaded:
+/// say so, and stop vouching that the list is complete.
+pub(super) fn report_catalog_failure(
+    venue: Venue,
+    statistics: &mut MarketStatsSourceSnapshot,
+    error: &ExchangeError,
+) {
+    statistics.complete_catalogs.clear();
+    statistics.source_failures.push(failure(
+        venues::statistics_profile(venue).catalog_source,
+        error,
+    ));
 }
 
 pub(in crate::exchanges::ccxt) fn build_fields(
@@ -219,7 +233,7 @@ pub(in crate::exchanges::ccxt) fn failure(
     }
 }
 
-fn now_millis() -> u64 {
+pub(super) fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

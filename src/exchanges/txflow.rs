@@ -16,7 +16,7 @@ use crate::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
         ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
         FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, FundingKind,
-        FundingRateUnit, FundingValue, MarketIdentity, MarketScope,
+        FundingRateUnit, FundingValue, MarketCatalog, MarketIdentity, MarketScope,
         MarketStatsAllMarketsCapability, MarketStatsCapabilities, MarketStatsField,
         MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow, MarketStatsScope,
         MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities, MarketStatsValue,
@@ -903,10 +903,7 @@ impl MarketDataExchange for TxflowExchange {
             },
         }
     }
-    async fn fetch_markets(
-        &self,
-        p: FetchMarketsParams,
-    ) -> Result<Vec<UnifiedMarket>, ExchangeError> {
+    async fn fetch_markets(&self, p: FetchMarketsParams) -> Result<MarketCatalog, ExchangeError> {
         validate_params(&p.params)?;
         let mut v = self
             .catalog()
@@ -917,7 +914,10 @@ impl MarketDataExchange for TxflowExchange {
             .map(|m| unified(m, true))
             .collect::<Result<Vec<_>, _>>()?;
         v.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        Ok(v)
+        Ok(MarketCatalog {
+            markets: v,
+            timestamp: now_millis(),
+        })
     }
     async fn fetch_tickers(&self, p: FetchTickersParams) -> Result<Vec<CcxtTicker>, ExchangeError> {
         validate_params(&p.params)?;

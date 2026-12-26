@@ -113,3 +113,8 @@ pub(in crate::exchanges::ccxt) use super::defaults::{
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Linear;
+pub(in crate::exchanges::ccxt) const PREWARM: &[CatalogScope] = &[
+    CatalogScope::Default,
+    CatalogScope::Linear,
+    CatalogScope::Inverse,
+];

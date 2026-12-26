@@ -5,6 +5,7 @@
 mod book;
 mod capabilities;
 mod catalog;
+mod catalogs;
 mod convert;
 mod liquidations;
 mod live;
@@ -24,8 +25,8 @@ pub use venue::{CatalogScope, Venue};
 use crate::exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource};
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, FetchMarketStatsParams, FetchMarketsParams,
-    FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams,
-    MarketStatsCapabilities, UnifiedMarket,
+    FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, MarketCatalog,
+    MarketStatsCapabilities,
 };
 use async_trait::async_trait;
 use rest::{SnapshotRequest, SnapshotResponse};
@@ -67,14 +68,15 @@ impl MarketDataExchange for CcxtExchange {
     async fn fetch_markets(
         &self,
         params: FetchMarketsParams,
-    ) -> Result<Vec<UnifiedMarket>, ExchangeError> {
+    ) -> Result<MarketCatalog, ExchangeError> {
         rest::validate_params(self.venue, rest::Operation::Markets, &params.params)?;
         let scope = catalog::catalog_scope(self.venue, &params.params)?;
         let snapshot = self.service.catalog(self.venue, scope).await?;
-        snapshot
-            .catalog
-            .select(&params)
-            .map(|rows| rows.into_iter().cloned().collect())
+        let rows = snapshot.catalog.select(&params)?;
+        Ok(MarketCatalog {
+            markets: rows.into_iter().cloned().collect(),
+            timestamp: snapshot.timestamp,
+        })
     }
 
     async fn fetch_trades(

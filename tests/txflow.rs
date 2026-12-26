@@ -304,7 +304,8 @@ async fn catalog_labels_identity_and_version_header() {
             include_inactive: false,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .markets;
     let by = |base: &str| markets.iter().find(|m| m.base == base).cloned();
     let btc = by("BTC").unwrap();
     assert_eq!(btc.symbol, "BTC/USDC:USDC");
@@ -340,7 +341,8 @@ async fn catalog_labels_identity_and_version_header() {
             include_inactive: true,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .markets;
     let ton = all.iter().find(|m| m.base == "TON").unwrap();
     assert!(!ton.active);
     let log = mock.log.lock().await.clone();
@@ -355,7 +357,8 @@ async fn catalog_labels_identity_and_version_header() {
             include_inactive: false,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .markets;
     assert_eq!(degraded.len(), markets.len());
     for (a, b) in markets.iter().zip(&degraded) {
         assert_eq!(a.identity, b.identity);

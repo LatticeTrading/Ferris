@@ -241,3 +241,31 @@ async fn requester_cancellation_does_not_cancel_load_but_shutdown_does() {
         .is_err());
     service.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn prewarm_loads_without_a_request_and_survives_a_failing_source() {
+    let mut source = Source::start().await;
+    let service = CcxtService::start(&source.config).unwrap();
+    // Everything but Binance linear answers 404 here, for as long as it is asked.
+    service.prewarm();
+    source
+        .request()
+        .await
+        .send((StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))))
+        .unwrap();
+    // The retry comes by itself after the first pause.
+    tokio::time::timeout(Duration::from_secs(20), source.requests.recv())
+        .await
+        .expect("a failed prewarm was not retried")
+        .unwrap()
+        .send((StatusCode::OK, Json(metadata("BTC"))))
+        .unwrap();
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), load(&service))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.catalog.resolve("BTCUSDT", &json!({})).is_ok());
+    assert!(source.requests.try_recv().is_err(), "loaded twice");
+    service.shutdown().await.unwrap();
+}

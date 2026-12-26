@@ -1,7 +1,8 @@
 //! One stock bulk ticker call supplies all current Apex statistics, including OI.
 use crate::{
     exchanges::ccxt::{
-        catalog::{Catalog, CatalogMarket},
+        catalog::CatalogMarket,
+        owner::CatalogSnapshot,
         statistics::{
             acquisition::{acquire_tickers, Acquired},
             fields::{
@@ -32,7 +33,7 @@ mod tests;
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     _scope: CatalogScope,
-    _catalog: &Catalog,
+    _snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,

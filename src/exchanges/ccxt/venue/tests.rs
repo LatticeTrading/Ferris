@@ -75,6 +75,7 @@ async fn trade_owner_delivers_new_rows(venue: Venue) {
     let catalog = Arc::new(CatalogSnapshot {
         venue,
         scope: CatalogScope::Linear,
+        received_at: tokio::time::Instant::now(),
         timestamp: 1,
         generation: 1,
         catalog: Catalog::from_markets(

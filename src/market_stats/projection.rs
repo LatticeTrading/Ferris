@@ -552,7 +552,7 @@ pub fn expire_snapshot(
     now: Instant,
 ) -> Option<MarketStatsSourceSnapshot> {
     let mut expired: Option<MarketStatsSourceSnapshot> = None;
-    for row in &snapshot.rows {
+    for (index, row) in snapshot.rows.iter().enumerate() {
         if !row.market.active {
             continue;
         }
@@ -581,14 +581,8 @@ pub fn expire_snapshot(
                         expired = Some(snapshot.clone());
                     }
                     let expired = expired.as_mut().unwrap();
-                    if let Some(expired_row) = expired
-                        .rows
-                        .iter_mut()
-                        .find(|candidate| row_id(candidate) == id)
-                    {
-                        if let Some(expired_field) = expired_row.fields.get_mut(name) {
-                            fail_field(expired_field, reason);
-                        }
+                    if let Some(expired_field) = expired.rows[index].fields.get_mut(name) {
+                        fail_field(expired_field, reason);
                     }
                 }
             }

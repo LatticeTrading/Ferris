@@ -49,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to bind tcp listener")?;
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
+    ccxt.prewarm();
     let phoenix = Arc::new(PhoenixExchange::new().context("failed to start Phoenix adapter")?);
     let perpl = Arc::new(PerplExchange::new().context("failed to start Perpl adapter")?);
     let txflow = Arc::new(TxflowExchange::new().context("failed to start TxFlow adapter")?);

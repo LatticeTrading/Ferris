@@ -354,6 +354,14 @@ pub struct UnifiedMarket {
     pub identity: Option<MarketIdentity>,
 }
 
+/// A venue's market rows and when they were received from it, which can be a
+/// while before the request that reads them.
+#[derive(Debug, Clone)]
+pub struct MarketCatalog {
+    pub markets: Vec<UnifiedMarket>,
+    pub timestamp: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchMarketsResponse {

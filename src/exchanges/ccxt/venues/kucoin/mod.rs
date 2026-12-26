@@ -139,3 +139,5 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 }
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;
+pub(in crate::exchanges::ccxt) const PREWARM: &[CatalogScope] =
+    &[CatalogScope::Default, CatalogScope::Linear];

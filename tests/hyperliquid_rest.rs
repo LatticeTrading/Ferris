@@ -433,6 +433,8 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
     // Upstream proof: one discovery call, then one metadata call per deployer.
     let discovery = h.calls("perpDexs").await;
     assert_eq!(discovery.len(), 1);
+    assert_eq!(h.calls("spotMeta").await.len(), 1);
+    assert_eq!(h.calls("spotMetaAndAssetCtxs").await.len(), 1);
     let loaded: Vec<String> = h
         .calls("metaAndAssetCtxs")
         .await
@@ -447,8 +449,8 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
         );
     }
 
-    // Spot scope is spot only; linear scope is swap + hip3 with no spot. Both
-    // are consumer-level replacements for pinning the market-type list.
+    // Spot is spot only; linear is swap + hip3 with no spot. Both are read from
+    // the one load.
     let spot_only = h
         .post(
             "fetchMarkets",
@@ -475,8 +477,7 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
     assert!(linear
         .iter()
         .any(|row| row["marketId"] == perp(Some(ELEVENTH), &format!("{ELEVENTH}:AAA"))));
-    // Each hip3-bearing scope discovers and loads every deployer once.
-    assert_eq!(h.calls("perpDexs").await.len(), 2);
+    assert_eq!(h.calls("perpDexs").await.len(), 1);
     let loaded: Vec<String> = h
         .calls("metaAndAssetCtxs")
         .await
@@ -486,8 +487,8 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
     for dex in DEPLOYERS {
         assert_eq!(
             loaded.iter().filter(|name| *name == dex).count(),
-            2,
-            "{dex} metadata per hip3 scope"
+            1,
+            "{dex} metadata, whatever the product"
         );
     }
     h.stop().await;
@@ -837,16 +838,29 @@ async fn hyperliquid_catalog_is_reloaded_only_after_its_configured_ttl() {
     assert_eq!(h.calls("l2Book").await.len(), 2);
     h.stop().await;
 
-    // Once it has expired, the next snapshot reloads it on demand, once.
+    // Once it has expired, the next request reloads it, and neither that
+    // request nor the ones after it wait: a load takes seconds here.
     let h = Harness::start_with_catalog_ttl(500).await;
-    h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+    let timestamp = |body: Value| body["timestamp"].as_u64().unwrap();
+    let first = timestamp(h.post("fetchMarkets", json!({}), StatusCode::OK).await);
     assert_eq!(h.calls("perpDexs").await.len(), 1);
     tokio::time::sleep(Duration::from_millis(700)).await;
+    let asked = std::time::Instant::now();
+    for _ in 0..2 {
+        let body = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+        assert_eq!(timestamp(body), first, "an old copy passed for a new one");
+    }
     h.post("fetchOrderBook", book, StatusCode::OK).await;
-    assert_eq!(
-        h.calls("perpDexs").await.len(),
-        2,
-        "expired metadata must be reloaded by the next request"
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "waited for the reload"
     );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while timestamp(h.post("fetchMarkets", json!({}), StatusCode::OK).await) == first {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("expired metadata must be reloaded behind the next request");
     h.stop().await;
 }

@@ -1,5 +1,4 @@
-use ccxt::{exchanges, types::Market, Params, TypedExchange};
-use serde_json::{json, Map as JsonMap, Value as JsonValue};
+use ccxt::{exchanges, types::Market, TypedExchange};
 
 use crate::exchanges::traits::ExchangeError;
 
@@ -109,31 +108,6 @@ impl Provider {
         &mut self,
         reload: bool,
     ) -> ccxt::Result<Vec<Market>> {
-        if let Self::Hyperliquid(exchange) = self {
-            if reload || exchange.markets().is_empty() {
-                let response = exchange
-                    .call_raw(
-                        "public_post_info",
-                        vec![ccxt::Value::from_json(&json!({"type":"spotMeta"}))],
-                    )
-                    .await?;
-                let raw = response.to_json();
-                let mut cached = JsonMap::new();
-                for token in raw["tokens"].as_array().into_iter().flatten() {
-                    let Some(index) = token["index"].as_u64() else {
-                        continue;
-                    };
-                    let Some(name) = token["name"].as_str() else {
-                        continue;
-                    };
-                    cached.insert(index.to_string(), JsonValue::String(name.to_string()));
-                }
-                exchange.set_options(Params::new().with_json(
-                    "cachedCurrenciesById",
-                    &JsonValue::Object(cached).to_string(),
-                ));
-            }
-        }
         // Stock's fallible inherent method preserves acquisition errors rather
         // than presenting a failed load as an empty metadata snapshot.
         dispatch!(self, exchange => exchange.try_load_markets(reload).await)

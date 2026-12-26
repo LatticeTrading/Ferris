@@ -64,6 +64,11 @@ impl Venue {
         }
     }
 
+    /// Acquisition profiles loaded at start, in this order.
+    pub(super) fn prewarm(self) -> &'static [CatalogScope] {
+        super::venues::dispatch!(self, exchange => exchange::PREWARM)
+    }
+
     pub(super) fn scope(self, scope: CatalogScope) -> Result<CatalogScope, ExchangeError> {
         super::venues::dispatch!(self, exchange => exchange::scope(scope))
     }
@@ -118,7 +123,7 @@ impl ProviderConfig {
         })
     }
 
-    /// Age at which this venue's loaded metadata is reloaded on demand.
+    /// Age at which a request starts a reload of this venue's metadata.
     pub(super) fn catalog_ttl(&self) -> std::time::Duration {
         self.catalog_ttl
     }

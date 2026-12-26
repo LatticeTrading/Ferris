@@ -197,6 +197,7 @@ impl Fixture {
         let catalog = Arc::new(CatalogSnapshot {
             venue,
             scope,
+            received_at: tokio::time::Instant::now(),
             timestamp: 1,
             generation: 1,
             catalog: Catalog::from_markets(
