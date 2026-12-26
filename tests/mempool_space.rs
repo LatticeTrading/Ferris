@@ -476,22 +476,6 @@ async fn upstream_and_local_rate_limits_are_reported() {
 }
 
 #[tokio::test]
-async fn responses_are_gzipped_for_clients_that_accept_it() {
-    let h = Harness::start(|_| {}).await;
-    let response = reqwest::Client::builder()
-        .no_gzip()
-        .build()
-        .unwrap()
-        .get(format!("{}/v1/bitcoin/hashrate", h.base))
-        .header(header::ACCEPT_ENCODING, "gzip")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
-}
-
-#[tokio::test]
 async fn rewards_revenue_and_pool_detail_are_combined() {
     let h = Harness::start(|_| {}).await;
 

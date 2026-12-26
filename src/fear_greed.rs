@@ -28,7 +28,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
-use tower_http::compression::CompressionLayer;
 
 const DEFAULT_BASE_URL: &str = "https://api.alternative.me";
 const SOURCE: &str = "alternative.me";
@@ -498,5 +497,4 @@ pub fn router(service: FearGreedService) -> Router {
     Router::new()
         .route("/v1/fear-greed", get(get_fear_greed))
         .with_state(service)
-        .layer(CompressionLayer::new())
 }

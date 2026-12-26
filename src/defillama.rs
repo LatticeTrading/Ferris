@@ -33,7 +33,6 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, Semaphore};
-use tower_http::compression::CompressionLayer;
 
 const DEFAULT_BASE_URL: &str = "https://api.llama.fi";
 const SOURCE: &str = "defillama";
@@ -914,7 +913,4 @@ pub fn router(service: DefiLlamaService) -> Router {
         .route("/v1/defillama/protocols", get(list_protocols))
         .route("/v1/defillama/protocol/:slug", get(get_protocol))
         .with_state(service)
-        // The full protocol list is about 3 MB of JSON and nothing in front of
-        // this server compresses.
-        .layer(CompressionLayer::new())
 }

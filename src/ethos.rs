@@ -39,7 +39,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, Semaphore};
-use tower_http::compression::CompressionLayer;
 
 const DEFAULT_BASE_URL: &str = "https://api.ethos.network/api/v2";
 const DEFAULT_CLIENT_NAME: &str = concat!("ferris-market-data-backend@", env!("CARGO_PKG_VERSION"));
@@ -1491,5 +1490,4 @@ pub fn router(service: EthosService) -> Router {
         .route("/v1/ethos/users/:userkey/score-history", get(score_history))
         .route("/v1/ethos/raw/*path", get(raw_passthrough))
         .with_state(service)
-        .layer(CompressionLayer::new())
 }
