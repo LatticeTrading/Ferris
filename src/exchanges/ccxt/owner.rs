@@ -387,7 +387,11 @@ async fn run_owner(
                 let result = tokio::select! {
                     biased;
                     _ = stop.changed() => break,
-                    result = prepare_snapshot(venue, scope, &config, state, &mut request) => result,
+                    result = std::panic::AssertUnwindSafe(prepare_snapshot(venue, scope, &config, state, &mut request)).catch_unwind() => result.unwrap_or_else(|panic| {
+                        // The provider may be ahead of the retained snapshot.
+                        state.provider = None;
+                        Err(ExchangeError::UpstreamRequest(panic_message(panic)))
+                    }),
                 };
                 match result {
                     Ok(snapshot) => snapshots.submit(
