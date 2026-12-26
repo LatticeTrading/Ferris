@@ -2,12 +2,16 @@
 //! Native quantities remain the default. Base views are computed once per
 //! publication and shared by all receivers; upstream checksum/delta state stays native.
 
+mod changes;
+
 use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::{exchanges::traits::ExchangeError, models::CcxtOrderBook};
+
+pub(crate) use changes::{top, BookChanges};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,7 +77,7 @@ pub enum AmountConversionMethod {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AmountConversion {
     pub method: AmountConversionMethod,
@@ -84,7 +88,7 @@ pub struct AmountConversion {
     pub reason: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookMetadata {
     pub amount_unit: AmountUnit,

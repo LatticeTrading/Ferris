@@ -17,13 +17,13 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
     sync::{
         broadcast,
-        mpsc::{channel, error::TrySendError, Sender},
+        mpsc::{channel, error::TrySendError, Receiver, Sender},
         watch, Notify,
     },
     task::JoinHandle,
@@ -39,16 +39,20 @@ use crate::{
         ExchangeCapabilities, FeatureCapability, FetchMarketStatsRequest, FetchMarketsParams,
         FetchMarketsRequest, FetchMarketsResponse, FetchOhlcvRequest, FetchOrderBookRequest,
         FetchTickersRequest, FetchTradesRequest, HealthResponse, MarketStatsCapabilities,
-        MarketStatsSnapshot, MarketStatsTopic,
+        MarketStatsSnapshot, MarketStatsTopic, UpdateMode,
     },
-    orderbook::BookAmountMode,
+    orderbook::{top, BookAmountMode},
     realtime::{
         EncodedPayloads, RealtimeChannel, RealtimeReceiver, RealtimeService, RealtimeTopic,
         RealtimeUpdate,
     },
 };
 
+mod book_updates;
+mod drain;
 mod market_stats_stream;
+use book_updates::{BookUpdates, WaitingBook};
+use drain::Drain;
 use market_stats_stream::spawn_market_stats_forwarder;
 
 #[derive(Clone)]
@@ -190,9 +194,15 @@ pub async fn capabilities(State(state): State<AppState>) -> Json<CapabilitiesRes
                 .unwrap_or_else(|| MarketStatsCapabilities::Unsupported {
                     reason: "adapter-not-implemented".to_string(),
                 });
+            let mut features = exchange.capabilities();
+            // This socket's own doing, whatever the adapter.
+            let books = &mut features.realtime.orderbook;
+            if books.state != CapabilityState::Unsupported {
+                books.update_modes = vec![UpdateMode::Snapshot, UpdateMode::Delta];
+            }
             Some(ExchangeCapabilities {
                 exchange: id.to_string(),
-                features: exchange.capabilities(),
+                features,
                 market_stats,
                 funding_rate_history: FeatureCapability {
                     state: CapabilityState::Unsupported,
@@ -385,12 +395,17 @@ struct ClientStreamCommand {
     market_ids: Value,
     #[serde(default)]
     fields: Value,
+    /// `delta`: an `orderbook` topic's changes instead of its whole books.
+    /// Beside the topic, not in its params: it changes nothing upstream.
+    #[serde(default)]
+    mode: Value,
 }
 
 enum ParsedStreamCommand {
     Subscribe {
         channel: RealtimeChannel,
         topic: RealtimeTopic,
+        updates: UpdateMode,
     },
     Unsubscribe {
         channel: RealtimeChannel,
@@ -538,6 +553,14 @@ struct WsPongMessage {
     message_type: &'static str,
 }
 
+/// What waits to be written to one client.
+enum Outgoing {
+    Frame(Message),
+    /// The newest book of a topic sent as changes: its frame is made when it is
+    /// written, from the book the client holds by then.
+    Book(Arc<WaitingBook>),
+}
+
 const CLIENT_OUTGOING_QUEUE_CAPACITY: usize = 256;
 const CLIENT_REALTIME_SUBSCRIPTION_LIMIT: usize = 200;
 /// Frames already queued for one client are written with a single flush.
@@ -546,6 +569,9 @@ const CLIENT_WRITE_BATCH: usize = 64;
 /// client sockets, so every flush is a packet: a busy client's burst leaves in
 /// one segment at most this much later, an idle client's frame immediately.
 const CLIENT_FLUSH_INTERVAL: Duration = Duration::from_millis(1);
+/// The longest a book waits for a client that is behind: one that no longer
+/// answers pings, but reads, still gets books.
+const CLIENT_BOOK_HOLD: Duration = Duration::from_secs(5);
 
 pub async fn trades_stream_ws(
     ws: WebSocketUpgrade,
@@ -568,41 +594,14 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
     let mut stopping = state.sockets.subscribe();
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (outgoing_sender, mut outgoing_receiver) =
-        channel::<Message>(CLIENT_OUTGOING_QUEUE_CAPACITY);
+        channel::<Outgoing>(CLIENT_OUTGOING_QUEUE_CAPACITY);
     let close_signal = Arc::new(Notify::new());
     let force_close = Arc::new(AtomicBool::new(false));
 
-    let mut writer_task = tokio::spawn(async move {
-        let mut next_flush = tokio::time::Instant::now();
-        while let Some(message) = outgoing_receiver.recv().await {
-            if ws_sender.feed(message).await.is_err() {
-                break;
-            }
-            // Flushed moments ago: this client is mid-burst. Let the rest of
-            // the burst queue up instead of sending one packet per frame.
-            if tokio::time::Instant::now() < next_flush {
-                tokio::time::sleep_until(next_flush).await;
-            }
-            // Coalesce what is already queued into one flush (one socket
-            // write). Order is unchanged, and the bounded outgoing queue still
-            // closes a client that cannot keep up.
-            let mut batched = 1;
-            let mut failed = false;
-            while batched < CLIENT_WRITE_BATCH {
-                let Ok(message) = outgoing_receiver.try_recv() else {
-                    break;
-                };
-                if ws_sender.feed(message).await.is_err() {
-                    failed = true;
-                    break;
-                }
-                batched += 1;
-            }
-            if failed || ws_sender.flush().await.is_err() {
-                break;
-            }
-            next_flush = tokio::time::Instant::now() + CLIENT_FLUSH_INTERVAL;
-        }
+    let drain = Arc::new(Drain::default());
+    let mut writer_task = tokio::spawn({
+        let drain = Arc::clone(&drain);
+        async move { write_outgoing(&mut ws_sender, &mut outgoing_receiver, &drain).await }
     });
 
     let mut subscriptions: HashMap<String, ClientSubscription> = HashMap::new();
@@ -636,11 +635,15 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
 
         match message {
             Message::Ping(payload) => {
-                if outgoing_sender.try_send(Message::Pong(payload)).is_err() {
+                if outgoing_sender
+                    .try_send(Outgoing::Frame(Message::Pong(payload)))
+                    .is_err()
+                {
                     force_close.store(true, Ordering::Release);
                     break;
                 }
             }
+            Message::Pong(payload) => drain.pong(&payload),
             Message::Close(_) => {
                 break;
             }
@@ -720,10 +723,94 @@ async fn handle_trades_stream_socket(socket: WebSocket, state: AppState) {
     }
 }
 
+/// Writes a client's queue until it closes or the socket fails. Books sent as
+/// changes wait here while the client is behind ([`drain`]); everything else is
+/// written in its order.
+async fn write_outgoing<S>(ws_sender: &mut S, outgoing: &mut Receiver<Outgoing>, drain: &Drain)
+where
+    S: Sink<Message> + Unpin,
+{
+    let mut next_flush = tokio::time::Instant::now();
+    let mut held: Vec<Arc<WaitingBook>> = Vec::new();
+    let mut held_since = tokio::time::Instant::now();
+    loop {
+        let mut next = tokio::select! {
+            message = outgoing.recv() => match message {
+                Some(message) => Some(message),
+                None => return,
+            },
+            _ = drain.answered(), if !held.is_empty() => None,
+            _ = tokio::time::sleep_until(held_since + CLIENT_BOOK_HOLD),
+                if !held.is_empty() => None,
+        };
+        // Coalesce what is already queued into one flush (one socket write).
+        // The bounded outgoing queue still closes a client that cannot keep up.
+        let mut batched = 0;
+        let mut books = false;
+        loop {
+            let frame = match next.take() {
+                Some(Outgoing::Frame(message)) => Some(message),
+                Some(Outgoing::Book(waiting)) => {
+                    if held.is_empty() {
+                        held_since = tokio::time::Instant::now();
+                    }
+                    held.push(waiting);
+                    None
+                }
+                None => None,
+            };
+            let ready = if drain.behind() && held_since.elapsed() < CLIENT_BOOK_HOLD {
+                Vec::new()
+            } else {
+                std::mem::take(&mut held)
+            };
+            for message in ready.iter().filter_map(|waiting| waiting.frame()) {
+                books = true;
+                batched += 1;
+                if ws_sender.feed(Message::Text(message)).await.is_err() {
+                    return;
+                }
+            }
+            if let Some(message) = frame {
+                batched += 1;
+                if ws_sender.feed(message).await.is_err() {
+                    return;
+                }
+            }
+            if batched == 0 || batched >= CLIENT_WRITE_BATCH {
+                break;
+            }
+            // Flushed moments ago: this client is mid-burst. Let the rest of
+            // the burst queue up instead of sending one packet per frame.
+            if tokio::time::Instant::now() < next_flush {
+                tokio::time::sleep_until(next_flush).await;
+            }
+            match outgoing.try_recv() {
+                Ok(message) => next = Some(message),
+                Err(_) => break,
+            }
+        }
+        if batched == 0 {
+            continue;
+        }
+        if books {
+            if let Some(ping) = drain.probe() {
+                if ws_sender.feed(ping).await.is_err() {
+                    return;
+                }
+            }
+        }
+        if ws_sender.flush().await.is_err() {
+            return;
+        }
+        next_flush = tokio::time::Instant::now() + CLIENT_FLUSH_INTERVAL;
+    }
+}
+
 async fn handle_stream_command(
     state: &AppState,
     command: ParsedStreamCommand,
-    outgoing_sender: &Sender<Message>,
+    outgoing_sender: &Sender<Outgoing>,
     close_signal: &Arc<Notify>,
     subscriptions: &mut HashMap<String, ClientSubscription>,
     stats_subscriptions: &mut HashMap<String, MarketStatsClientSubscription>,
@@ -839,7 +926,11 @@ async fn handle_stream_command(
                 message_type: "pong",
             },
         ),
-        ParsedStreamCommand::Subscribe { channel, topic } => {
+        ParsedStreamCommand::Subscribe {
+            channel,
+            topic,
+            updates,
+        } => {
             let request_topic = topic.clone();
 
             // Resolve owned metadata/policy once, then attach without resolving
@@ -929,6 +1020,7 @@ async fn handle_stream_command(
                 channel,
                 topic.clone(),
                 levels_limit,
+                updates,
                 receiver,
                 outgoing_sender.clone(),
                 close_signal.clone(),
@@ -1026,8 +1118,8 @@ fn topics_equal(left: &RealtimeTopic, right: &RealtimeTopic) -> bool {
 fn orderbook_view(orderbook: &CcxtOrderBook, levels_limit: usize) -> WsOrderBookView<'_> {
     WsOrderBookView {
         metadata: &orderbook.metadata,
-        asks: &orderbook.asks[..orderbook.asks.len().min(levels_limit)],
-        bids: &orderbook.bids[..orderbook.bids.len().min(levels_limit)],
+        asks: top(&orderbook.asks, levels_limit),
+        bids: top(&orderbook.bids, levels_limit),
         datetime: orderbook.datetime.as_deref(),
         timestamp: orderbook.timestamp,
         nonce: orderbook.nonce,
@@ -1041,17 +1133,32 @@ fn spawn_realtime_forwarder(
     channel: RealtimeChannel,
     topic: RealtimeTopic,
     levels_limit: usize,
+    updates: UpdateMode,
     mut receiver: RealtimeReceiver,
-    outgoing_sender: Sender<Message>,
+    outgoing_sender: Sender<Outgoing>,
     close_signal: Arc<Notify>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // Fixed for the lifetime of the subscription; only `data` varies.
         let topic_json = serde_json::to_string(&topic).ok();
         let amount_mode = receiver.book_amount_mode();
+        let mut book_updates = topic_json
+            .as_ref()
+            .filter(|_| channel == RealtimeChannel::OrderBook && updates == UpdateMode::Delta)
+            .map(|topic_json| BookUpdates::new(topic_json.clone(), levels_limit, amount_mode));
         loop {
             let delivered = match receiver.recv_shared().await {
+                Ok((RealtimeUpdate::OrderBook(book), encoded)) if book_updates.is_some() => {
+                    book_updates.as_mut().is_none_or(|updates| {
+                        updates.offer(book, encoded, |waiting| {
+                            send_outgoing(&outgoing_sender, Outgoing::Book(waiting))
+                        })
+                    })
+                }
                 Ok((update, encoded)) => {
+                    if let Some(updates) = book_updates.as_mut() {
+                        updates.withdraw();
+                    }
                     // A sole viewer serializes its frame directly. Otherwise
                     // the `data` payload is serialized once per publication and
                     // shared by every viewer of the same view.
@@ -1189,7 +1296,7 @@ fn spawn_realtime_forwarder(
 /// `data` is shared across the publication's viewers. Byte-identical to
 /// serializing the corresponding `Ws*Update` envelope directly.
 fn send_shared_frame<T: Serialize>(
-    outgoing_sender: &Sender<Message>,
+    outgoing_sender: &Sender<Outgoing>,
     kind: &str,
     topic_json: &str,
     encoded: &EncodedPayloads,
@@ -1299,7 +1406,15 @@ fn parse_stream_command(payload: &str) -> Result<ParsedStreamCommand, CommandErr
             })?;
 
             if op == "subscribe" {
-                Ok(ParsedStreamCommand::Subscribe { channel, topic })
+                Ok(ParsedStreamCommand::Subscribe {
+                    channel,
+                    topic,
+                    updates: if command.mode == "delta" {
+                        UpdateMode::Delta
+                    } else {
+                        UpdateMode::Snapshot
+                    },
+                })
             } else {
                 Ok(ParsedStreamCommand::Unsubscribe { channel, topic })
             }
@@ -1322,7 +1437,7 @@ fn ws_message_to_text(message: Message) -> Result<Option<String>, String> {
 }
 
 fn send_stats_error<T: Serialize>(
-    outgoing_sender: &Sender<Message>,
+    outgoing_sender: &Sender<Outgoing>,
     topic: &T,
     error: ApiError,
 ) -> bool {
@@ -1343,7 +1458,7 @@ fn send_stats_error<T: Serialize>(
 
 /// An error that answers no identifiable command.
 fn send_ws_error(
-    outgoing_sender: &Sender<Message>,
+    outgoing_sender: &Sender<Outgoing>,
     code: &'static str,
     message: impl Into<String>,
 ) -> bool {
@@ -1352,7 +1467,7 @@ fn send_ws_error(
 
 /// An error about one channel's topic.
 fn send_topic_error<T: Serialize>(
-    outgoing_sender: &Sender<Message>,
+    outgoing_sender: &Sender<Outgoing>,
     channel: &'static str,
     topic: &T,
     code: &'static str,
@@ -1362,7 +1477,7 @@ fn send_topic_error<T: Serialize>(
 }
 
 fn send_error_frame<T: Serialize>(
-    outgoing_sender: &Sender<Message>,
+    outgoing_sender: &Sender<Outgoing>,
     code: &'static str,
     message: impl Into<String>,
     channel: Option<&'static str>,
@@ -1380,7 +1495,7 @@ fn send_error_frame<T: Serialize>(
     )
 }
 
-fn send_ws_json<T: Serialize>(outgoing_sender: &Sender<Message>, payload: &T) -> bool {
+fn send_ws_json<T: Serialize>(outgoing_sender: &Sender<Outgoing>, payload: &T) -> bool {
     let encoded = match serde_json::to_string(payload) {
         Ok(encoded) => encoded,
         Err(err) => {
@@ -1392,8 +1507,12 @@ fn send_ws_json<T: Serialize>(outgoing_sender: &Sender<Message>, payload: &T) ->
     send_ws_text(outgoing_sender, encoded)
 }
 
-fn send_ws_text(outgoing_sender: &Sender<Message>, encoded: String) -> bool {
-    match outgoing_sender.try_send(Message::Text(encoded)) {
+fn send_ws_text(outgoing_sender: &Sender<Outgoing>, encoded: String) -> bool {
+    send_outgoing(outgoing_sender, Outgoing::Frame(Message::Text(encoded)))
+}
+
+fn send_outgoing(outgoing_sender: &Sender<Outgoing>, outgoing: Outgoing) -> bool {
+    match outgoing_sender.try_send(outgoing) {
         Ok(()) => true,
         Err(TrySendError::Full(_)) => {
             warn!("closing websocket client: outgoing queue is full");
@@ -1461,6 +1580,121 @@ mod tests {
         // The owned source book stays full-depth; only the view is truncated.
         assert_eq!(source.bids.len(), 30);
         assert_eq!(source.asks.len(), 30);
+    }
+
+    /// A client's writer over what `Sender` queues, and what it wrote so far.
+    struct Written {
+        queue: Sender<Outgoing>,
+        drain: Arc<Drain>,
+        seen: Arc<parking_lot::Mutex<Vec<Message>>>,
+    }
+
+    impl Written {
+        fn start() -> Self {
+            let (queue, mut outgoing) = channel(CLIENT_OUTGOING_QUEUE_CAPACITY);
+            let (drain, seen) = (Arc::new(Drain::default()), Arc::default());
+            let written = Self {
+                queue,
+                drain: Arc::clone(&drain),
+                seen: Arc::clone(&seen),
+            };
+            tokio::spawn(async move {
+                let mut sink = Box::pin(futures_util::sink::unfold(
+                    seen,
+                    |seen: Arc<parking_lot::Mutex<Vec<Message>>>, message| async move {
+                        seen.lock().push(message);
+                        Ok::<_, std::convert::Infallible>(seen)
+                    },
+                ));
+                write_outgoing(&mut sink, &mut outgoing, &drain).await;
+            });
+            written
+        }
+
+        fn book(&self, updates: &mut BookUpdates, bid: f64) {
+            let book = CcxtOrderBook {
+                bids: vec![(bid, 1.0), (1.0, 1.0)],
+                asks: vec![(200.0, 1.0), (201.0, 1.0)],
+                ..Default::default()
+            };
+            assert!(updates.offer(Arc::new(book), Arc::default(), |waiting| {
+                send_outgoing(&self.queue, Outgoing::Book(waiting))
+            }));
+        }
+
+        fn trade(&self, text: &str) {
+            assert!(send_ws_text(&self.queue, text.to_string()));
+        }
+
+        /// What was written since the last call, `after` this long: a book as
+        /// its bids. A ping is answered if `answer` says so.
+        async fn next(&self, after: Duration, answer: bool) -> Vec<String> {
+            tokio::time::sleep(after).await;
+            let written = std::mem::take(&mut *self.seen.lock());
+            let mut said = Vec::new();
+            for message in written {
+                match message {
+                    Message::Ping(payload) if answer => self.drain.pong(&payload),
+                    Message::Text(text) => {
+                        let frame: Value = serde_json::from_str(&text).unwrap();
+                        said.push(match frame.get("data") {
+                            Some(data) => data["bids"].to_string(),
+                            None => text,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            said
+        }
+    }
+
+    fn updates() -> BookUpdates {
+        BookUpdates::new("{}".into(), 200, BookAmountMode::Native)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_behind_gets_every_other_frame_and_the_newest_book_once_it_has_them() {
+        let (client, mut updates) = (Written::start(), updates());
+        let soon = Duration::from_millis(20);
+        client.book(&mut updates, 100.0);
+        assert_eq!(client.next(soon, true).await, ["[[100.0,1.0],[1.0,1.0]]"]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        client.book(&mut updates, 101.0);
+        // This one's ping is on its way for two seconds.
+        assert_eq!(
+            client.next(Duration::from_secs(2), false).await,
+            ["[[101.0,1.0],[100.0,0.0]]"]
+        );
+        client.book(&mut updates, 102.0);
+        client.trade("1");
+        client.book(&mut updates, 103.0);
+        client.trade("2");
+        assert_eq!(client.next(soon, false).await, ["1", "2"]);
+        client.drain.pong(&2u64.to_be_bytes());
+        assert_eq!(client.next(soon, true).await, ["[[103.0,1.0],[101.0,0.0]]"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_answering_still_gets_a_book_now_and_then() {
+        let (client, mut updates) = (Written::start(), updates());
+        client.book(&mut updates, 100.0);
+        client.next(Duration::from_millis(600), true).await;
+        let mut books = 0;
+        for tick in 0..300 {
+            client.book(&mut updates, 101.0 + f64::from(tick % 7));
+            books += client.next(Duration::from_millis(100), false).await.len();
+        }
+        // Thirty seconds: as they come for one, then one every five.
+        assert!((10..=20).contains(&books), "{books} books");
+
+        // One that never answered is not held at all.
+        let (client, mut updates) = (Written::start(), self::updates());
+        for tick in 0..100 {
+            client.book(&mut updates, 101.0 + f64::from(tick % 7));
+            let books = client.next(Duration::from_millis(100), false).await;
+            assert_eq!(books.len(), 1, "tick {tick}");
+        }
     }
 
     #[test]

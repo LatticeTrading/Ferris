@@ -8,7 +8,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use axum::extract::ws::Message;
 use serde::Serialize;
 use tokio::{
     sync::{mpsc::Sender, watch, Notify},
@@ -16,6 +15,7 @@ use tokio::{
     time::{sleep_until, Instant},
 };
 
+use super::Outgoing;
 use crate::{
     market_stats::{project_snapshot, MarketStatsSourceSnapshot},
     models::{
@@ -163,7 +163,7 @@ fn request_close(close_signal: &Notify, force_close: &AtomicBool) {
 pub(super) fn spawn_market_stats_forwarder(
     topic: MarketStatsTopic,
     mut receiver: watch::Receiver<Arc<MarketStatsSourceSnapshot>>,
-    outgoing_sender: Sender<Message>,
+    outgoing_sender: Sender<Outgoing>,
     close_signal: Arc<Notify>,
     force_close: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
@@ -225,6 +225,7 @@ pub(super) fn spawn_market_stats_forwarder(
 
 #[cfg(test)]
 mod tests {
+    use axum::extract::ws::Message;
     use std::collections::BTreeSet;
 
     use serde_json::{json, Value};
@@ -342,7 +343,7 @@ mod tests {
 
     struct Stream {
         source: watch::Sender<Arc<MarketStatsSourceSnapshot>>,
-        outgoing: mpsc::Receiver<Message>,
+        outgoing: mpsc::Receiver<Outgoing>,
         closed: Arc<Notify>,
         force_close: Arc<AtomicBool>,
         task: JoinHandle<()>,
@@ -383,7 +384,7 @@ mod tests {
                 .await
                 .expect("statistics message deadline")
                 .expect("statistics stream closed");
-            let Message::Text(text) = message else {
+            let Outgoing::Frame(Message::Text(text)) = message else {
                 panic!("expected JSON text")
             };
             serde_json::from_str(&text).unwrap()
@@ -870,7 +871,7 @@ mod tests {
         let (_source, receiver) = watch::channel(Arc::new(source(vec![row("BTC")])));
         let (sender, mut outgoing) = mpsc::channel(1);
         sender
-            .try_send(Message::Text("acknowledgement".into()))
+            .try_send(Outgoing::Frame(Message::Text("acknowledgement".into())))
             .unwrap();
         let closed = Arc::new(Notify::new());
         let force_close = Arc::new(AtomicBool::new(false));
@@ -887,7 +888,7 @@ mod tests {
         assert!(force_close.load(Ordering::Acquire));
         task.await.unwrap();
         assert!(
-            matches!(outgoing.recv().await, Some(Message::Text(text)) if text == "acknowledgement")
+            matches!(outgoing.recv().await, Some(Outgoing::Frame(Message::Text(text))) if text == "acknowledgement")
         );
         assert!(outgoing.recv().await.is_none());
     }
