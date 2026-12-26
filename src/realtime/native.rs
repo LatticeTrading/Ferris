@@ -22,6 +22,10 @@ use tokio_tungstenite::{
 const QUEUE: usize = 128;
 const MAX_CONNECTIONS: usize = 32;
 const TICK: Duration = Duration::from_millis(25);
+/// WebSocket Ping period, unless the protocol's own keepalive sets one.
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(15);
+/// Without any inbound frame for this long, Pongs included, the peer is dead.
+pub(crate) const PEER_SILENCE: Duration = Duration::from_secs(30);
 
 pub(crate) trait Protocol: Send + Sync + 'static {
     type Spec: Send + Sync + 'static;
@@ -37,7 +41,8 @@ pub(crate) trait Protocol: Send + Sync + 'static {
     /// Client-initiated keepalive: `(interval, text frame)`, sent on its own
     /// timer independent of reconcile traffic. For venues that close sockets
     /// which send nothing (rather than relying on server pings). Sessions must
-    /// drop the corresponding pong frames themselves.
+    /// drop the corresponding pong frames themselves. A WebSocket Ping goes out
+    /// with it, so liveness does not depend on the venue answering the text.
     fn keepalive(&self) -> Option<(Duration, String)> {
         None
     }
@@ -306,19 +311,19 @@ async fn session<S: Send + Sync, T: Session<S>>(
     };
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let (ping_every, ping_text) = match keepalive {
-        Some((every, text)) => (Some(every), text),
-        None => (None, String::new()),
-    };
-    // Without a keepalive the timer exists only for `select!` and is never polled.
-    let every = ping_every.unwrap_or(TICK);
+    let (every, keepalive) =
+        keepalive.map_or((PING_EVERY, None), |(every, text)| (every, Some(text)));
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            _ = ping.tick(), if ping_every.is_some() => {
-                tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(ping_text.clone()))).await
-                    .map_err(|_| "native websocket keepalive write timeout".to_string())?.map_err(|e| e.to_string())?;
+            _ = ping.tick() => {
+                let text = keepalive.clone().map(Message::Text);
+                for frame in text.into_iter().chain([Message::Ping(Vec::new())]) {
+                    tokio::time::timeout(Duration::from_secs(5), socket.send(frame)).await
+                        .map_err(|_| "native websocket keepalive write timeout".to_string())?.map_err(|e| e.to_string())?;
+                }
             },
             _ = changed.notified() => {
                 if desired(control).is_empty() {
@@ -329,12 +334,16 @@ async fn session<S: Send + Sync, T: Session<S>>(
             _ = tick.tick() => {
                 let feeds = desired(control);
                 if feeds.is_empty() { return Ok(()); }
+                if last_frame.elapsed() >= PEER_SILENCE {
+                    return Err("native websocket silent; resynchronizing".into());
+                }
                 if let Some(text) = protocol.reconcile(feeds)? {
                     tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(text))).await
                         .map_err(|_| "native websocket write timeout".to_string())?.map_err(|e| e.to_string())?;
                 }
             },
             message = socket.next() => {
+                last_frame = tokio::time::Instant::now();
                 match message {
                     Some(Ok(Message::Text(text))) => protocol.message(&text)?,
                     Some(Ok(Message::Ping(payload))) => {
@@ -355,3 +364,6 @@ async fn session<S: Send + Sync, T: Session<S>>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

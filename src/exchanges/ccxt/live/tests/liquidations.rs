@@ -46,7 +46,7 @@ fn frame(provider: &mut LiveProvider, url: &str, first: u64, rows: u64) {
     let LiveProvider::Bybit(core) = provider else {
         panic!("a Bybit provider");
     };
-    core.handle_liquidation(
+    core.core.handle_liquidation(
         ccxt_pro::pro::ws_client::client_value(url),
         value(json!({"topic": "allLiquidation.ETHUSDT", "type": "snapshot", "ts": BASE, "data": data})),
     );

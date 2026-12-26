@@ -259,6 +259,7 @@ impl Peer {
             {
                 None | Some(Ok(Message::Close(_))) | Some(Err(_)) => return,
                 Some(Ok(Message::Text(t))) if t.contains("\"ping\"") => {}
+                Some(Ok(Message::Ping(_))) => {}
                 Some(other) => panic!("unexpected frame before close: {other:?}"),
             }
         }
@@ -902,6 +903,8 @@ async fn quiet_socket_survives_idle_close_with_client_pings() {
                 last_client_frame = tokio::time::Instant::now();
                 peer.send(&json!({"method":"PONG"})).await; // must not reach dispatch
             }
+            // Asks for a sign of life; the venue's idle close counts text only.
+            Ok(Some(Ok(Message::Ping(_)))) => {}
             Ok(other) => panic!("unexpected frame: {other:?}"),
         }
         assert!(

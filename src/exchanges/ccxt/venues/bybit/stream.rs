@@ -7,7 +7,10 @@ use crate::{
     exchanges::{
         ccxt::{
             catalog::CatalogMarket,
-            stream::{LiveChannel, LiveSpec},
+            stream::{
+                control::{Controlled, Protocol},
+                LiveChannel, LiveSpec,
+            },
             venue::Venue,
         },
         traits::ExchangeError,
@@ -130,4 +133,17 @@ pub(in crate::exchanges::ccxt) async fn url(
         ])
         .await
     })
+}
+
+pub(in crate::exchanges::ccxt) type Provider =
+    Controlled<ccxt_pro::pro::bybit::BybitCore, BybitControl>;
+
+/// Liveness only: stock keeps subscriptions, unwatch and every parser.
+pub(in crate::exchanges::ccxt) struct BybitControl;
+impl Protocol for BybitControl {
+    type Core = ccxt_pro::pro::bybit::BybitCore;
+    const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));
+    fn ping(core: &mut Self::Core) -> Option<Value> {
+        Some(core.ping(Value::Null))
+    }
 }

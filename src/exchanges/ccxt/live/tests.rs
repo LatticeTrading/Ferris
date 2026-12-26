@@ -1,7 +1,11 @@
+mod backoff;
 mod books;
 pub(in crate::exchanges::ccxt) mod catalog;
+mod first_book;
 mod linger;
 mod liquidations;
+mod peer;
+mod silence;
 
 use super::*;
 use crate::exchanges::ccxt::{statistics_profile, Venue};

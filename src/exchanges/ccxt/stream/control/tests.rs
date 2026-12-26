@@ -302,51 +302,158 @@ async fn kucoin_replay_uses_stock_handles_order_and_cache_selection() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn kucoin_stock_json_heartbeat_is_correlated_and_times_out() {
-    use venues::kucoin::stream::KucoinControl;
-    let url = "ws://kucoin-heartbeat.invalid";
+/// A driver bound to a mock client, as after a successful dial.
+fn bound<C: ExchangeBase, P: Protocol<Core = C>>(url: &str, core: C) -> Controlled<C, P> {
     ccxt_pro::pro::ws_client::mock_setup(url);
-    let mut driver: Controlled<_, KucoinControl> =
-        Controlled::new(ccxt_pro::pro::kucoin::KucoinCore::new(None));
+    let mut driver = Controlled::new(core);
     driver.bind_url(url);
-    driver.send_heartbeat().unwrap();
-    let first = driver.pending_ping.clone().unwrap();
-    driver.intercept(&input(json!({"type":"pong","id":"wrong"})));
-    assert_eq!(driver.pending_ping.as_deref(), Some(first.as_str()));
-    driver.intercept(&input(json!({"type":"pong","id":first})));
-    assert!(driver.pending_ping.is_none());
-    driver.send_heartbeat().unwrap();
-    assert_ne!(driver.pending_ping.as_deref(), Some(first.as_str()));
-    assert!(driver
-        .send_heartbeat()
-        .unwrap_err()
-        .to_string()
-        .contains("timed out"));
+    driver
+}
+
+fn sent(url: &str) -> serde_json::Value {
+    ccxt_pro::pro::ws_client::get_client(url)
+        .unwrap()
+        .mock_sent_value()
+        .to_json()
+}
+
+#[test]
+fn each_answering_venue_sends_its_ping_and_one_missed_answer_is_a_dead_peer() {
+    macro_rules! check {
+        ($venue:ident, $control:ident, $core:expr, $field:literal, $ping:literal, $pong:expr) => {{
+            let url = concat!("ws://heartbeat-", stringify!($venue), ".invalid");
+            let mut driver: Controlled<_, venues::$venue::stream::$control> = bound(url, $core);
+            driver.heartbeat().unwrap();
+            assert_eq!(sent(url)[0][$field], $ping, "{}", sent(url));
+            driver.intercept(&input($pong));
+            driver.heartbeat().unwrap();
+            let error = driver.heartbeat().unwrap_err().to_string();
+            assert!(error.contains("timed out"), "{error}");
+            assert_eq!(sent(url).as_array().unwrap().len(), 2);
+            ccxt_pro::pro::ws_client::drop_client(url);
+        }};
+    }
+    use ccxt_pro::pro;
+    check!(
+        hyperliquid,
+        HyperliquidControl,
+        pro::hyperliquid::HyperliquidCore::new(None),
+        "method",
+        "ping",
+        json!({"channel":"pong"})
+    );
+    check!(
+        bybit,
+        BybitControl,
+        pro::bybit::BybitCore::new(None),
+        "op",
+        "ping",
+        json!({"success":true,"ret_msg":"pong","op":"ping"})
+    );
+    check!(
+        apex,
+        ApexControl,
+        pro::apex::ApexCore::new(None),
+        "op",
+        "ping",
+        json!({"op":"pong","args":["1"]})
+    );
+    check!(
+        lighter,
+        LighterControl,
+        pro::lighter::LighterCore::new(None),
+        "type",
+        "ping",
+        json!({"type":"pong"})
+    );
+    check!(
+        kucoin,
+        KucoinControl,
+        pro::kucoin::KucoinCore::new(None),
+        "type",
+        "ping",
+        json!({"type":"pong","id":"1"})
+    );
+    check!(
+        nado,
+        NadoControl,
+        pro::nado::NadoCore::new(None),
+        "method",
+        "ping",
+        json!({"result":{"method":"pong"},"id":1})
+    );
+}
+
+#[test]
+fn any_inbound_frame_keeps_the_connection_alive() {
+    use venues::hyperliquid::stream::HyperliquidControl;
+    let url = "ws://heartbeat-any-frame.invalid";
+    let mut driver: Controlled<_, HyperliquidControl> =
+        bound(url, ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    for _ in 0..3 {
+        driver.heartbeat().unwrap();
+        // The pong is late, but data flows.
+        driver.intercept(&input(json!({"channel":"trades","data":[]})));
+    }
     ccxt_pro::pro::ws_client::drop_client(url);
 }
 
-#[tokio::test(start_paused = true)]
-async fn nado_numeric_heartbeat_ids_are_correlated_and_expire() {
-    use venues::nado::stream::NadoControl;
-    let url = "ws://nado-heartbeat.invalid";
-    ccxt_pro::pro::ws_client::mock_setup(url);
-    let mut driver: Controlled<_, NadoControl> =
-        Controlled::new(ccxt_pro::pro::nado::NadoCore::new(None));
-    driver.bind_url(url);
-    driver.send_heartbeat().unwrap();
-    assert_eq!(driver.pending_ping.as_deref(), Some("1"));
-    driver.intercept(&input(json!({"result":{"method":"pong"},"id":2})));
-    assert!(driver.pending_ping.is_some());
-    driver.intercept(&input(json!({"result":{"method":"pong"},"id":1})));
-    assert!(driver.pending_ping.is_none());
-    driver.send_heartbeat().unwrap();
-    assert_eq!(driver.pending_ping.as_deref(), Some("2"));
-    assert!(driver
-        .send_heartbeat()
-        .unwrap_err()
-        .to_string()
-        .contains("timed out"));
+#[test]
+fn a_frame_received_but_not_dispatched_yet_is_not_a_miss() {
+    use venues::hyperliquid::stream::HyperliquidControl;
+    let url = "ws://heartbeat-queued.invalid";
+    let mut driver: Controlled<_, HyperliquidControl> =
+        bound(url, ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    driver.heartbeat().unwrap();
+    let client = ccxt_pro::pro::ws_client::get_client(url).unwrap();
+    client.mock_inject(input(json!({"channel":"pong"})));
+    driver.heartbeat().unwrap();
+    client.pop_queued_message().unwrap();
+    assert!(driver.heartbeat().is_err());
+    ccxt_pro::pro::ws_client::drop_client(url);
+}
+
+#[test]
+fn bitfinex_waits_three_periods_for_the_servers_heartbeat_and_sends_nothing() {
+    use venues::bitfinex::stream::BitfinexControl;
+    let url = "ws://heartbeat-bitfinex.invalid";
+    let mut driver: Controlled<_, BitfinexControl> =
+        bound(url, ccxt_pro::pro::bitfinex::BitfinexCore::new(None));
+    driver.seen_ids.insert("7".into());
+    for _ in 0..2 {
+        for _ in 0..3 {
+            driver.heartbeat().unwrap();
+        }
+        driver.intercept(&input(json!([7, "hb"])));
+    }
+    for _ in 0..3 {
+        driver.heartbeat().unwrap();
+    }
+    assert!(driver.heartbeat().is_err());
+    assert_eq!(sent(url), json!([]));
+    ccxt_pro::pro::ws_client::drop_client(url);
+}
+
+#[tokio::test]
+async fn a_missed_heartbeat_ends_the_session_once() {
+    use venues::hyperliquid::stream::HyperliquidControl;
+    let url = "ws://heartbeat-once.invalid";
+    let mut driver: Controlled<_, HyperliquidControl> =
+        bound(url, ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    driver.call_dynamic(HEARTBEAT, vec![]).await;
+    assert_eq!(sent(url), json!([]), "a check that is not due is ignored");
+    for _ in 0..3 {
+        driver.heartbeat_due = Instant::now();
+        driver.call_dynamic(HEARTBEAT, vec![]).await;
+        if !driver.events.is_empty() {
+            break;
+        }
+    }
+    let ended = driver.next(url, &["orderbook:BTC".into()]).await;
+    assert!(
+        matches!(ended, Err(ExchangeError::UpstreamRequest(message)) if message.contains("timed out"))
+    );
+    assert!(driver.events.is_empty());
     ccxt_pro::pro::ws_client::drop_client(url);
 }
 

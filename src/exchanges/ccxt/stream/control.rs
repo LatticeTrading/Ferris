@@ -6,7 +6,7 @@ use std::{
     future::Future,
     ops::{Deref, DerefMut},
     pin::Pin,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ccxt::{
@@ -89,18 +89,32 @@ pub(in crate::exchanges::ccxt) enum Incoming {
 pub(in crate::exchanges::ccxt) trait Protocol: Send {
     type Core: ExchangeBase;
     const CHANNEL_IDS: bool = false;
-    /// Optional application heartbeat for ports whose transport only sends
-    /// protocol-level Ping. No extra socket or reader is introduced.
+    /// Period of the liveness check. The stock transport sends protocol-level
+    /// Ping but never looks for the Pong, so a peer that goes silent without
+    /// closing is only noticed here. No extra socket or reader is introduced.
     const HEARTBEAT: Option<Duration> = None;
-    fn ping(_core: &mut Self::Core) -> Value {
-        panic!("heartbeat has no stock ping dispatcher");
-    }
-    fn pong(_message: &Value) -> Option<String> {
+    /// Whole periods without any inbound frame after which the peer is dead.
+    const SILENT_PERIODS: u32 = 1;
+    /// Application ping the venue answers, sent once per period. `None` when
+    /// the server sends heartbeats unasked.
+    fn ping(_core: &mut Self::Core) -> Option<Value> {
         None
     }
-    fn subscription(spec: &LiveSpec, timeframes: &Value) -> Result<Subscription, ExchangeError>;
-    fn unsubscribe(topic: &str) -> Value;
-    fn incoming(message: &Value) -> Incoming;
+    /// The defaults leave subscription control to stock (`UnsubscribeMode::Stock`
+    /// or `Reconnect`): no topic is ever held and every frame is forwarded.
+    fn subscription(spec: &LiveSpec, _timeframes: &Value) -> Result<Subscription, ExchangeError> {
+        Ok(Subscription {
+            topic: spec.hash.clone(),
+            hash: spec.hash.clone(),
+            snapshot_required: false,
+        })
+    }
+    fn unsubscribe(_topic: &str) -> Value {
+        Value::Null
+    }
+    fn incoming(_message: &Value) -> Incoming {
+        Incoming::Other
+    }
     /// Optional override for the incremental-book snapshot replay index. The
     /// default keeps the stock behavior unchanged.
     fn get_cache_index(_core: &Self::Core, _orderbook: &Value, _deltas: &Value) -> Option<Value> {
@@ -152,7 +166,10 @@ pub(in crate::exchanges::ccxt) struct Controlled<C, P> {
     seen_ids: HashSet<String>,
     events: VecDeque<Result<LiveEvent, ExchangeError>>,
     url: String,
-    pending_ping: Option<String>,
+    /// Liveness checks since the last inbound frame.
+    silent_periods: u32,
+    /// When the next liveness check is due.
+    heartbeat_due: Instant,
     protocol: std::marker::PhantomData<P>,
 }
 
@@ -165,14 +182,15 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
             seen_ids: HashSet::new(),
             events: VecDeque::new(),
             url: String::new(),
-            pending_ping: None,
+            silent_periods: 0,
+            heartbeat_due: Instant::now(),
             protocol: std::marker::PhantomData,
         }
     }
 
     pub fn bind_url(&mut self, url: &str) {
         self.url = url.to_string();
-        self.pending_ping = None;
+        self.silent_periods = 0;
         self.schedule_heartbeat();
     }
 
@@ -213,20 +231,20 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
     }
 
     pub async fn next(&mut self, url: &str, hashes: &[String]) -> Result<LiveEvent, ExchangeError> {
-        let mut hashes = hashes.to_vec();
-        hashes.push(CONTROL_HASH.to_string());
+        // A caller that drops this future while a queued REST seed is awaited
+        // also drops the checks drained with it: queue an overdue one again.
+        if P::HEARTBEAT.is_some() && Instant::now() >= self.heartbeat_due {
+            ccxt::exchange_stubs::enqueue_spawn(HEARTBEAT, vec![]);
+        }
         loop {
             if let Some(event) = self.events.pop_front() {
                 return event;
             }
+            let mut awaited = Vec::with_capacity(hashes.len() + 1);
+            awaited.extend_from_slice(hashes);
+            awaited.push(CONTROL_HASH.to_string());
             let raw = self
-                .ws_run(
-                    url.to_string(),
-                    hashes.clone(),
-                    Value::Null,
-                    vec![],
-                    Value::Null,
-                )
+                .ws_run(url.to_string(), awaited, Value::Null, vec![], Value::Null)
                 .await;
             if raw.as_str() != Some(CONTROL_HASH) {
                 return Ok(LiveEvent::Data(raw));
@@ -234,44 +252,43 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> Controlled<C, P> {
         }
     }
 
-    fn schedule_heartbeat(&self) {
+    fn schedule_heartbeat(&mut self) {
         if let Some(period) = P::HEARTBEAT {
+            self.heartbeat_due = Instant::now() + period;
             // Use the stock drive-loop timer queue, not a select that could
             // cancel a snapshot fetch halfway through draining stock work.
             ccxt::exchange_stubs::enqueue_spawn_after(HEARTBEAT, vec![], period.as_millis() as i64);
         }
     }
 
-    fn send_heartbeat(&mut self) -> Result<(), ExchangeError> {
-        if self.pending_ping.is_some() {
+    /// One liveness check: fail if no frame came since the earlier ones, else
+    /// send the venue's ping, whose answer is the frame the next check needs.
+    fn heartbeat(&mut self) -> Result<(), ExchangeError> {
+        let client = ccxt_pro::pro::ws_client::get_client(&self.url);
+        // This timer runs before the next queued frame is read, so a driver
+        // that was busy may find the answer received but not dispatched yet.
+        if client.as_ref().is_some_and(|c| c.has_queued_messages()) {
+            self.silent_periods = 0;
+        }
+        if self.silent_periods >= P::SILENT_PERIODS {
             return Err(ExchangeError::UpstreamRequest(
                 "application heartbeat timed out".into(),
             ));
         }
-        let ping = P::ping(&mut self.core);
-        let raw_id = ccxt::value::get_value_k(&ping, "id");
-        let id = raw_id
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| raw_id.as_i64().map(|id| id.to_string()))
-            .ok_or_else(|| ExchangeError::Internal("stock ping has no request id".into()))?;
-        let client = ccxt_pro::pro::ws_client::get_client(&self.url);
-        if !client.is_some_and(|client| client.send_text(ping.to_json().to_string())) {
-            return Err(ExchangeError::UpstreamRequest(
-                "application heartbeat send failed".into(),
-            ));
+        self.silent_periods += 1;
+        if let Some(ping) = P::ping(&mut self.core) {
+            if !client.is_some_and(|client| client.send_text(ping.to_json().to_string())) {
+                return Err(ExchangeError::UpstreamRequest(
+                    "application heartbeat send failed".into(),
+                ));
+            }
         }
-        self.pending_ping = Some(id);
         self.schedule_heartbeat();
         Ok(())
     }
 
     fn intercept(&mut self, message: &Value) -> bool {
-        if let Some(id) = P::pong(message) {
-            if self.pending_ping.as_deref() == Some(&id) {
-                self.pending_ping = None;
-            }
-        }
+        self.silent_periods = 0;
         match P::incoming(message) {
             Incoming::Other => false,
             Incoming::Failure(message) => {
@@ -450,9 +467,13 @@ impl<C: ExchangeBase, P: Protocol<Core = C>> ExchangeBase for Controlled<C, P> {
         args: Vec<Value>,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
         Box::pin(async move {
-            if method == HEARTBEAT && P::HEARTBEAT.is_some() {
-                if let Err(error) = self.send_heartbeat() {
-                    self.fail(error.to_string());
+            if method == HEARTBEAT {
+                // Ignore the duplicate of a check that ran after all.
+                if Instant::now() >= self.heartbeat_due {
+                    if let Err(error) = self.heartbeat() {
+                        self.events.push_back(Err(error));
+                        self.wake();
+                    }
                 }
                 return Value::Null;
             }

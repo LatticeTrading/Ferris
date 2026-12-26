@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    control::{LiveEvent, UnsubscribeMode},
+    control::{Controlled, LiveEvent, UnsubscribeMode},
     panic_error,
     params::field,
     spec::{LiveChannel, LiveSpec},
@@ -34,9 +34,9 @@ pub(in crate::exchanges::ccxt) struct UnreadLiquidations {
 // multi-hash driver must own ALL channels at an actual URL, not await them in turn.
 pub(in crate::exchanges::ccxt) enum LiveProvider {
     Binance(ccxt_pro::pro::binance::BinanceCore),
-    Bybit(ccxt_pro::pro::bybit::BybitCore),
-    Hyperliquid(ccxt_pro::pro::hyperliquid::HyperliquidCore),
-    Lighter(ccxt_pro::pro::lighter::LighterCore),
+    Bybit(venues::bybit::stream::Provider),
+    Hyperliquid(venues::hyperliquid::stream::Provider),
+    Lighter(venues::lighter::stream::Provider),
     Aster(ccxt_pro::pro::aster::AsterCore),
     Extended(ccxt_pro::pro::extended::ExtendedCore),
     Apex(venues::apex::stream::Provider),
@@ -90,7 +90,9 @@ impl LiveProvider {
         let config = Some(config);
         match spec.venue {
             Venue::Binance => Self::Binance(ccxt_pro::pro::binance::BinanceCore::new(config)),
-            Venue::Bybit => Self::Bybit(ccxt_pro::pro::bybit::BybitCore::new(config)),
+            Venue::Bybit => Self::Bybit(Controlled::new(ccxt_pro::pro::bybit::BybitCore::new(
+                config,
+            ))),
             Venue::Hyperliquid => {
                 let mut core = ccxt_pro::pro::hyperliquid::HyperliquidCore::new(config);
                 if let Some(watch) = &spec.catalog {
@@ -101,9 +103,11 @@ impl LiveProvider {
                 } else {
                     venues::hyperliquid::stream::index_market(&mut core, &spec.market);
                 }
-                Self::Hyperliquid(core)
+                Self::Hyperliquid(Controlled::new(core))
             }
-            Venue::Lighter => Self::Lighter(ccxt_pro::pro::lighter::LighterCore::new(config)),
+            Venue::Lighter => Self::Lighter(Controlled::new(
+                ccxt_pro::pro::lighter::LighterCore::new(config),
+            )),
             Venue::Aster => Self::Aster(ccxt_pro::pro::aster::AsterCore::new(config)),
             Venue::Apex => Self::Apex(venues::apex::stream::provider(config)),
             Venue::Bitfinex => Self::Bitfinex(venues::bitfinex::stream::provider(config)),
@@ -121,11 +125,15 @@ impl LiveProvider {
     ) -> Result<String, ExchangeError> {
         let url = match self {
             Self::Binance(core) => super::super::venues::binance::stream::url(core, spec).await?,
-            Self::Bybit(core) => super::super::venues::bybit::stream::url(core, spec).await?,
-            Self::Hyperliquid(core) => {
-                super::super::venues::hyperliquid::stream::url(core, spec).await?
+            Self::Bybit(core) => {
+                super::super::venues::bybit::stream::url(&mut core.core, spec).await?
             }
-            Self::Lighter(core) => super::super::venues::lighter::stream::url(core, spec).await?,
+            Self::Hyperliquid(core) => {
+                super::super::venues::hyperliquid::stream::url(&mut core.core, spec).await?
+            }
+            Self::Lighter(core) => {
+                super::super::venues::lighter::stream::url(&mut core.core, spec).await?
+            }
             Self::Aster(core) => super::super::venues::aster::stream::url(core, spec).await?,
             Self::Apex(core) => venues::apex::stream::url(&mut core.core, spec).await?,
             Self::Bitfinex(core) => venues::bitfinex::stream::url(&mut core.core, spec).await?,
@@ -157,18 +165,20 @@ impl LiveProvider {
     /// Bind every stock watch to the actual session URL, including its fresh
     /// connection timestamp. Owner/preparation identity stays timestamp-free.
     pub(in crate::exchanges::ccxt) fn bind_url(&mut self, url: &str) {
-        if let Self::Bitfinex(core) = self {
-            core.bind_url(url);
-        }
-        if let Self::Nado(core) = self {
-            core.bind_url(url);
+        match self {
+            Self::Bybit(core) => core.bind_url(url),
+            Self::Hyperliquid(core) => core.bind_url(url),
+            Self::Lighter(core) => core.bind_url(url),
+            Self::Apex(core) => core.bind_url(url),
+            Self::Bitfinex(core) => core.bind_url(url),
+            Self::Kucoin(core) => core.bind_url(url),
+            Self::Nado(core) => core.bind_url(url),
+            Self::Binance(_) | Self::Aster(_) | Self::Extended(_) => {}
         }
         if let Self::Kucoin(core) = self {
-            core.bind_url(url);
             venues::kucoin::stream::bind_url(&mut core.core, url);
         }
         if let Self::Apex(core) = self {
-            core.bind_url(url);
             ccxt::set_value(
                 &mut core.options,
                 &Value::from("wsPublicUrl"),
@@ -234,7 +244,7 @@ impl LiveProvider {
             }
         });
         if let Self::Hyperliquid(core) = self {
-            venues::hyperliquid::stream::index_market(core, &spec.market);
+            venues::hyperliquid::stream::index_market(&mut core.core, &spec.market);
         }
         if let Self::Apex(core) = self {
             venues::apex::stream::index_market_ids(&mut core.core);
@@ -247,7 +257,7 @@ impl LiveProvider {
     pub(in crate::exchanges::ccxt) fn add_catalog(&mut self, entries: &[CatalogMarket]) {
         if let Self::Hyperliquid(core) = self {
             for entry in entries {
-                venues::hyperliquid::stream::index_market(core, &entry.raw);
+                venues::hyperliquid::stream::index_market(&mut core.core, &entry.raw);
             }
         }
         dispatch!(self, core => {
@@ -374,14 +384,37 @@ impl LiveProvider {
         hashes: &[String],
     ) -> Result<LiveEvent, ExchangeError> {
         std::panic::AssertUnwindSafe(async {
-            if let Self::Apex(core) = self {
-                return core.next(url, hashes).await;
+            macro_rules! stock {
+                ($core:expr) => {
+                    Ok(LiveEvent::Data(
+                        $core
+                            .ws_run(
+                                url.to_string(),
+                                hashes.to_vec(),
+                                Value::Null,
+                                Vec::new(),
+                                Value::Null,
+                            )
+                            .await,
+                    ))
+                };
             }
-            if let Self::Bitfinex(core) = self { return core.next(url, hashes).await; }
-            if let Self::Kucoin(core) = self { return core.next(url, hashes).await; }
-            if let Self::Nado(core) = self { return core.next(url, hashes).await; }
-            Ok(LiveEvent::Data(dispatch!(self, core => core.ws_run(url.to_string(), hashes.to_vec(), Value::Null, Vec::new(), Value::Null).await)))
-        }).catch_unwind().await.map_err(panic_error)?
+            match self {
+                Self::Bybit(core) => core.next(url, hashes).await,
+                Self::Hyperliquid(core) => core.next(url, hashes).await,
+                Self::Lighter(core) => core.next(url, hashes).await,
+                Self::Apex(core) => core.next(url, hashes).await,
+                Self::Bitfinex(core) => core.next(url, hashes).await,
+                Self::Kucoin(core) => core.next(url, hashes).await,
+                Self::Nado(core) => core.next(url, hashes).await,
+                Self::Binance(core) => stock!(core),
+                Self::Aster(core) => stock!(core),
+                Self::Extended(core) => stock!(core),
+            }
+        })
+        .catch_unwind()
+        .await
+        .map_err(panic_error)?
     }
 
     pub(in crate::exchanges::ccxt) fn cache(&self, spec: &LiveSpec) -> Value {

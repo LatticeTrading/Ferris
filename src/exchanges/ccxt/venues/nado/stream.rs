@@ -9,7 +9,7 @@ use crate::{
         ccxt::{
             catalog::CatalogMarket,
             stream::{
-                control::{Controlled, Incoming, Protocol, Subscription},
+                control::{Controlled, Incoming, Protocol},
                 params::field,
                 LiveChannel, LiveSpec,
             },
@@ -101,27 +101,8 @@ pub(in crate::exchanges::ccxt) struct NadoControl;
 impl Protocol for NadoControl {
     type Core = ccxt_pro::pro::nado::NadoCore;
     const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));
-    fn ping(core: &mut Self::Core) -> Value {
-        core.ping(Value::Null)
-    }
-    fn pong(message: &Value) -> Option<String> {
-        if field(message, &["result", "method"]).as_str() != Some("pong") {
-            return None;
-        }
-        let id = field(message, &["id"]);
-        id.as_str()
-            .map(str::to_owned)
-            .or_else(|| id.as_i64().map(|id| id.to_string()))
-    }
-    fn subscription(spec: &LiveSpec, _: &Value) -> Result<Subscription, ExchangeError> {
-        Ok(Subscription {
-            topic: spec.hash.clone(),
-            hash: spec.hash.clone(),
-            snapshot_required: false,
-        })
-    }
-    fn unsubscribe(_: &str) -> Value {
-        Value::Null
+    fn ping(core: &mut Self::Core) -> Option<Value> {
+        Some(core.ping(Value::Null))
     }
     fn incoming(message: &Value) -> Incoming {
         // A rejected subscription may settle a stock control hash, not a data
