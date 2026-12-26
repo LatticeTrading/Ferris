@@ -44,7 +44,9 @@ impl StatisticsFeed {
 
     pub(in crate::exchanges::ccxt) fn cache(self, provider: &LiveProvider) -> Value {
         match (self, provider) {
-            (Self::Lighter, LiveProvider::Lighter(core)) => lighter::stream::statistics_cache(core),
+            (Self::Lighter, LiveProvider::Lighter(core)) => {
+                lighter::stream::statistics_cache(&core.core)
+            }
             _ => unreachable!("statistics feed must match its provider"),
         }
     }
@@ -52,7 +54,7 @@ impl StatisticsFeed {
     pub(in crate::exchanges::ccxt) fn clear_cache(self, provider: &mut LiveProvider) {
         match (self, provider) {
             (Self::Lighter, LiveProvider::Lighter(core)) => {
-                lighter::stream::clear_statistics_cache(core)
+                lighter::stream::clear_statistics_cache(&mut core.core)
             }
             _ => unreachable!("statistics feed must match its provider"),
         }

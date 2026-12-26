@@ -8,6 +8,7 @@ use crate::{
         ccxt::{
             catalog::CatalogMarket,
             stream::{
+                control::{Controlled, Protocol},
                 params::{field, integer},
                 LiveChannel, LiveSpec,
             },
@@ -175,4 +176,17 @@ pub(in crate::exchanges::ccxt) async fn url(
     _spec: &LiveSpec,
 ) -> Result<Value, ExchangeError> {
     Ok(field(&core.urls, &["api", "ws", "public"]))
+}
+
+pub(in crate::exchanges::ccxt) type Provider =
+    Controlled<ccxt_pro::pro::hyperliquid::HyperliquidCore, HyperliquidControl>;
+
+/// Liveness only: stock keeps subscriptions, unwatch and every parser.
+pub(in crate::exchanges::ccxt) struct HyperliquidControl;
+impl Protocol for HyperliquidControl {
+    type Core = ccxt_pro::pro::hyperliquid::HyperliquidCore;
+    const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));
+    fn ping(core: &mut Self::Core) -> Option<Value> {
+        Some(core.ping(Value::Null))
+    }
 }

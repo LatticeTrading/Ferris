@@ -12,6 +12,7 @@ use crate::{
             live::CatalogWatch,
             owner::CatalogSnapshot,
             stream::{
+                control::{Controlled, Protocol},
                 params::{field, unsupported},
                 LiveChannel, LiveProvider, LiveSpec, PreparedTopic,
             },
@@ -177,4 +178,19 @@ pub(in crate::exchanges::ccxt) async fn prepare_statistics(
         client_key: key,
         liquidations: false,
     })
+}
+
+pub(in crate::exchanges::ccxt) type Provider =
+    Controlled<ccxt_pro::pro::lighter::LighterCore, LighterControl>;
+
+/// Liveness only: stock keeps subscriptions, unwatch and every parser.
+/// Stock has no Lighter ping; the venue answers this one with `{"type":"pong"}`
+/// and closes a connection that sends nothing for two minutes.
+pub(in crate::exchanges::ccxt) struct LighterControl;
+impl Protocol for LighterControl {
+    type Core = ccxt_pro::pro::lighter::LighterCore;
+    const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));
+    fn ping(_core: &mut Self::Core) -> Option<Value> {
+        Some(Value::from_json(&json!({"type": "ping"})))
+    }
 }

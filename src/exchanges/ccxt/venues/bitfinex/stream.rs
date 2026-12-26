@@ -93,6 +93,10 @@ pub(in crate::exchanges::ccxt) struct BitfinexControl;
 impl Protocol for BitfinexControl {
     type Core = ccxt_pro::pro::bitfinex::BitfinexCore;
     const CHANNEL_IDS: bool = true;
+    // The server sends `[chanId,"hb"]` on every channel idle for 15 seconds, so
+    // three empty periods (45-60 s) mean a dead peer, not a quiet market.
+    const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));
+    const SILENT_PERIODS: u32 = 3;
     fn subscription(spec: &LiveSpec, _: &Value) -> Result<Subscription, ExchangeError> {
         Ok(Subscription {
             topic: spec.hash.clone(),
