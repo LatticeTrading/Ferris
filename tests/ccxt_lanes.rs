@@ -3,7 +3,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -128,6 +131,7 @@ struct Harness {
     service: CcxtService,
     exchange: Arc<CcxtExchange>,
     server: JoinHandle<()>,
+    requests: AtomicUsize,
 }
 
 type Statistics = Result<MarketStatsSourceSnapshot, ExchangeError>;
@@ -153,7 +157,13 @@ impl Harness {
             service,
             exchange,
             server,
+            requests: AtomicUsize::new(0),
         }
+    }
+
+    /// A limit no other request has. Equal pending requests share one call.
+    fn limit(&self) -> Option<usize> {
+        Some(self.requests.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
     fn hang(&self, kind: &'static str) {
@@ -161,13 +171,13 @@ impl Harness {
     }
 
     fn candle(&self) -> JoinHandle<bool> {
-        let exchange = Arc::clone(&self.exchange);
+        let (exchange, limit) = (Arc::clone(&self.exchange), self.limit());
         tokio::spawn(async move {
             let params = FetchOhlcvParams {
                 symbol: "BTC".into(),
                 timeframe: Some("1m".into()),
                 since: None,
-                limit: None,
+                limit,
                 params: json!({}),
             };
             exchange.fetch_ohlcv(params).await.is_ok()
@@ -175,12 +185,12 @@ impl Harness {
     }
 
     fn trades(&self) -> JoinHandle<bool> {
-        let exchange = Arc::clone(&self.exchange);
+        let (exchange, limit) = (Arc::clone(&self.exchange), self.limit());
         tokio::spawn(async move {
             let params = FetchTradesParams {
                 symbol: "BTC".into(),
                 since: None,
-                limit: None,
+                limit,
                 params: json!({}),
             };
             exchange.fetch_trades(params).await.is_ok()
@@ -188,11 +198,11 @@ impl Harness {
     }
 
     fn book(&self) -> JoinHandle<bool> {
-        let exchange = Arc::clone(&self.exchange);
+        let (exchange, limit) = (Arc::clone(&self.exchange), self.limit());
         tokio::spawn(async move {
             let params = FetchOrderBookParams {
                 symbol: "BTC".into(),
-                limit: None,
+                limit,
                 params: json!({}),
             };
             exchange.fetch_order_book(params).await.is_ok()
