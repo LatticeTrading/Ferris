@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
     },
 };
 
@@ -496,7 +496,9 @@ type EncodedSlot = Arc<OnceLock<Option<Arc<str>>>>;
 /// fan-out costs one serialization per distinct view instead of one per client.
 #[derive(Default)]
 pub(crate) struct EncodedPayloads {
-    slots: parking_lot::Mutex<Vec<((usize, BookAmountMode), EncodedSlot)>>,
+    whole: EncodedSlots<(usize, BookAmountMode)>,
+    /// By the book a client holds, too: clients that keep up hold the same one.
+    changes: EncodedSlots<(usize, BookAmountMode, HeldBook)>,
 }
 
 impl EncodedPayloads {
@@ -508,8 +510,45 @@ impl EncodedPayloads {
         key: (usize, BookAmountMode),
         encode: impl FnOnce() -> Option<String>,
     ) -> Option<Arc<str>> {
+        self.whole.get_or_encode(key, encode)
+    }
+
+    /// The changes from `base` to this publication's book for the view
+    /// `(levels, mode)`, encoded at most once as [`Self::get_or_encode`] does.
+    /// `None` when `encode` has none to tell.
+    pub(crate) fn changes_or_encode(
+        &self,
+        (levels, mode): (usize, BookAmountMode),
+        base: &Arc<CcxtOrderBook>,
+        encode: impl FnOnce() -> Option<String>,
+    ) -> Option<Arc<str>> {
+        let key = (levels, mode, HeldBook(Arc::downgrade(base)));
+        self.changes.get_or_encode(key, encode)
+    }
+}
+
+/// A book as an identity. Holding it weakly keeps its address from being
+/// another book's for as long as the key lives, and frees its levels.
+struct HeldBook(Weak<CcxtOrderBook>);
+
+impl PartialEq for HeldBook {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+struct EncodedSlots<K>(parking_lot::Mutex<Vec<(K, EncodedSlot)>>);
+
+impl<K> Default for EncodedSlots<K> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<K: PartialEq> EncodedSlots<K> {
+    fn get_or_encode(&self, key: K, encode: impl FnOnce() -> Option<String>) -> Option<Arc<str>> {
         let slot = {
-            let mut slots = self.slots.lock();
+            let mut slots = self.0.lock();
             match slots.iter().find(|(existing, _)| *existing == key) {
                 Some((_, slot)) => Some(Arc::clone(slot)),
                 None if slots.len() < ENCODED_VARIANTS => {
