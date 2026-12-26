@@ -2,7 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{atomic::Ordering, Arc, LazyLock},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, LazyLock,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -175,6 +178,10 @@ struct Feed {
     /// publishing, like snapshotting and attaching, happen under this lock, so
     /// a joiner sees each row exactly once. Gone with the feed: not history.
     liquidations: Mutex<VecDeque<Liquidation>>,
+    /// First-book deadlines missed in a row, across sessions. Each one doubles
+    /// the next, so a market without a book cannot keep disturbing the feeds it
+    /// shares a connection with.
+    missed_books: AtomicU32,
 }
 
 impl Feed {
@@ -461,6 +468,7 @@ fn new_feed(
         sender,
         delivery: Arc::new(DeliveryState::default()),
         liquidations: Mutex::new(VecDeque::new()),
+        missed_books: AtomicU32::new(0),
     });
     let receiver = feed
         .viewer(changed, true, liquidations)
@@ -488,10 +496,25 @@ impl Drop for UrlReservation {
     }
 }
 
+/// How long a subscribed book may take to deliver first, while the connection
+/// itself works. `None` where it is the only feed of its connection.
+fn first_book_wait(venue: Venue) -> Option<Duration> {
+    match venue {
+        Venue::Binance | Venue::Extended => None,
+        // No snapshot on subscribe: the first frame is the next change.
+        Venue::Aster | Venue::Kucoin => Some(Duration::from_secs(75)),
+        _ => Some(Duration::from_secs(10)),
+    }
+}
+
 struct ActiveFeed {
     feed: Arc<Feed>,
     epoch: u64,
     ready: bool,
+    /// When the subscription was last queued.
+    requested: tokio::time::Instant,
+    /// Books only: when the first one is overdue.
+    book_deadline: Option<tokio::time::Instant>,
     retained: Option<ccxt::Value>,
     /// Statistics only: last delivered stock ticker cache value per symbol. The
     /// held `Arc` keeps pointer identity meaningful (no ABA) and lets unchanged
@@ -511,12 +534,27 @@ impl ActiveFeed {
             feed,
             epoch,
             ready: false,
+            requested: tokio::time::Instant::now(),
+            book_deadline: None,
             retained: None,
             ticker_marks: HashMap::new(),
             catalog: None,
             market_index: HashMap::new(),
             book_policy: None,
         }
+    }
+
+    /// Start the wait for the first book of a subscription queued at `now`.
+    fn await_book(&mut self, now: tokio::time::Instant) {
+        self.requested = now;
+        self.extend_book_wait(now);
+    }
+
+    fn extend_book_wait(&mut self, now: tokio::time::Instant) {
+        let missed = self.feed.missed_books.load(Ordering::Relaxed).min(6);
+        self.book_deadline = first_book_wait(self.feed.spec.venue)
+            .filter(|_| self.feed.spec.channel == LiveChannel::Client(RealtimeChannel::OrderBook))
+            .map(|wait| now + wait * (1 << missed));
     }
 
     fn publish(&self, update: RealtimeUpdate, book_depth: usize) {
@@ -560,6 +598,7 @@ impl ActiveFeed {
 
     fn invalidate(&mut self) {
         self.ready = false;
+        self.book_deadline = None;
         self.epoch = self.feed.delivery.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         // A new epoch/reconnect means the stock cache is cleared and rebuilt:
         // stale pointer marks would otherwise suppress the fresh baseline.
@@ -748,6 +787,39 @@ fn publish_error(feed: &Feed, message: String) {
     ));
 }
 
+/// Dialling includes TCP, TLS and the upgrade; a peer that accepts and then
+/// says nothing would otherwise hold the connection for ever.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn dial(provider: &LiveProvider, url: &str) -> Result<(), ExchangeError> {
+    // Giving up mid-dial strands the stock slot (see `LiveProvider::connect`);
+    // the session ends with it and the worker drops the slot.
+    tokio::time::timeout(DIAL_TIMEOUT, provider.connect(url))
+        .await
+        .unwrap_or_else(|_| {
+            Err(ExchangeError::UpstreamRequest(format!(
+                "websocket dial timed out after {}s",
+                DIAL_TIMEOUT.as_secs()
+            )))
+        })
+}
+
+/// Subscribe a feed again in place, dropping what stock holds for it; every
+/// other feed of the connection keeps running.
+fn resubscribe(
+    provider: &mut LiveProvider,
+    url: &str,
+    current: &mut ActiveFeed,
+) -> Result<(), ExchangeError> {
+    current.invalidate();
+    provider.clear_retained(current.retained.take());
+    provider.clear_feed(&current.feed.spec);
+    provider.expire_unsubscribe(url, &current.feed.spec);
+    provider.enqueue(&current.feed.spec, false)?;
+    current.await_book(tokio::time::Instant::now());
+    Ok(())
+}
+
 async fn run_session(
     url: &mut String,
     slot: Option<usize>,
@@ -785,7 +857,7 @@ async fn run_session(
     let connected = tokio::select! {
         biased;
         _ = stop.changed() => return SessionExit::Stop,
-        result = provider.connect(url) => result,
+        result = dial(&provider, url) => result,
     };
     if let Err(error) = connected {
         return SessionExit::Reconnect(error);
@@ -847,6 +919,7 @@ async fn run_session(
                     },
                 );
             }
+            let now = tokio::time::Instant::now();
             for feed in desired {
                 if let Some(current) = active.get_mut(&feed.spec.key) {
                     current.epoch = feed.delivery.epoch.load(Ordering::Acquire);
@@ -867,7 +940,9 @@ async fn run_session(
                 if let Err(error) = provider.enqueue(&feed.spec, false) {
                     break 'session SessionExit::Reconnect(error);
                 }
-                active.insert(feed.spec.key.clone(), ActiveFeed::new(feed));
+                let mut current = ActiveFeed::new(feed);
+                current.await_book(now);
+                active.insert(current.feed.spec.key.clone(), current);
             }
             cache_routes.retain(|_, key| active.contains_key(key));
             rebuild_hashes(&active, &retiring, &mut hashes);
@@ -877,10 +952,32 @@ async fn run_session(
             }
         }
         let deadline = retiring.values().map(|feed| feed.deadline).min();
+        let book_deadline = active.values().filter_map(|feed| feed.book_deadline).min();
         let result = tokio::select! {
             biased;
             _ = stop.changed() => break SessionExit::Stop,
             _ = changed.notified() => { reconcile = true; continue; },
+            _ = async {
+                match book_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                let now = tokio::time::Instant::now();
+                for current in active.values_mut().filter(|feed| feed.book_deadline.is_some_and(|at| at <= now)) {
+                    current.feed.missed_books.fetch_add(1, Ordering::Relaxed);
+                    let spec = Arc::clone(&current.feed.spec);
+                    if LiveProvider::unsubscribe_mode(&spec) != UnsubscribeMode::Stock {
+                        break 'session SessionExit::Reconnect(ExchangeError::UpstreamRequest(
+                            format!("{}: no order book after subscribing to {}", spec.venue.public_id(), spec.symbol),
+                        ));
+                    }
+                    if let Err(error) = resubscribe(&mut provider, url, current) {
+                        break 'session SessionExit::Reconnect(error);
+                    }
+                }
+                continue;
+            },
             _ = async {
                 match deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -953,11 +1050,7 @@ async fn run_session(
                     if LiveProvider::unsubscribe_mode(&current.feed.spec) == UnsubscribeMode::Stock
                         && !client.is_subscribed(&current.feed.spec.hash)
                     {
-                        current.invalidate();
-                        provider.clear_retained(current.retained.take());
-                        provider.clear_feed(&current.feed.spec);
-                        provider.expire_unsubscribe(url, &current.feed.spec);
-                        if let Err(error) = provider.enqueue(&current.feed.spec, false) {
+                        if let Err(error) = resubscribe(&mut provider, url, current) {
                             break 'session SessionExit::Reconnect(error);
                         }
                     }
@@ -1050,6 +1143,7 @@ async fn run_session(
         // stock book itself stays complete.
         let mut book_depth = usize::MAX;
         let mut forced = Vec::new();
+        let mut first_book = None;
         let update = match spec.channel {
             LiveChannel::Client(RealtimeChannel::OrderBook) => {
                 let demanded = current.feed.delivery.depth.required();
@@ -1096,6 +1190,10 @@ async fn run_session(
         };
         match update {
             Ok(Some(update)) => {
+                if current.book_deadline.take().is_some() {
+                    current.feed.missed_books.store(0, Ordering::Relaxed);
+                    first_book = Some(current.requested);
+                }
                 current.ready = true;
                 current.publish(update, book_depth);
             }
@@ -1104,6 +1202,17 @@ async fn run_session(
         }
         if !forced.is_empty() {
             current.publish_liquidations(forced);
+        }
+        // First books come in about the order they were asked for. While they
+        // keep coming, those asked for later are queued behind a slow link or a
+        // REST seed, not lost.
+        if let Some(requested) = first_book {
+            let now = tokio::time::Instant::now();
+            for waiting in active.values_mut() {
+                if waiting.book_deadline.is_some() && waiting.requested >= requested {
+                    waiting.extend_book_wait(now);
+                }
+            }
         }
     };
     end_session(&mut provider, &mut active, &retiring);

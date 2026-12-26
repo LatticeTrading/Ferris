@@ -1,5 +1,6 @@
 mod books;
 mod catalog;
+mod first_book;
 mod liquidations;
 mod peer;
 mod silence;
