@@ -179,6 +179,8 @@ Reproduction evidence, current mitigations, fixed Ferris regressions, and closur
 
 ## API
 
+HTTP responses of 1 KB and more are gzipped for clients that send `Accept-Encoding: gzip` (browsers do), and then arrive chunked, without `Content-Length`. Other clients get plain JSON. `/v1/ws` frames are not compressed.
+
 ### Fetch Trades (Snapshot)
 
 `POST /v1/fetchTrades`
@@ -922,7 +924,7 @@ Protocol TVL from [DefiLlama](https://defillama.com), served from this backend s
 
 The upstream is the free API (`https://api.llama.fi`, no key). Responses are cut down to chart and table fields and cached in memory for 30 minutes (`DEFILLAMA_CACHE_TTL_SECONDS`), so a value can be up to 30 minutes older than DefiLlama's, which itself recomputes TVL hourly. `fetchedAt` says when the served value was read. When a refresh fails, the last good value is served with `stale: true` for up to 6 hours. Upstream use is capped at 60 requests per minute; past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`.
 
-Responses are gzipped for clients that send `Accept-Encoding: gzip`, and browsers may reuse them for 5 minutes (`Cache-Control: public, max-age=300`).
+Browsers may reuse responses for 5 minutes (`Cache-Control: public, max-age=300`).
 
 #### `GET /v1/defillama/protocols`
 
@@ -939,7 +941,7 @@ Protocols sorted by TVL, largest first.
 
 Filters are case-insensitive and combine with AND. `total` counts the matches before `limit`.
 
-Every protocol DefiLlama lists is available, about 9,100 rows. `limit=10000` returns them all: 3.1 MB of JSON, 645 KB gzipped.
+Every protocol DefiLlama lists is available, about 9,100 rows. `limit=10000` returns them all: 3.1 MB of JSON, about 0.7 MB gzipped.
 
 ```bash
 curl 'http://127.0.0.1:8787/v1/defillama/protocols?parent=hyperliquid&limit=1'
@@ -1074,7 +1076,6 @@ const data = await res.json();
 - Units: hashrate in hashes per second (H/s; divide by 1e18 for EH/s). Fees and rewards in **satoshis** (÷ 1e8 for BTC). Fee rates in **sat/vB**. Sizes in bytes, weight in weight units (WU, block limit 4,000,000), vsize in vbytes (block limit 1,000,000).
 - Series are **oldest first**, except `blocks` (newest first) and `projectedBlocks` (next block first).
 - Any numeric field may be `null` if mempool.space omits it. Unknown query parameters are rejected with `400`.
-- Responses are gzipped when the client sends `Accept-Encoding: gzip` (browsers do).
 
 ##### Periods
 
@@ -1230,7 +1231,7 @@ Daily average network hashrate, plus the retargets inside the period. Query: `pe
 }
 ```
 
-- `hashrates` is `[timestampMs, H/s]`, one point per UTC day, same tuple layout as OHLCV candles and DefiLlama TVL history. `all` is ~6,500 points (290 KB, 100 KB gzipped).
+- `hashrates` is `[timestampMs, H/s]`, one point per UTC day, same tuple layout as OHLCV candles and DefiLlama TVL history. `all` is ~6,500 points (290 KB, about 100 KB gzipped).
 - Typical chart (as on mempool.space): hashrate as a line on the left axis, `difficulty` as a step line on the right axis.
 
 ##### `GET /v1/bitcoin/mining/pools`
@@ -1337,7 +1338,7 @@ Miner revenue over time split into fees and subsidy: the `blocks/rewards` and `b
 
 - Sats per block. Chart as a stacked area (`avgSubsidy` + `avgFees`) or a line of `feeSharePercent`. Halvings show up as steps in `avgSubsidy` on `all`.
 - mempool.space buckets the two series separately; Ferris matches each rewards point to the fees point with the nearest height (within 6 blocks). For bucketed periods `avgSubsidy` can be off the exact schedule by a few thousand sats because of that averaging.
-- `all` is 1.0 MB (186 KB gzipped).
+- `all` is 1.0 MB (about 190 KB gzipped).
 
 ##### Block series
 
@@ -1476,7 +1477,7 @@ Pause polling when the tab is hidden (`document.visibilityState`).
 
 The [alternative.me Crypto Fear & Greed Index](https://alternative.me/crypto/fear-and-greed-index/): one value per UTC day from 0 (extreme fear) to 100 (extreme greed), with full daily history since 2018-02-01 (about 3,200 points). The frontend calls Ferris, never alternative.me.
 
-The upstream is the free API (`https://api.alternative.me/fng/?limit=0`, no key). The whole history is fetched in one request and cached in memory for 1 hour (`FEAR_GREED_CACHE_TTL_SECONDS`), or until shortly after the next daily value upstream announces, whichever comes first. Concurrent callers share one refresh. When a refresh fails, the last good value is served with `stale: true` for up to 48 hours; a failed refresh is not retried for 30 seconds (or the upstream `Retry-After`, capped at 10 minutes). Responses are gzipped and carry `Cache-Control: public, max-age=300`.
+The upstream is the free API (`https://api.alternative.me/fng/?limit=0`, no key). The whole history is fetched in one request and cached in memory for 1 hour (`FEAR_GREED_CACHE_TTL_SECONDS`), or until shortly after the next daily value upstream announces, whichever comes first. Concurrent callers share one refresh. When a refresh fails, the last good value is served with `stale: true` for up to 48 hours; a failed refresh is not retried for 30 seconds (or the upstream `Retry-After`, capped at 10 minutes). Responses carry `Cache-Control: public, max-age=300`.
 
 **Attribution is required.** alternative.me allows commercial use only when the source is credited right next to the displayed data. Render `source` and link `sourceUrl` beside the gauge or chart.
 

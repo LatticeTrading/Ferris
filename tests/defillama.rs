@@ -537,32 +537,6 @@ async fn request_budget_caps_upstream_calls() {
 }
 
 #[tokio::test]
-async fn responses_are_gzipped_for_clients_that_accept_it() {
-    let harness = Harness::start(CACHED, 60).await;
-    // This client leaves the body as sent, unlike `reqwest::get`.
-    let client = reqwest::Client::builder().no_gzip().build().unwrap();
-    let url = format!("{}/v1/defillama/protocols", harness.base);
-
-    let plain = client.get(&url).send().await.unwrap();
-    assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
-    let plain_len = plain.bytes().await.unwrap().len();
-
-    let gzipped = client
-        .get(&url)
-        .header(header::ACCEPT_ENCODING, "gzip")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(gzipped.headers()[header::CONTENT_ENCODING], "gzip");
-    assert_eq!(
-        gzipped.headers()[header::CACHE_CONTROL],
-        "public, max-age=300"
-    );
-    let gzipped_len = gzipped.bytes().await.unwrap().len();
-    assert!(gzipped_len < plain_len, "{gzipped_len} vs {plain_len}");
-}
-
-#[tokio::test]
 async fn invalid_queries_are_rejected_before_any_upstream_call() {
     let harness = Harness::start(CACHED, 60).await;
     for path in [

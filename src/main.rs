@@ -23,7 +23,15 @@ use ferris_market_data_backend::{
     web::{self, AppState},
 };
 use tokio::signal;
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    compression::{
+        predicate::{DefaultPredicate, Predicate, SizeAbove},
+        CompressionLayer,
+    },
+    cors::CorsLayer,
+    trace::TraceLayer,
+    CompressionLevel,
+};
 use tracing::{info, Level};
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -88,6 +96,15 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB, and nothing
+        // in front of this server compresses. Under 1 KB gzip saves no round trip.
+        // Level 3 costs half the CPU of the default (6) for 6% more bytes; level 1
+        // nearly doubles the bytes.
+        .layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Precise(3))
+                .compress_when(DefaultPredicate::new().and(SizeAbove::new(1024))),
+        )
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive());
 

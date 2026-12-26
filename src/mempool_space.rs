@@ -34,7 +34,6 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, Semaphore};
-use tower_http::compression::CompressionLayer;
 
 const DEFAULT_BASE_URL: &str = "https://mempool.space/api";
 const SOURCE: &str = "mempool.space";
@@ -2388,5 +2387,4 @@ pub fn router(service: MempoolSpaceService) -> Router {
         .route("/v1/bitcoin/mempool", get(get_mempool))
         .route("/v1/bitcoin/mempool/history", get(get_mempool_history))
         .with_state(service)
-        .layer(CompressionLayer::new())
 }
