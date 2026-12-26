@@ -1,7 +1,10 @@
 use serde_json::json;
 
 use super::*;
-use crate::{exchanges::ccxt::live::tests::catalog::provider_config, models::FetchOrderBookParams};
+use crate::{
+    exchanges::ccxt::live::tests::catalog::{config, provider_config},
+    models::{FetchOhlcvParams, FetchOrderBookParams},
+};
 
 const TTL: Duration = Duration::from_secs(300);
 
@@ -92,4 +95,87 @@ fn an_unknown_symbol_starts_at_most_one_early_refresh_per_ttl() {
     state.refresh_at = Some(after(700));
     assert!(!state.awaits_listing(&book("NEWUSDT"), TTL, after(699)));
     assert!(state.awaits_listing(&book("NEWUSDT"), TTL, after(700)));
+}
+
+/// An unprepared candle request panics in Ferris code, outside stock's own
+/// panic handling, as a parser defect would.
+#[tokio::test]
+async fn a_core_lost_to_a_panic_is_replaced_without_reloading_metadata() {
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let loads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&loads);
+    let metadata = json!({"symbols": [{
+        "symbol": "BTCUSDT", "pair": "BTCUSDT", "contractType": "PERPETUAL", "status": "TRADING",
+        "baseAsset": "BTC", "quoteAsset": "USDT", "marginAsset": "USDT",
+        "pricePrecision": 2, "quantityPrecision": 3, "filters": []
+    }]});
+    let exchange_info = get(move || async move {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Json(metadata)
+    });
+    let depth = get(|| async {
+        Json(json!({"lastUpdateId": 1, "E": 1, "T": 1, "bids": [["1", "1"]], "asks": [["2", "1"]]}))
+    });
+    let app = Router::new()
+        .route("/fapi/v1/exchangeInfo", exchange_info)
+        .route("/fapi/v1/depth", depth);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let binance_base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = Config {
+        binance_base_url,
+        request_timeout_ms: 5_000,
+        ..config()
+    };
+    let config = ProviderConfig::new(Venue::Binance, &config).unwrap();
+    let (_catalog, catalog) = mpsc::channel(1);
+    let (rest_queue, rest) = mpsc::channel(1);
+    let (_statistics, statistics) = mpsc::channel(1);
+    let mut owner = Acquisition::new(Venue::Binance, &config, [catalog, rest, statistics]);
+
+    let command = book("BTCUSDT");
+    assert!(owner.admit(command).is_none());
+    let load = owner.loads.next().await.unwrap();
+    owner.finish_load(load);
+    let command = owner.rest.next().await.unwrap();
+    owner.run(command).await;
+
+    let (reply, candles) = oneshot::channel();
+    let candle = Command::Snapshot {
+        scope: CatalogScope::Linear,
+        request: SnapshotRequest::Ohlcv(FetchOhlcvParams {
+            symbol: "BTCUSDT".into(),
+            timeframe: None,
+            since: None,
+            limit: None,
+            params: json!({}),
+        }),
+        reply,
+    };
+    rest_queue.send(candle).await.ok().unwrap();
+    let command = owner.rest.next().await.unwrap();
+    assert!(owner.rest.cores.contains_key(&CatalogScope::Linear));
+    owner.run(command).await;
+
+    let (reply, mut books) = oneshot::channel();
+    let mut command = book("BTCUSDT");
+    if let Command::Snapshot { reply: unused, .. } = &mut command {
+        *unused = reply;
+    }
+    rest_queue.send(command).await.ok().unwrap();
+    let command = owner.rest.next().await.unwrap();
+    let error = candles.await.unwrap().err().unwrap();
+    assert!(error.to_string().contains("panicked"), "{error}");
+    assert!(owner.rest.cores.is_empty());
+    let command = owner.admit(command).unwrap();
+    owner.run(command).await;
+    let answer = tokio::select! {
+        answer = &mut books => answer.unwrap(),
+        _ = owner.rest.next() => unreachable!("no command is queued"),
+    };
+    assert!(matches!(answer, Ok(SnapshotResponse::Book(_))));
+    assert_eq!(loads.load(Ordering::Relaxed), 1);
+    server.abort();
 }

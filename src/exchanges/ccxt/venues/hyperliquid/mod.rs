@@ -53,6 +53,11 @@ pub(in crate::exchanges::ccxt) fn configure(
     // HIP3 market parsing needs the stock currency cache for collateral names.
     value["has"] = json!({"fetchCurrencies": true});
     value["options"]["fetchMarkets"]["hip3"]["limit"] = json!(HIP3_DEX_LIMIT);
+    // Stock paces each core as if it had the per-minute budget to itself, at
+    // costs of 2, 4 and 10 for these. Snapshots leave room for the statistics
+    // polls and metadata loads that run beside them.
+    value["api"]["public"]["post"]["info"]["byType"] =
+        json!({"l2Book": 3, "candleSnapshot": 5, "recentTrades": 15});
     let base = config.hyperliquid_base_url.trim_end_matches('/');
     let ws = if let Some(host) = base.strip_prefix("https://") {
         format!("wss://{host}/ws")

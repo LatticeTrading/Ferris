@@ -61,6 +61,9 @@ pub(in crate::exchanges::ccxt) fn configure(
     // fetch_markets already acquires assets, pairs and symbols. The separate
     // currencies load repeats assets and is not used by Ferris.
     value["has"] = json!({"fetchCurrencies": false});
+    // Stock (25) allows each core the full budget of 400 per 10 seconds.
+    // Snapshots, statistics polls and metadata loads share it.
+    value["rateLimit"] = json!(26);
     Ok(())
 }
 

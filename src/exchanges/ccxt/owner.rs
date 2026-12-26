@@ -28,6 +28,7 @@ use super::{
     venue::{exchange_error, CatalogScope, MarketState, Provider, ProviderConfig, Venue},
 };
 
+/// Commands one lane queues before its senders wait.
 const COMMAND_CAPACITY: usize = 32;
 /// Oldest catalog that still answers snapshots and statistics. Listings, tick
 /// sizes and contract multipliers rarely change within an hour, and an hour
@@ -63,10 +64,33 @@ struct ServiceInner {
 }
 
 struct Owner {
-    commands: mpsc::Sender<Command>,
+    commands: Commands,
     stop: watch::Sender<bool>,
     finished: watch::Receiver<bool>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+/// The queues of one owner's lanes. They are separate, so a slow or full lane
+/// delays no command of another.
+#[derive(Clone)]
+struct Commands {
+    /// Answered from memory: catalog reads and live subscriptions.
+    catalog: mpsc::Sender<Command>,
+    rest: mpsc::Sender<Command>,
+    statistics: mpsc::Sender<Command>,
+}
+
+impl Commands {
+    async fn send(&self, command: Command) -> Result<(), mpsc::error::SendError<Command>> {
+        let lane = match command {
+            Command::Snapshot { .. } => &self.rest,
+            Command::Statistics { .. } => &self.statistics,
+            Command::Catalog { .. }
+            | Command::PrepareLive { .. }
+            | Command::PrepareStatistics { .. } => &self.catalog,
+        };
+        lane.send(command).await
+    }
 }
 
 enum Command {
@@ -418,7 +442,9 @@ impl CcxtService {
 
 impl Owner {
     fn start(venue: Venue, config: ProviderConfig) -> Result<Self, ExchangeError> {
-        let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
+        let (catalog, catalog_queue) = mpsc::channel(COMMAND_CAPACITY);
+        let (rest, rest_queue) = mpsc::channel(COMMAND_CAPACITY);
+        let (statistics, statistics_queue) = mpsc::channel(COMMAND_CAPACITY);
         let (stop, stopping) = watch::channel(false);
         let (finished_tx, finished) = watch::channel(false);
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -428,13 +454,19 @@ impl Owner {
         let thread = thread::Builder::new()
             .name(format!("ccxt-{}-catalog", venue.public_id()))
             .spawn(move || {
-                runtime.block_on(run_owner(venue, config, receiver, stopping));
+                let queues = [catalog_queue, rest_queue, statistics_queue];
+                let owner = Acquisition::new(venue, &config, queues);
+                runtime.block_on(run_owner(owner, stopping));
                 drop(runtime);
                 finished_tx.send_replace(true);
             })
             .map_err(|error| ExchangeError::Internal(format!("CCXT owner failed: {error}")))?;
         Ok(Self {
-            commands,
+            commands: Commands {
+                catalog,
+                rest,
+                statistics,
+            },
             stop,
             finished,
             thread: Mutex::new(Some(thread)),
@@ -453,87 +485,172 @@ impl Drop for Owner {
     }
 }
 
-async fn run_owner(
-    venue: Venue,
-    config: ProviderConfig,
-    mut commands: mpsc::Receiver<Command>,
-    mut stop: watch::Receiver<bool>,
-) {
+async fn run_owner(mut owner: Acquisition<'_>, mut stop: watch::Receiver<bool>) {
     // REST/catalog owners never call watch methods or touch the process-global
     // WS URL registry. Live owners must own an actual URL across ALL channels;
     // creating another instance/thread at that URL would not isolate transport.
-    let mut owner = Acquisition {
-        venue,
-        config: &config,
-        catalogs: HashMap::new(),
-        cores: HashMap::new(),
-        loads: FuturesUnordered::new(),
-        ready: VecDeque::new(),
-    };
     loop {
-        let command = if let Some(command) = owner.ready.pop_front() {
-            command
-        } else {
-            let command = tokio::select! {
-                biased;
-                _ = stop.changed() => break,
-                Some(load) = owner.loads.next() => {
-                    owner.finish_load(load);
-                    continue;
-                }
-                command = commands.recv() => match command {
-                    Some(command) => command,
-                    None => break,
-                },
-            };
-            match owner.admit(command) {
-                Some(command) => command,
-                None => continue,
+        let command = tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            Some(load) = owner.loads.next() => {
+                owner.finish_load(load);
+                continue;
             }
+            command = owner.queue.next() => match command {
+                Some(command) => command,
+                None => break,
+            },
+            Some(command) = owner.rest.next() => command,
+            Some(command) = owner.statistics.next() => command,
         };
-        if owner.run(command, &mut stop).await.is_none() {
-            break;
+        if let Some(command) = owner.admit(command) {
+            owner.run(command).await;
         }
     }
 }
 
-/// Everything one owner thread holds. Commands run one at a time; metadata
-/// loads advance beside them, each on a core of its own.
+struct Queue {
+    commands: mpsc::Receiver<Command>,
+    /// Commands whose load has finished; they go before newer ones.
+    ready: VecDeque<Command>,
+}
+
+impl Queue {
+    fn new(commands: mpsc::Receiver<Command>) -> Self {
+        Self {
+            commands,
+            ready: VecDeque::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Option<Command> {
+        match self.ready.pop_front() {
+            Some(command) => Some(command),
+            None => self.commands.recv().await,
+        }
+    }
+}
+
+/// A stock core with markets, and the catalog generation they come from.
+struct Core {
+    provider: Provider,
+    generation: u64,
+}
+
+/// A stock call owns its core and hands it back when it is done. A panic that
+/// escapes stock leaves the core in an unknown state, so then there is none.
+type Call<'a> = LocalBoxFuture<'a, (CatalogScope, Option<Core>)>;
+
+/// Upstream calls that run one at a time, on cores no other lane uses.
+struct Lane<'a> {
+    queue: Queue,
+    call: Option<Call<'a>>,
+    /// One idle core per scope, with its connection and rate limiter.
+    cores: HashMap<CatalogScope, Core>,
+    /// The newest catalog of each scope. Cores with older markets are dropped as
+    /// soon as they are idle, because those tables are large.
+    generations: HashMap<CatalogScope, u64>,
+}
+
+impl<'a> Lane<'a> {
+    fn new(commands: mpsc::Receiver<Command>) -> Self {
+        Self {
+            queue: Queue::new(commands),
+            call: None,
+            cores: HashMap::new(),
+            generations: HashMap::new(),
+        }
+    }
+
+    /// Finish the call in flight, then take the next command. Dropping this
+    /// future loses neither.
+    async fn next(&mut self) -> Option<Command> {
+        if let Some(call) = &mut self.call {
+            let (scope, core) = call.await;
+            self.call = None;
+            if let Some(core) = core.filter(|core| core.generation == self.generations[&scope]) {
+                self.cores.insert(scope, core);
+            }
+        }
+        self.queue.next().await
+    }
+
+    /// Drop the idle core of a refreshed scope.
+    fn refresh(&mut self, scope: CatalogScope, generation: u64) {
+        self.generations.insert(scope, generation);
+        self.cores.remove(&scope);
+    }
+
+    /// Take a core of `scope` that knows the markets of `loaded`.
+    fn core(
+        &mut self,
+        venue: Venue,
+        scope: CatalogScope,
+        config: &ProviderConfig,
+        loaded: &LoadedCatalog,
+    ) -> Core {
+        let generation = loaded.snapshot.generation;
+        self.cores.remove(&scope).unwrap_or_else(|| Core {
+            provider: Provider::seeded(venue, scope, config, &loaded.markets),
+            generation,
+        })
+    }
+}
+
+/// Everything one owner thread holds. Its lanes and metadata loads advance side
+/// by side, each on cores of its own.
 struct Acquisition<'a> {
     venue: Venue,
     config: &'a ProviderConfig,
     catalogs: HashMap<CatalogScope, CatalogState>,
-    cores: HashMap<CatalogScope, Provider>,
     loads: Loads<'a>,
-    /// Commands whose load has finished.
-    ready: VecDeque<Command>,
+    /// A core that never loads or calls, for stock's static tables.
+    tables: Option<Provider>,
+    /// Catalog and prepare commands; nothing they do waits for the exchange.
+    queue: Queue,
+    rest: Lane<'a>,
+    statistics: Lane<'a>,
 }
 
 impl<'a> Acquisition<'a> {
+    fn new(
+        venue: Venue,
+        config: &'a ProviderConfig,
+        [catalog, rest, statistics]: [mpsc::Receiver<Command>; 3],
+    ) -> Self {
+        Self {
+            venue,
+            config,
+            catalogs: HashMap::new(),
+            loads: FuturesUnordered::new(),
+            tables: None,
+            queue: Queue::new(catalog),
+            rest: Lane::new(rest),
+            statistics: Lane::new(statistics),
+        }
+    }
+
     /// Return `command` if the loaded catalog can answer it, or park it until a
     /// load finishes. Either way at most one load per scope is in flight.
     fn admit(&mut self, mut command: Command) -> Option<Command> {
         let scope = command.scope();
+        if let Command::Snapshot { request, .. } = &mut command {
+            let tables = static_tables(&mut self.tables, self.venue, self.config);
+            if let Err(error) = request.prepare(self.venue, scope, tables) {
+                command.fail(error);
+                return None;
+            }
+        }
         let ttl = self.config.catalog_ttl();
         let now = Instant::now();
         let state = self.catalogs.entry(scope).or_default();
         let wait = state.needs_load(&command, ttl, now) || state.awaits_listing(&command, ttl, now);
-        if !wait {
-            if state.refresh_due(now) {
-                let core = Provider::new(self.venue, scope, self.config);
-                self.start_load(scope, core);
-            }
-            return Some(command);
+        if !state.loading && (wait || state.refresh_due(now)) {
+            self.start_load(scope);
         }
-        if !state.loading {
-            let core = Provider::new(self.venue, scope, self.config);
-            if let Command::Snapshot { request, .. } = &mut command {
-                if let Err(error) = request.prepare(self.venue, scope, &core) {
-                    command.fail(error);
-                    return None;
-                }
-            }
-            self.start_load(scope, core);
+        if !wait {
+            return Some(command);
         }
         self.state(scope).waiting.push(command);
         None
@@ -543,7 +660,8 @@ impl<'a> Acquisition<'a> {
         self.catalogs.get_mut(&scope).expect("admitted scope")
     }
 
-    fn start_load(&mut self, scope: CatalogScope, core: Provider) {
+    fn start_load(&mut self, scope: CatalogScope) {
+        let core = Provider::new(self.venue, scope, self.config);
         let state = self.state(scope);
         state.loading = true;
         let generation = state
@@ -554,16 +672,16 @@ impl<'a> Acquisition<'a> {
             .push(load_catalog(self.venue, scope, core, generation).boxed_local());
     }
 
-    /// Swap in a loaded catalog together with the core that loaded it, or keep
-    /// the previous pair and retry later. Then release the waiting commands.
+    /// Publish a loaded catalog, or keep the previous one and retry later. Then
+    /// return the waiting commands to their lanes.
     fn finish_load(&mut self, FinishedLoad { scope, result }: FinishedLoad) {
         let venue = self.venue.public_id();
         let ttl = self.config.catalog_ttl();
-        let state = self.state(scope);
+        let state = self.catalogs.get_mut(&scope).expect("admitted scope");
         state.loading = false;
         let waiting = std::mem::take(&mut state.waiting);
-        let (result, core) = match result {
-            Ok((loaded, core)) => {
+        let result = match result {
+            Ok((loaded, provider)) => {
                 if state.failure.take().is_some() && state.loaded.is_some() {
                     tracing::info!("{venue} {scope:?} catalog refresh recovered");
                 }
@@ -573,7 +691,18 @@ impl<'a> Acquisition<'a> {
                     watch.publish(Arc::clone(&snapshot));
                 }
                 state.loaded = Some(loaded);
-                (Ok(snapshot), Some(core))
+                let generation = snapshot.generation;
+                self.rest.refresh(scope, generation);
+                self.statistics.refresh(scope, generation);
+                // The next REST call reuses the connection of this load.
+                self.rest.cores.insert(
+                    scope,
+                    Core {
+                        provider,
+                        generation,
+                    },
+                );
+                Ok(snapshot)
             }
             Err(error) => {
                 let count = state.failure.as_ref().map_or(0, |failure| failure.count);
@@ -588,11 +717,10 @@ impl<'a> Acquisition<'a> {
                     error: error.clone(),
                 });
                 state.refresh_at = Some(Instant::now() + retry.min(MAX_REFRESH_RETRY));
-                (Err(error), None)
+                Err(error)
             }
         };
         let now = Instant::now();
-        let mut ready = Vec::new();
         for command in waiting {
             match (command, &result) {
                 (Command::Catalog { reply, .. }, _) => {
@@ -601,73 +729,84 @@ impl<'a> Acquisition<'a> {
                 (command, Err(error)) if state.needs_load(&command, ttl, now) => {
                     command.fail(error.clone())
                 }
-                (command, _) => ready.push(command),
+                (command, _) => {
+                    let queue = match command {
+                        Command::Snapshot { .. } => &mut self.rest.queue,
+                        Command::Statistics { .. } => &mut self.statistics.queue,
+                        _ => &mut self.queue,
+                    };
+                    queue.ready.push_back(command);
+                }
             }
-        }
-        self.ready.extend(ready);
-        if let Some(core) = core {
-            self.cores.insert(scope, core);
         }
     }
 
-    /// Execute an admitted command. `None` means the service is stopping.
-    async fn run(&mut self, command: Command, stop: &mut watch::Receiver<bool>) -> Option<()> {
+    /// Answer an admitted command, or start its upstream call on its lane.
+    async fn run(&mut self, command: Command) {
         let (venue, config) = (self.venue, self.config);
         let scope = command.scope();
         let state = self.catalogs.get_mut(&scope).expect("admitted scope");
         let loaded = state.loaded.as_ref().expect("admitted catalog");
         let snapshot = Arc::clone(&loaded.snapshot);
-        let core = self
-            .cores
-            .entry(scope)
-            .or_insert_with(|| Provider::seeded(venue, scope, config, &loaded.markets));
-        let mut finished = Vec::new();
-        let loads = &mut self.loads;
         match command {
             Command::Catalog { reply, .. } => {
                 let _ = reply.send(Ok(snapshot));
             }
-            Command::Snapshot {
-                mut request, reply, ..
-            } => {
-                let work = async {
-                    request.prepare(venue, scope, core)?;
-                    fetch_snapshot(venue, core, &snapshot.catalog, snapshot.timestamp, request)
-                        .await
-                };
-                let result = drive(stop, loads, &mut finished, work).await?;
-                // Stock turns every failed call into an error and stays usable.
-                // A panic that escapes it leaves a core in an unknown state.
-                if result.is_err() {
-                    self.cores.remove(&scope);
-                }
-                let _ = reply.send(result.unwrap_or_else(|panic| {
-                    Err(ExchangeError::UpstreamRequest(format!(
-                        "{} CCXT snapshot panicked: {panic}",
-                        venue.public_id()
-                    )))
-                }));
+            Command::Snapshot { request, reply, .. } => {
+                let mut core = self.rest.core(venue, scope, config, loaded);
+                self.rest.call = Some(
+                    async move {
+                        let result = catch_panic(fetch_snapshot(
+                            venue,
+                            &mut core.provider,
+                            &snapshot.catalog,
+                            snapshot.timestamp,
+                            request,
+                        ))
+                        .await;
+                        let core = result.is_ok().then_some(core);
+                        let _ = reply.send(result.unwrap_or_else(|panic| {
+                            Err(ExchangeError::UpstreamRequest(format!(
+                                "{} CCXT snapshot panicked: {panic}",
+                                venue.public_id()
+                            )))
+                        }));
+                        (scope, core)
+                    }
+                    .boxed_local(),
+                );
             }
             Command::Statistics { params, reply, .. } => {
-                let work = fetch_statistics(venue, core, &snapshot, &params);
-                let mut result = drive(stop, loads, &mut finished, work).await?;
-                if result.is_err() {
-                    self.cores.remove(&scope);
-                }
-                if let (Ok(Ok(statistics)), Some(failure)) = (&mut result, &state.failure) {
-                    // Values are current, but the market list may not be.
-                    statistics.complete_catalogs.clear();
-                    statistics.source_failures.push(statistics::failure(
-                        statistics_profile::catalog_source(venue),
-                        &failure.error,
-                    ));
-                }
-                let _ = reply.send(result.unwrap_or_else(|panic| {
-                    Err(ExchangeError::UpstreamRequest(format!(
-                        "{} CCXT statistics panicked: {panic}",
-                        venue.public_id()
-                    )))
-                }));
+                let failure = state.failure.as_ref().map(|failure| failure.error.clone());
+                let mut core = self.statistics.core(venue, scope, config, loaded);
+                self.statistics.call = Some(
+                    async move {
+                        let mut result = catch_panic(fetch_statistics(
+                            venue,
+                            &mut core.provider,
+                            &snapshot,
+                            &params,
+                        ))
+                        .await;
+                        let core = result.is_ok().then_some(core);
+                        if let (Ok(Ok(statistics)), Some(error)) = (&mut result, &failure) {
+                            // Values are current, but the market list may not be.
+                            statistics.complete_catalogs.clear();
+                            statistics.source_failures.push(statistics::failure(
+                                statistics_profile::catalog_source(venue),
+                                error,
+                            ));
+                        }
+                        let _ = reply.send(result.unwrap_or_else(|panic| {
+                            Err(ExchangeError::UpstreamRequest(format!(
+                                "{} CCXT statistics panicked: {panic}",
+                                venue.public_id()
+                            )))
+                        }));
+                        (scope, core)
+                    }
+                    .boxed_local(),
+                );
             }
             Command::PrepareLive {
                 channel,
@@ -680,9 +819,10 @@ impl<'a> Acquisition<'a> {
                     RealtimeChannel::OrderBook | RealtimeChannel::Liquidations
                 )
                 .then(|| state.watch(&snapshot));
-                let work = async {
+                let tables = static_tables(&mut self.tables, venue, config);
+                let result = catch_panic(async {
                     let mut prepared =
-                        prepare_live(venue, channel, topic, snapshot, core, config).await?;
+                        prepare_live(venue, channel, topic, snapshot, tables, config).await?;
                     if let Some(watch) = watch {
                         let spec = Arc::get_mut(&mut prepared.spec).expect("unpublished live plan");
                         if channel == RealtimeChannel::OrderBook {
@@ -694,8 +834,8 @@ impl<'a> Acquisition<'a> {
                         }
                     }
                     Ok(prepared)
-                };
-                let result = drive(stop, loads, &mut finished, work).await?;
+                })
+                .await;
                 let _ = reply.send(
                     result.unwrap_or_else(|panic| Err(ExchangeError::UpstreamRequest(panic))),
                 );
@@ -704,38 +844,29 @@ impl<'a> Acquisition<'a> {
                 let policy =
                     statistics_profile::live_statistics(venue).expect("qualified statistics feed");
                 let watch = state.watch(&snapshot);
-                let work = policy.feed.prepare(snapshot, config, watch);
-                let result = drive(stop, loads, &mut finished, work).await?;
+                let result = catch_panic(policy.feed.prepare(snapshot, config, watch)).await;
                 let _ = reply.send(
                     result.unwrap_or_else(|panic| Err(ExchangeError::UpstreamRequest(panic))),
                 );
             }
         }
-        for load in finished {
-            self.finish_load(load);
-        }
-        Some(())
     }
 }
 
-/// Run one command while metadata loads advance beside it. A panic is returned
-/// as its message; `None` means the service is stopping.
-async fn drive<T>(
-    stop: &mut watch::Receiver<bool>,
-    loads: &mut Loads<'_>,
-    finished: &mut Vec<FinishedLoad>,
-    work: impl Future<Output = T>,
-) -> Option<Result<T, String>> {
-    let work = std::panic::AssertUnwindSafe(work).catch_unwind();
-    tokio::pin!(work);
-    loop {
-        tokio::select! {
-            biased;
-            _ = stop.changed() => return None,
-            result = &mut work => return Some(result.map_err(panic_message)),
-            Some(load) = loads.next() => finished.push(load),
-        }
-    }
+fn static_tables<'t>(
+    tables: &'t mut Option<Provider>,
+    venue: Venue,
+    config: &ProviderConfig,
+) -> &'t Provider {
+    tables.get_or_insert_with(|| Provider::new(venue, CatalogScope::Default, config))
+}
+
+/// The output of `work`, or the message of a panic that escaped it.
+async fn catch_panic<T>(work: impl Future<Output = T>) -> Result<T, String> {
+    std::panic::AssertUnwindSafe(work)
+        .catch_unwind()
+        .await
+        .map_err(panic_message)
 }
 
 async fn load_catalog(
@@ -773,16 +904,12 @@ async fn load_catalog(
         };
         Ok((loaded, core))
     };
-    let result = std::panic::AssertUnwindSafe(load)
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|panic| {
-            Err(ExchangeError::UpstreamRequest(format!(
-                "{} CCXT provider panicked while loading {scope:?}: {}",
-                venue.public_id(),
-                panic_message(panic)
-            )))
-        });
+    let result = catch_panic(load).await.unwrap_or_else(|panic| {
+        Err(ExchangeError::UpstreamRequest(format!(
+            "{} CCXT provider panicked while loading {scope:?}: {panic}",
+            venue.public_id()
+        )))
+    });
     FinishedLoad { scope, result }
 }
 
