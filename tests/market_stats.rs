@@ -469,8 +469,8 @@ async fn hyperliquid_mixed_primary_and_hip3_scopes_share_http_and_ws_acquisition
     .await;
     assert_eq!(
         mock.primary_calls(),
-        2,
-        "all DEX projections share metadata and one ticker poll"
+        1,
+        "all DEX projections share the catalog's own load"
     );
     let selected_request = json!({"marketIds":[xyz_id],"fields":["markPrice"]});
     let mut selected_socket = stats_socket(&url).await;
@@ -561,11 +561,11 @@ async fn hyperliquid_mixed_primary_and_hip3_scopes_share_http_and_ws_acquisition
     up_server.await.unwrap();
 }
 
-/// Production reuses Hyperliquid metadata for minutes. A statistics poll must
-/// still observe fresh values without reloading it; catalog membership (here a
-/// new listing) follows the next metadata load instead of the next poll.
+/// Hyperliquid's values arrive with its catalog. A statistics poll is therefore
+/// one catalog load, also within the catalog's TTL: fresh values, new listings,
+/// and no request that only one of the two would use.
 #[tokio::test]
-async fn hyperliquid_statistics_polls_reuse_metadata_within_its_ttl() {
+async fn hyperliquid_statistics_polls_are_catalog_loads() {
     let (mock, upstream, up_stop, up_server) = hyperliquid_server().await;
     let mut config = disabled_config(2_000);
     config.hyperliquid_base_url = upstream;
@@ -590,8 +590,8 @@ async fn hyperliquid_statistics_polls_reuse_metadata_within_its_ttl() {
     );
     assert_eq!(
         mock.primary_calls(),
-        2,
-        "one metadata load and one ticker poll"
+        1,
+        "the catalog load already brought the values"
     );
 
     {
@@ -610,17 +610,13 @@ async fn hyperliquid_statistics_polls_reuse_metadata_within_its_ttl() {
     assert_eq!(delta["removedMarketIds"], json!([]));
     assert_eq!(
         view.markets[&btc]["fields"]["markPrice"]["value"]["amount"], "61000",
-        "values come from the poll, not from the retained metadata"
+        "a poll must not repeat the values it already delivered"
     );
     assert!(
-        !view.markets.contains_key(&native_id("NEW")),
-        "membership follows the metadata load, not the statistics poll"
+        view.markets.contains_key(&native_id("NEW")),
+        "a listing is observed with the values"
     );
-    assert_eq!(
-        mock.primary_calls(),
-        3,
-        "a poll must not reload metadata that is still within its TTL"
-    );
+    assert_eq!(mock.primary_calls(), 2, "one load per poll");
 
     ws_unsubscribe(&mut socket, &view.topic).await;
     ws_disconnect(socket).await;
@@ -1173,15 +1169,26 @@ fn stats_command(op: &str, request: &Value) -> Value {
 }
 
 async fn ws_frame(socket: &mut StatsSocket) -> Option<Result<WsMessage, WsError>> {
-    tokio::time::timeout(Duration::from_secs(5), socket.next())
+    ws_frame_within(socket, Duration::from_secs(5)).await
+}
+
+async fn ws_frame_within(
+    socket: &mut StatsSocket,
+    limit: Duration,
+) -> Option<Result<WsMessage, WsError>> {
+    tokio::time::timeout(limit, socket.next())
         .await
         .expect("timed out waiting for websocket frame")
 }
 
 // Never skip an application message: acknowledgement ordering is part of the protocol.
 async fn ws_next(socket: &mut StatsSocket) -> Value {
+    ws_next_within(socket, Duration::from_secs(5)).await
+}
+
+async fn ws_next_within(socket: &mut StatsSocket, limit: Duration) -> Value {
     loop {
-        match ws_frame(socket)
+        match ws_frame_within(socket, limit)
             .await
             .expect("socket closed before expected message")
             .unwrap()
@@ -1330,6 +1337,23 @@ async fn ws_delta(socket: &mut StatsSocket, view: &mut StatsView) -> Value {
     message
 }
 
+/// Apply deltas until `done`; returns the last one. A catalog change is seen one
+/// poll after the values: the poll that notices starts the reload behind itself.
+/// A poll that changes nothing sends no delta, so the wait spans several.
+async fn ws_until(
+    socket: &mut StatsSocket,
+    view: &mut StatsView,
+    done: impl Fn(&StatsView) -> bool,
+) -> Value {
+    loop {
+        let delta = ws_next_within(socket, Duration::from_secs(100)).await;
+        assert!(view.apply_delta(&delta), "broken revision chain: {delta}");
+        if done(view) {
+            return delta;
+        }
+    }
+}
+
 /// Locate the delta update for one market id (rows are sorted by opaque ID, so
 /// callers must not assume a fixed position).
 fn ws_update<'a>(delta: &'a Value, market_id: &str) -> &'a Value {
@@ -1456,7 +1480,12 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
         "duplicate subscribe or socket teardown leaked demand"
     );
 
-    mock.primary.write().await.body[1][2]["funding"] = json!("-0.25");
+    let gate = Arc::new(Semaphore::new(0));
+    {
+        let mut primary = mock.primary.write().await;
+        primary.body[1][2]["funding"] = json!("-0.25");
+        primary.barrier = Some(gate.clone());
+    }
     let mut renewed_all_socket = stats_socket(&url).await;
     ws_send(&mut btc_socket, stats_command("subscribe", &btc_request)).await;
     ws_send(
@@ -1464,13 +1493,21 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
         stats_command("subscribe", &all_request),
     )
     .await;
-    let renewed = ws_initial(&mut btc_socket).await;
-    let renewed_all = ws_initial(&mut renewed_all_socket).await;
+    let mut renewed = ws_initial(&mut btc_socket).await;
+    let mut renewed_all = ws_initial(&mut renewed_all_socket).await;
     assert_ne!(renewed.generation, selected.generation);
-    assert_eq!(
-        renewed.markets[&btc]["fields"]["funding"]["value"]["rate"],
-        "-0.25"
-    );
+    // The source takes longer than a returning viewer is made to wait, so the
+    // last values come first, as what they are, and the new ones follow.
+    let last = &renewed.markets[&btc]["fields"]["funding"];
+    assert_eq!(last["state"], "stale");
+    assert_eq!(last["value"]["rate"], "-0.0000125");
+    gate.add_permits(64);
+    let fresh = |view: &StatsView| {
+        let funding = &view.markets[&btc]["fields"]["funding"];
+        funding["state"] == "available" && funding["value"]["rate"] == "-0.25"
+    };
+    ws_until(&mut btc_socket, &mut renewed, fresh).await;
+    ws_until(&mut renewed_all_socket, &mut renewed_all, fresh).await;
     assert_eq!(renewed.markets[&btc], renewed_all.markets[&btc]);
     assert!(
         mock.primary_calls() > settled,

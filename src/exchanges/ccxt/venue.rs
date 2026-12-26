@@ -64,6 +64,11 @@ impl Venue {
         }
     }
 
+    /// Acquisition profiles loaded at start, in this order.
+    pub(super) fn prewarm(self) -> &'static [CatalogScope] {
+        super::venues::dispatch!(self, exchange => exchange::PREWARM)
+    }
+
     pub(super) fn scope(self, scope: CatalogScope) -> Result<CatalogScope, ExchangeError> {
         super::venues::dispatch!(self, exchange => exchange::scope(scope))
     }
@@ -87,6 +92,9 @@ pub enum CatalogScope {
 pub(super) struct ProviderConfig {
     value: Value,
     catalog_ttl: std::time::Duration,
+    /// The stock rate limiter of the exchange. Every REST provider made from
+    /// this configuration, or from a clone of it, draws from this one budget.
+    throttle: ccxt::exchange::ThrottleHandle,
 }
 
 impl ProviderConfig {
@@ -108,10 +116,14 @@ impl ProviderConfig {
         if catalog_ttl.is_zero() {
             return Err(ExchangeError::Internal("invalid CCXT catalog TTL".into()));
         }
-        Ok(Self { value, catalog_ttl })
+        Ok(Self {
+            value,
+            catalog_ttl,
+            throttle: Default::default(),
+        })
     }
 
-    /// Age at which this venue's loaded metadata is reloaded on demand.
+    /// Age at which a request starts a reload of this venue's metadata.
     pub(super) fn catalog_ttl(&self) -> std::time::Duration {
         self.catalog_ttl
     }
@@ -142,7 +154,7 @@ impl ProviderConfig {
 }
 
 mod provider;
-pub(super) use provider::{exchange_error, Provider};
+pub(super) use provider::{exchange_error, rate_limited, Provider};
 
 #[cfg(test)]
 mod tests;

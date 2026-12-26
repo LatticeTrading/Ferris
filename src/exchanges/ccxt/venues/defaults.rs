@@ -30,6 +30,9 @@ pub(in crate::exchanges::ccxt) fn catalog_ttl(_config: &Config) -> std::time::Du
     std::time::Duration::from_secs(30)
 }
 
+/// Profiles loaded at start: what clients ask for first, no more.
+pub(in crate::exchanges::ccxt) const PREWARM: &[CatalogScope] = &[CatalogScope::Default];
+
 /// Default interpretation, deliberately shared by every existing venue.
 /// A venue with a justified exception can wrap/replace this function locally;
 /// it receives the loaded market (including raw unified fields) and its info.

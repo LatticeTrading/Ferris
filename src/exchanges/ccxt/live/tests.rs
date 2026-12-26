@@ -1,5 +1,6 @@
 mod books;
 mod catalog;
+pub(in crate::exchanges::ccxt) use catalog::provider_config;
 mod liquidations;
 
 use super::*;

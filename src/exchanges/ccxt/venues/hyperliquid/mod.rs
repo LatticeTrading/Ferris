@@ -77,7 +77,11 @@ pub(in crate::exchanges::ccxt) fn scope(
     scope: CatalogScope,
 ) -> Result<CatalogScope, ExchangeError> {
     match scope {
-        CatalogScope::Default | CatalogScope::Spot | CatalogScope::Linear => Ok(scope),
+        // One load serves every product. A profile each would repeat the
+        // requests, and the statistics poll once more, on the shared budget.
+        CatalogScope::Default | CatalogScope::Spot | CatalogScope::Linear => {
+            Ok(CatalogScope::Default)
+        }
         _ => Err(scope_error(Venue::Hyperliquid, scope)),
     }
 }
@@ -85,12 +89,7 @@ pub(in crate::exchanges::ccxt) fn scope(
 pub(in crate::exchanges::ccxt) fn market_types(
     scope: CatalogScope,
 ) -> Option<&'static [&'static str]> {
-    match scope {
-        CatalogScope::Default => Some(&["swap", "spot", "hip3"]),
-        CatalogScope::Spot => Some(&["spot"]),
-        CatalogScope::Linear => Some(&["swap", "hip3"]),
-        _ => None,
-    }
+    (scope == CatalogScope::Default).then_some(&["swap", "spot", "hip3"])
 }
 
 pub(in crate::exchanges::ccxt) fn identity(
@@ -185,7 +184,7 @@ fn hyperliquid_spot_index(raw_info: &JsonValue) -> Option<String> {
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, category, data_default, display_quote, trading_metadata,
+    catalog_default, category, data_default, display_quote, trading_metadata, PREWARM,
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

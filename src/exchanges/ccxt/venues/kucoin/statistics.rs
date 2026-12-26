@@ -2,7 +2,8 @@
 //! endpoints, so the shared acquisition issues one call per product family.
 use crate::{
     exchanges::ccxt::{
-        catalog::{Catalog, CatalogMarket},
+        catalog::CatalogMarket,
+        owner::CatalogSnapshot,
         statistics::{
             acquisition::{finish, run_call, Acquired},
             fields::{
@@ -37,7 +38,7 @@ use crate::models::UnifiedMarketType::{Future, Perp, Spot};
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     scope: CatalogScope,
-    _catalog: &Catalog,
+    _snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,

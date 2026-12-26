@@ -9,7 +9,8 @@ use tokio::time::Instant;
 use crate::{
     exchanges::{
         ccxt::{
-            catalog::{Catalog, CatalogMarket},
+            catalog::CatalogMarket,
+            owner::CatalogSnapshot,
             statistics::{
                 acquisition::{acquire_tickers, Acquired},
                 fields::{
@@ -37,7 +38,7 @@ const LIGHTER_TICKERS: &str = "lighterxyz:ccxt:fetchTickers";
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     _scope: CatalogScope,
-    _catalog: &Catalog,
+    _snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,

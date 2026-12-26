@@ -1343,4 +1343,4 @@ fn stopped() -> ExchangeError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

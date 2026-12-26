@@ -3,7 +3,8 @@
 //! second time for OI or fan out by symbol.
 use crate::{
     exchanges::ccxt::{
-        catalog::{Catalog, CatalogMarket},
+        catalog::CatalogMarket,
+        owner::CatalogSnapshot,
         statistics::{
             acquisition::{acquire_tickers, finish, run_call, Acquired},
             fields::{
@@ -54,7 +55,7 @@ const CONTRACTS: &str = "nado:ccxt:fetchFundingRates";
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     _: CatalogScope,
-    _: &Catalog,
+    _: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,

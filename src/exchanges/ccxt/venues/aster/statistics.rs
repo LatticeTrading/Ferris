@@ -9,7 +9,8 @@ use tokio::time::Instant;
 use crate::{
     exchanges::{
         ccxt::{
-            catalog::{Catalog, CatalogMarket},
+            catalog::CatalogMarket,
+            owner::CatalogSnapshot,
             statistics::{
                 acquisition::{finish, finish_intervals, run_call, Acquired},
                 failure,
@@ -37,7 +38,7 @@ const ASTER_INTERVALS: &str = "aster:ccxt:fetchFundingIntervals";
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     scope: CatalogScope,
-    _catalog: &Catalog,
+    _snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,

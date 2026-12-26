@@ -480,7 +480,6 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     let failed = super::ws_delta(&mut all_socket, &mut all).await;
     super::ws_delta(&mut selected_socket, &mut selected).await;
     assert_eq!(failed["removedMarketIds"], json!([]));
-    assert_eq!(all.coverage["enumerationComplete"], false);
     assert_eq!(
         selected.markets[&btc]["fields"]["volume24h"]["state"],
         "stale"
@@ -496,12 +495,18 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     super::assert_ws_matches_http(&client, &base, &all).await;
     super::assert_ws_matches_http(&client, &base, &selected).await;
 
+    // The catalog is retained too, but no longer vouched for.
+    let unproven = |view: &super::StatsView| view.coverage["enumerationComplete"] == false;
+    super::ws_until(&mut all_socket, &mut all, unproven).await;
+    super::ws_until(&mut selected_socket, &mut selected, unproven).await;
+    assert!(failure(&all.coverage, "upstream-failure"));
+    assert_eq!(all.markets.len(), 2);
+
     // Recovery and an authoritative removal.
     mock.markets(markets()).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    super::ws_delta(&mut all_socket, &mut all).await;
-    super::ws_delta(&mut selected_socket, &mut selected).await;
-    assert_eq!(all.coverage["enumerationComplete"], true);
+    let proven = |view: &super::StatsView| view.coverage["enumerationComplete"] == true;
+    super::ws_until(&mut all_socket, &mut all, proven).await;
+    super::ws_until(&mut selected_socket, &mut selected, proven).await;
     assert_eq!(
         selected.markets[&btc]["fields"]["volume24h"]["state"],
         "available"
@@ -509,10 +514,10 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     mock.markets(vec![market("ALT-USD", "ALT", "USD")]).await;
     super::after_receipt(&all.markets[&id("ALT-USD")]["fields"]["funding"]["receivedTimestamp"])
         .await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let removed = super::ws_delta(&mut selected_socket, &mut selected).await;
-    super::ws_delta(&mut all_socket, &mut all).await;
+    let gone = |view: &super::StatsView| !view.markets.contains_key(&btc);
+    let removed = super::ws_until(&mut selected_socket, &mut selected, gone).await;
     assert_eq!(removed["removedMarketIds"], json!([btc]));
+    super::ws_until(&mut all_socket, &mut all, gone).await;
     assert!(selected.markets.is_empty());
     super::stats_http(&client, &base, selected_request, StatusCode::BAD_REQUEST).await;
     super::ws_unsubscribe(&mut selected_socket, &selected.topic).await;

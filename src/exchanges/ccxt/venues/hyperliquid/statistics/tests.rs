@@ -1,8 +1,11 @@
 use super::*;
 use crate::{
-    exchanges::ccxt::statistics::{
-        build_fields,
-        test_support::{entry, sources, ticker},
+    exchanges::ccxt::{
+        statistics::{
+            build_fields,
+            test_support::{entry, sources, ticker},
+        },
+        venue::Venue,
     },
     models::MarketStatsFieldState,
 };
@@ -25,7 +28,7 @@ fn hyperliquid_never_synthesizes_last_price_and_keeps_quote_only_volume() {
         Some(false),
         serde_json::json!({}),
     );
-    let src = sources(Some(&value), &catalog, HYPERLIQUID_TICKERS);
+    let src = sources(Some(&value), &catalog, HYPERLIQUID_LOAD);
     let (fields, _) = build_fields(Venue::Hyperliquid, &catalog, &src, true);
     assert_eq!(
         fields[&MarketStatsFieldName::LastPrice].state,
@@ -77,7 +80,7 @@ fn hip3_markets_use_the_combined_ticker_source() {
         "dayNtlVlm": "1000",
         "openInterest": "10"
     }));
-    let src = sources(Some(&value), &catalog, HYPERLIQUID_TICKERS);
+    let src = sources(Some(&value), &catalog, HYPERLIQUID_LOAD);
     let (fields, _) = build_fields(Venue::Hyperliquid, &catalog, &src, true);
     let MarketStatsValue::Price(price) = fields[&MarketStatsFieldName::MarkPrice]
         .value

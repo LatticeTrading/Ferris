@@ -8,6 +8,9 @@ use serde_json::json;
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+#[path = "support/offline.rs"]
+mod offline;
+
 // Keep the real executable's signal path covered: a stalled stock request must
 // not hold Axum's graceful drain open while owner cancellation waits behind it.
 #[tokio::test]
@@ -32,9 +35,7 @@ async fn sigterm_cancels_pending_acquisition_and_closes_websockets() {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = reserved.local_addr().unwrap();
         drop(reserved);
-        let child = Command::new(env!("CARGO_BIN_EXE_ferris-market-data-backend"))
-            .env("HOST", "127.0.0.1")
-            .env("PORT", addr.port().to_string())
+        let child = offline::backend(addr.port())
             .env("HYPERLIQUID_BASE_URL", format!("http://{upstream_addr}"))
             .env("REQUEST_TIMEOUT_MS", "60000")
             .spawn()

@@ -113,16 +113,18 @@ pub(in crate::exchanges::ccxt) fn aliases(
 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 
-pub(in crate::exchanges::ccxt) fn rest_provider(config: Option<ccxt::Value>) -> ccxt::Extended {
+pub(in crate::exchanges::ccxt) fn rest_core(
+    config: Option<ccxt::Value>,
+) -> ccxt::exchanges::extended::ExtendedCore {
     let mut core = ccxt::exchanges::extended::ExtendedCore::new(config);
     // Extended rejects a missing User-Agent; 4.5.85 ignores its config key.
     core.exchange.userAgent = ccxt::Value::from("Ferris/1.0");
-    ccxt::Extended::from_core(core)
+    core
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
     catalog_default, catalog_ttl, configure, data_default, market_types, raw_symbol,
-    trading_metadata,
+    trading_metadata, PREWARM,
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

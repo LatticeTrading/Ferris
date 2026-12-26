@@ -1,4 +1,4 @@
-use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
+use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum::{
@@ -23,7 +23,7 @@ use ferris_market_data_backend::{
     web::{self, AppState},
 };
 use tokio::signal;
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 use tracing::{info, Level};
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -32,6 +32,9 @@ use tracing_subscriber::{fmt, EnvFilter};
 // cheaper under mimalloc than under glibc malloc.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Browsers cap this themselves (Chromium at two hours).
+const PREFLIGHT_MAX_AGE: Duration = Duration::from_secs(7_200);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -46,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to bind tcp listener")?;
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
+    ccxt.prewarm();
     let phoenix = Arc::new(PhoenixExchange::new().context("failed to start Phoenix adapter")?);
     let perpl = Arc::new(PerplExchange::new().context("failed to start Perpl adapter")?);
     let txflow = Arc::new(TxflowExchange::new().context("failed to start TxFlow adapter")?);
@@ -82,6 +86,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/fetchMarkets", post(web::fetch_markets))
         .route("/v1/fetchMarketStats", post(web::fetch_market_stats))
         .route("/v1/capabilities", get(web::capabilities))
+        // Routes below this layer are not compressed: `/v1/ws` is an upgrade.
+        .layer(CompressionLayer::new())
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
         .merge(defillama::router(defillama))
@@ -89,7 +95,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .layer(TraceLayer::new_for_http())
-        .layer(CorsLayer::permissive());
+        // Every JSON POST from a browser is preflighted. Without a lifetime the
+        // answer is forgotten within seconds and each poll pays a round trip.
+        .layer(CorsLayer::permissive().max_age(PREFLIGHT_MAX_AGE));
 
     info!(
         host = %config.host,

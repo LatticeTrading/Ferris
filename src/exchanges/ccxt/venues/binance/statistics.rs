@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use crate::{
     exchanges::ccxt::{
         catalog::{Catalog, CatalogMarket},
+        owner::CatalogSnapshot,
         statistics::{
             acquisition::{finish, finish_intervals, run_call, Acquired},
             failure, failure_reason,
@@ -38,11 +39,12 @@ const BINANCE_OI: &str = "binance:ccxt:fetchOpenInterest";
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     scope: CatalogScope,
-    catalog: &Catalog,
+    snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,
 ) {
+    let catalog = &snapshot.catalog;
     let venue = Venue::Binance;
     if params.include_bulk {
         let tickers = run_call(

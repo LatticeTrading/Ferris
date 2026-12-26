@@ -1,22 +1,29 @@
-//! Hyperliquid statistics: stock acquisition and native field semantics.
+//! Hyperliquid statistics: native field semantics over the catalog's own load.
+//!
+//! Stock `fetchTickers` repeats `fetchMarkets` request for request, and a
+//! market's `info` already holds its live context (mark, oracle, funding, open
+//! interest, volume). So the values are read from the loaded catalog, under the
+//! receipt of the load that brought them, and nothing is asked twice.
 
-use ccxt::value::get_value_k;
+use ccxt::{value::get_value_k, Value};
 use serde_json::{json, Map, Value as JsonValue};
 use tokio::time::Instant;
 
 use crate::{
     exchanges::ccxt::{
-        catalog::{Catalog, CatalogMarket},
+        catalog::CatalogMarket,
+        owner::CatalogSnapshot,
         statistics::{
-            acquisition::{acquire_tickers, Acquired},
+            acquisition::Acquired,
             fields::{
                 funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
                 price_field, volume_field,
             },
             scalars::{exchange_time, nonneg_number},
+            Receipt,
         },
         statistics_profile::Profile,
-        venue::{CatalogScope, Provider, Venue},
+        venue::{CatalogScope, Provider},
     },
     models::{
         FetchMarketStatsParams, FundingKind, FundingRateUnit, MarketStatsField,
@@ -25,25 +32,35 @@ use crate::{
     },
 };
 
-const HYPERLIQUID_TICKERS: &str = "hyperliquid:ccxt:fetchTickers";
+const HYPERLIQUID_LOAD: &str = "hyperliquid:ccxt:loadMarkets";
 
 pub(in crate::exchanges::ccxt) async fn acquire(
-    provider: &mut Provider,
+    _provider: &mut Provider,
     _scope: CatalogScope,
-    _catalog: &Catalog,
+    snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
-    failures: &mut Vec<MarketStatsSourceFailure>,
+    _failures: &mut Vec<MarketStatsSourceFailure>,
 ) {
     if params.include_bulk {
-        acquire_tickers(
-            Venue::Hyperliquid,
-            HYPERLIQUID_TICKERS,
-            provider,
-            acquired,
-            failures,
-        )
-        .await;
+        let rows = snapshot
+            .catalog
+            .entries()
+            .iter()
+            .map(|entry| {
+                let ticker = json!({"symbol": entry.ccxt_symbol, "info": entry.raw["info"]});
+                (entry.ccxt_symbol.clone(), Value::from_json(&ticker))
+            })
+            .collect();
+        acquired.rows.insert(HYPERLIQUID_LOAD, Ok(rows));
+        acquired.receipts.insert(
+            HYPERLIQUID_LOAD,
+            Receipt {
+                at: snapshot.received_at,
+                wall: snapshot.timestamp,
+            },
+        );
+        acquired.any_bulk_ok = true;
     }
 }
 
@@ -54,7 +71,7 @@ pub(in crate::exchanges::ccxt) fn observe(
 ) -> (MarketStatsField, Option<Instant>) {
     let base = entry.market.base.as_str();
     let quote = entry.market.quote.as_str();
-    let source = HYPERLIQUID_TICKERS;
+    let source = HYPERLIQUID_LOAD;
     let ticker = data.row(source, entry);
     match name {
         MarketStatsFieldName::Funding => funding_field(
@@ -138,7 +155,7 @@ pub(in crate::exchanges::ccxt) fn observe(
 use crate::models::UnifiedMarketType::{Perp, Spot};
 
 pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
-    catalog_source: "hyperliquid:ccxt:loadMarkets",
+    catalog_source: HYPERLIQUID_LOAD,
     products: &[Spot, Perp],
     unsupported: &[
         (
@@ -167,41 +184,36 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
 };
 
 pub(in crate::exchanges::ccxt) fn catalog_products(
-    scope: CatalogScope,
+    _scope: CatalogScope,
 ) -> &'static [UnifiedMarketType] {
-    match scope {
-        CatalogScope::Spot => &[Spot],
-        CatalogScope::Linear => &[Perp],
-        _ => &[Perp, Spot],
-    }
+    &[Perp, Spot]
 }
 
 pub(in crate::exchanges::ccxt) fn normalize(
-    scope: CatalogScope,
-    _product: Option<UnifiedMarketType>,
+    _scope: CatalogScope,
+    product: Option<UnifiedMarketType>,
     selectors: &Map<String, JsonValue>,
 ) -> JsonValue {
+    let selects = |name| {
+        ["category", "subType"]
+            .iter()
+            .any(|key| selectors.get(*key).and_then(JsonValue::as_str) == Some(name))
+    };
     let mut params = json!({});
     if let Some(dex) = selectors.get("dex") {
         params["dex"] = dex.clone();
     }
-    if scope == CatalogScope::Spot {
+    if product == Some(Spot) || selects("spot") {
         params["type"] = json!("spot");
-    }
-    if scope == CatalogScope::Linear {
+    } else if product == Some(Perp) || selects("linear") {
         params["type"] = json!("swap");
     }
     params
 }
 
-pub(in crate::exchanges::ccxt) fn acquisition_params(params: &JsonValue) -> JsonValue {
-    // DEX selection is a projection; all scopes share the combined ticker poll.
-    let mut params = params.clone();
-    params
-        .as_object_mut()
-        .expect("normalized statistics params")
-        .remove("dex");
-    params
+pub(in crate::exchanges::ccxt) fn acquisition_params(_params: &JsonValue) -> JsonValue {
+    // Product and DEX selection are projections of the one shared load.
+    json!({})
 }
 
 pub(in crate::exchanges::ccxt) fn selection_matches(
@@ -211,7 +223,12 @@ pub(in crate::exchanges::ccxt) fn selection_matches(
     _native_id: &str,
     params: &JsonValue,
 ) -> bool {
+    let requested = params.get("type").and_then(JsonValue::as_str);
     category.is_none()
+        && match product {
+            UnifiedMarketType::Perp => requested != Some("spot"),
+            _ => requested != Some("swap"),
+        }
         && match (product, params.get("dex").and_then(JsonValue::as_str)) {
             (UnifiedMarketType::Perp, Some(requested)) => dex == Some(requested),
             (UnifiedMarketType::Perp, None) => dex.is_some(),

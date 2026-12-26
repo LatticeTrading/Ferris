@@ -401,10 +401,14 @@ async fn aster_http_ws_share_acquisition_and_revise_deltas() {
     let mut catalog = catalog();
     catalog[0]["status"] = json!("SETTLING");
     mock.catalog(catalog).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let removed = super::ws_delta(&mut all_socket, &mut all).await;
-    super::ws_delta(&mut selected_socket, &mut selected).await;
+    let gone = |view: &super::StatsView| !view.markets.contains_key(&btc);
+    let removed = super::ws_until(&mut all_socket, &mut all, gone).await;
     assert_eq!(removed["removedMarketIds"], json!([btc]));
+    // A selection keeps naming it, as inactive.
+    super::ws_until(&mut selected_socket, &mut selected, |view| {
+        view.markets[&btc]["active"] == false
+    })
+    .await;
 
     super::ws_unsubscribe(&mut selected_socket, &selected.topic).await;
     super::ws_unsubscribe(&mut all_socket, &all.topic).await;

@@ -503,6 +503,12 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
         );
         assert_eq!(extended[channel]["supportedProducts"], json!(["perp"]));
     }
+    // A client may ask for a book's changes, and only a book's.
+    assert_eq!(
+        extended["orderbook"]["updateModes"],
+        json!(["snapshot", "delta"])
+    );
+    assert_eq!(extended["trades"].get("updateModes"), None);
     assert!(extended["orderbook"]["message"]
         .as_str()
         .unwrap()

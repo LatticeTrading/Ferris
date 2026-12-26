@@ -24,6 +24,7 @@ fn snapshot(generation: u64, ids: &[u64]) -> Arc<CatalogSnapshot> {
         venue: Venue::Lighter,
         scope: CatalogScope::Default,
         catalog: Catalog::from_markets(Venue::Lighter, markets, 4).unwrap(),
+        received_at: tokio::time::Instant::now(),
         timestamp: 0,
         generation,
     })
@@ -57,7 +58,7 @@ fn config() -> Config {
     }
 }
 
-pub(super) fn provider_config(venue: Venue) -> ProviderConfig {
+pub(in crate::exchanges::ccxt) fn provider_config(venue: Venue) -> ProviderConfig {
     ProviderConfig::new(venue, &config()).unwrap()
 }
 

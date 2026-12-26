@@ -233,7 +233,7 @@ impl MarketDataExchange for FakeExchange {
     async fn fetch_markets(
         &self,
         _: FetchMarketsParams,
-    ) -> Result<Vec<UnifiedMarket>, ExchangeError> {
+    ) -> Result<crate::models::MarketCatalog, ExchangeError> {
         panic!("statistics identity must come from the bulk source snapshot")
     }
 }
@@ -884,5 +884,99 @@ async fn market_stats_failed_poll_publishes_original_receipt_then_recovers_at_ne
     assert!(recovered.coverage.enumeration_complete);
     assert!(recovered.coverage.source_failures.is_empty());
     assert_eq!(source.calls(), 3);
+    ready(coordinator.shutdown()).await;
+}
+
+async fn abandoned(source: &mut SourceController, coordinator: &MarketStatsCoordinator) -> Instant {
+    let origin = Instant::now();
+    let subscription = subscribe_initial(coordinator, source).await;
+    coordinator.unsubscribe_by_key(&subscription.key).await;
+    origin
+}
+
+#[tokio::test(start_paused = true)]
+async fn market_stats_a_slow_source_gives_a_returning_viewer_the_last_values_as_stale() {
+    let (coordinator, mut source) = fixture();
+    let origin = abandoned(&mut source, &coordinator).await;
+    advance_to(origin + Duration::from_secs(600)).await;
+
+    let mut returning = Box::pin(coordinator.snapshot(funding_request(None)));
+    assert!(poll!(returning.as_mut()).is_pending());
+    let refresh = source.next_call().await;
+    advance(super::RETURN_GRACE - Duration::from_millis(5)).await;
+    assert!(
+        poll!(returning.as_mut()).is_pending(),
+        "a source that answers in time must be waited for"
+    );
+    advance(Duration::from_millis(5)).await;
+    let last = ready(returning).await.unwrap();
+    assert_eq!(funding(&last).state, MarketStatsFieldState::Stale);
+    assert_eq!(funding(&last).received_timestamp, Some(WALL_ORIGIN));
+
+    let received = Instant::now();
+    refresh.succeed(received);
+    source.expect_no_call().await;
+    let fresh = ready(coordinator.snapshot(funding_request(None)))
+        .await
+        .unwrap();
+    assert_eq!(funding(&fresh).state, MarketStatsFieldState::Available);
+    assert_eq!(
+        funding(&fresh).received_timestamp,
+        Some(WALL_ORIGIN + received.duration_since(origin).as_millis() as u64)
+    );
+    assert_eq!(source.calls(), 2);
+    ready(coordinator.shutdown()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn market_stats_values_too_old_to_return_are_waited_for() {
+    let (coordinator, mut source) = fixture();
+    let origin = abandoned(&mut source, &coordinator).await;
+    advance_to(origin + super::RETAINED_FOR).await;
+    let mut returning = Box::pin(coordinator.snapshot(funding_request(None)));
+    assert!(poll!(returning.as_mut()).is_pending());
+    let refresh = source.next_call().await;
+    advance(super::RETURN_GRACE * 5).await;
+    assert!(poll!(returning.as_mut()).is_pending());
+    refresh.succeed(Instant::now());
+    let fresh = ready(returning).await.unwrap();
+    assert_eq!(funding(&fresh).state, MarketStatsFieldState::Available);
+    ready(coordinator.shutdown()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn market_stats_an_observation_that_arrives_old_is_never_published_as_available() {
+    let (coordinator, mut source) = fixture();
+    let origin = Instant::now();
+    advance(Duration::from_secs(200)).await;
+    let mut subscribe = Box::pin(coordinator.subscribe(funding_request(None)));
+    assert!(poll!(subscribe.as_mut()).is_pending());
+    source.next_call().await.succeed(origin);
+    let mut subscription = ready(subscribe).await.unwrap();
+    let seen = view(&mut subscription);
+    assert_eq!(funding(&seen).state, MarketStatsFieldState::Stale);
+    assert_eq!(funding(&seen).received_timestamp, Some(WALL_ORIGIN));
+    // It was due again long ago, so the source is asked at once.
+    source.next_call().await.succeed(Instant::now());
+    ready(subscription.receiver.changed()).await.unwrap();
+    let seen = view(&mut subscription);
+    assert_eq!(funding(&seen).state, MarketStatsFieldState::Available);
+    ready(coordinator.shutdown()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn market_stats_coming_back_within_the_poll_interval_asks_for_nothing() {
+    let (coordinator, mut source) = fixture();
+    let origin = abandoned(&mut source, &coordinator).await;
+    advance_to(origin + Duration::from_secs(10)).await;
+    let back = ready(coordinator.snapshot(funding_request(None)))
+        .await
+        .unwrap();
+    assert_eq!(funding(&back).state, MarketStatsFieldState::Available);
+    assert_eq!(funding(&back).received_timestamp, Some(WALL_ORIGIN));
+    source.expect_no_call().await;
+    advance_to(origin + POLL).await;
+    source.next_call().await.succeed(Instant::now());
+    assert_eq!(source.calls(), 2);
     ready(coordinator.shutdown()).await;
 }
