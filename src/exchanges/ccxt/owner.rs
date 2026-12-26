@@ -19,6 +19,7 @@ use crate::{
 
 use super::{
     catalog::Catalog,
+    flights::{Flights, Reply},
     live::{CatalogWatch, LiveHub},
     rest::{fetch_snapshot, SnapshotRequest, SnapshotResponse},
     statistics::fetch_statistics,
@@ -53,6 +54,7 @@ struct ServiceInner {
 
 struct Owner {
     commands: mpsc::Sender<Command>,
+    snapshots: Flights,
     stop: watch::Sender<bool>,
     finished: watch::Receiver<bool>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
@@ -69,7 +71,7 @@ enum Command {
     Snapshot {
         scope: CatalogScope,
         request: SnapshotRequest,
-        reply: oneshot::Sender<Result<SnapshotResponse, ExchangeError>>,
+        reply: Reply,
     },
     PrepareLive {
         scope: CatalogScope,
@@ -161,23 +163,32 @@ impl CcxtService {
         response.await.map_err(|_| owner_stopped(venue))?
     }
 
+    /// Equal requests pending at the same time share one command and its result.
     pub(super) async fn snapshot(
         &self,
         venue: Venue,
         request: SnapshotRequest,
     ) -> Result<SnapshotResponse, ExchangeError> {
         let scope = request.scope(venue)?;
-        let (reply, response) = oneshot::channel();
-        self.inner.owners[&venue]
-            .commands
-            .send(Command::Snapshot {
-                scope,
-                request,
-                reply,
+        let owner = &self.inner.owners[&venue];
+        owner
+            .snapshots
+            .join(scope, request, |request, reply, response| {
+                let commands = owner.commands.clone();
+                async move {
+                    commands
+                        .send(Command::Snapshot {
+                            scope,
+                            request,
+                            reply,
+                        })
+                        .await
+                        .map_err(|_| owner_stopped(venue))?;
+                    response.await.map_err(|_| owner_stopped(venue))?
+                }
             })
             .await
-            .map_err(|_| owner_stopped(venue))?;
-        response.await.map_err(|_| owner_stopped(venue))?
+            .map(Arc::unwrap_or_clone)
     }
 
     pub(crate) async fn prepare_live(
@@ -315,6 +326,7 @@ impl Owner {
             .map_err(|error| ExchangeError::Internal(format!("CCXT owner failed: {error}")))?;
         Ok(Self {
             commands,
+            snapshots: Flights::default(),
             stop,
             finished,
             thread: Mutex::new(Some(thread)),
@@ -380,13 +392,16 @@ async fn run_owner(
                 request,
                 reply,
             } => {
+                if reply.is_abandoned() {
+                    continue;
+                }
                 let state = catalogs.entry(scope).or_default();
                 let result = tokio::select! {
                     biased;
                     _ = stop.changed() => break,
                     result = run_snapshot(venue, scope, &config, state, request) => result,
                 };
-                let _ = reply.send(result);
+                reply.send(result);
             }
             Command::PrepareLive {
                 scope,

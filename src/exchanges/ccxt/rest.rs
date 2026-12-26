@@ -32,12 +32,14 @@ pub(super) enum Operation {
     Book,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum SnapshotRequest {
     Trades(FetchTradesParams),
     Ohlcv(FetchOhlcvParams),
     Book(FetchOrderBookParams),
 }
 
+#[derive(Clone)]
 pub(super) enum SnapshotResponse {
     Trades(Vec<CcxtTrade>),
     Ohlcv(Vec<CcxtOhlcv>),
