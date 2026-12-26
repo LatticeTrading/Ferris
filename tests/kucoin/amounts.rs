@@ -118,6 +118,43 @@ async fn rest_and_ws_native_base_views_share_one_feed_and_preserve_deletions() {
         .await
         .iter()
         .all(|uri| !uri.to_string().contains("amountUnit")));
+
+    // A refreshed multiplier applies to snapshots at once. The open feed sees
+    // it through the catalog cell and restarts instead of rescaling old levels.
+    h.mock.multiplier.store(2, Ordering::SeqCst);
+    let loaded = h
+        .service
+        .catalog(Venue::Kucoin, CatalogScope::Default)
+        .await
+        .unwrap();
+    h.service.refresh_catalog(&loaded).await.unwrap();
+    let base = h
+        .post(
+            "fetchOrderBook",
+            json!({"symbol":PERP,"limit":2,"params":{"amountUnit":"base"}}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(base["bids"], json!([[67190.0, 0.004], [67189.0, 0.006]]));
+    let change = |sequence: u64| {
+        trade_frame(
+            "/contractMarket/level2:XBTUSDTM",
+            "level2",
+            json!({"sequence":sequence,"change":"67190,buy,8","timestamp":1700000070000u64+sequence}),
+        )
+    };
+    h.inject(change(5));
+    while frame(&mut ws).await["type"] != "error" {}
+    h.command("subscribe", "/contractMarket/level2:XBTUSDTM", 2)
+        .await;
+    h.inject(change(2));
+    loop {
+        let value = frame(&mut ws).await;
+        if value["type"] == "orderbook" && value["topic"]["params"]["amountUnit"] == "base" {
+            assert_eq!(value["data"]["bids"][0], json!([67190.0, 0.016]));
+            break;
+        }
+    }
     ws.close(None).await.unwrap();
     h.stop().await;
 }
