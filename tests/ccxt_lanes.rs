@@ -1,10 +1,10 @@
 //! One exchange's REST, statistics and subscriptions must not wait for each
-//! other. A loopback Hyperliquid `/info` hangs chosen request types.
+//! other. A loopback Hyperliquid `/info` hangs or delays chosen request types.
 
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{extract::State, routing::post, Json, Router};
@@ -15,7 +15,7 @@ use ferris_market_data_backend::{
         traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
     },
     market_stats::MarketStatsSourceSnapshot,
-    models::{FetchMarketStatsParams, FetchOhlcvParams, FetchOrderBookParams},
+    models::{FetchMarketStatsParams, FetchOhlcvParams, FetchOrderBookParams, FetchTradesParams},
     realtime::{RealtimeChannel, RealtimeService, RealtimeTopic},
 };
 use parking_lot::Mutex;
@@ -28,7 +28,9 @@ const PROMPT: Duration = Duration::from_millis(900);
 #[derive(Default)]
 struct Upstream {
     hung: Mutex<HashSet<&'static str>>,
+    delay: Mutex<Duration>,
     sent: Mutex<HashMap<String, usize>>,
+    in_flight: Mutex<(usize, usize)>,
 }
 
 impl Upstream {
@@ -53,6 +55,14 @@ async fn info(State(upstream): State<Arc<Upstream>>, Json(request): Json<Value>)
     if upstream.hung.lock().contains(kind.as_str()) {
         std::future::pending::<()>().await;
     }
+    let delay = *upstream.delay.lock();
+    {
+        let mut in_flight = upstream.in_flight.lock();
+        in_flight.0 += 1;
+        in_flight.1 = in_flight.1.max(in_flight.0);
+    }
+    tokio::time::sleep(delay).await;
+    upstream.in_flight.lock().0 -= 1;
     let context = json!({"funding": "0.0001", "markPx": "60000", "oraclePx": "60000",
         "dayNtlVlm": "10", "openInterest": "1", "prevDayPx": "59000"});
     let spot = json!({
@@ -74,6 +84,9 @@ async fn info(State(upstream): State<Arc<Upstream>>, Json(request): Json<Value>)
             [{"px": "60000", "sz": "1", "n": 1}],
             [{"px": "60001", "sz": "1", "n": 1}]
         ]}),
+        "recentTrades" => {
+            json!([{"coin": "BTC", "side": "A", "px": "60000", "sz": "1", "time": 1, "tid": 1}])
+        }
         "candleSnapshot" => json!([]),
         other => panic!("unexpected request `{other}`"),
     })
@@ -158,6 +171,19 @@ impl Harness {
                 params: json!({}),
             };
             exchange.fetch_ohlcv(params).await.is_ok()
+        })
+    }
+
+    fn trades(&self) -> JoinHandle<bool> {
+        let exchange = Arc::clone(&self.exchange);
+        tokio::spawn(async move {
+            let params = FetchTradesParams {
+                symbol: "BTC".into(),
+                since: None,
+                limit: None,
+                params: json!({}),
+            };
+            exchange.fetch_trades(params).await.is_ok()
         })
     }
 
@@ -256,11 +282,54 @@ async fn books_do_not_wait_for_a_statistics_poll() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_calls_let_others_pass_but_only_four_are_in_flight() {
+    let h = Harness::start().await;
+    h.hang("candleSnapshot");
+    let started = Instant::now();
+    let _candles: Vec<_> = (0..5).map(|_| h.candle()).collect();
+    h.upstream.wait_sent("candleSnapshot", 1).await;
+    // The book passes the four candles that wait in front of it: behind just
+    // one of them it would take 2.4 s.
+    let book = timeout(Duration::from_secs(2), h.book()).await;
+    assert!(book.expect("a book waited for hung candles").unwrap());
+    assert!(started.elapsed() > Duration::from_secs(1));
+
+    // Candles never take the last call, however many wait.
+    h.upstream.wait_sent("candleSnapshot", 3).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(h.upstream.sent("candleSnapshot"), 3);
+    prompt(h.book(), "a book").await;
+
+    h.hang("l2Book");
+    let _book = h.book();
+    h.upstream.wait_sent("l2Book", 3).await;
+    let _trades = h.trades();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(h.upstream.sent("recentTrades"), 0);
+    h.stop().await;
+}
+
+/// Each call waits 650 ms for the limiter and 800 ms for the exchange. That is
+/// more than a slow call takes, but the exchange is not slow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn calls_stay_serial_while_the_exchange_answers_within_a_second() {
+    let h = Harness::start().await;
+    *h.upstream.delay.lock() = Duration::from_millis(800);
+    *h.upstream.in_flight.lock() = (0, 0);
+    let calls: Vec<_> = (0..3).flat_map(|_| [h.trades(), h.book()]).collect();
+    for call in calls {
+        assert!(call.await.unwrap());
+    }
+    assert_eq!(h.upstream.in_flight.lock().1, 1);
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_cancels_every_lane() {
     let h = Harness::start().await;
     h.hang("candleSnapshot");
     let candles = [h.candle(), h.candle()];
-    h.upstream.wait_sent("candleSnapshot", 1).await;
+    h.upstream.wait_sent("candleSnapshot", 2).await;
     h.hang("metaAndAssetCtxs");
     h.hang("spotMeta");
     let loaded = h.upstream.sent("metaAndAssetCtxs");

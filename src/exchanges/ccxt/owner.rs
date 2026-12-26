@@ -1,6 +1,8 @@
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
     future::Future,
+    rc::Rc,
     sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -21,7 +23,7 @@ use crate::{
 use super::{
     catalog::Catalog,
     live::{CatalogWatch, LiveHub},
-    rest::{fetch_snapshot, SnapshotRequest, SnapshotResponse},
+    rest::{fetch_snapshot, Operation, SnapshotRequest, SnapshotResponse},
     statistics::{self, fetch_statistics},
     statistics_profile,
     stream::{live_scope, prepare_live, PreparedTopic},
@@ -30,6 +32,12 @@ use super::{
 
 /// Commands one lane queues before its senders wait.
 const COMMAND_CAPACITY: usize = 32;
+/// A REST call the exchange has not answered for this long no longer holds back
+/// the next one. It is also the least time between two such calls, so it must
+/// exceed the limiter's spacing after any call that may be overtaken.
+const SLOW_CALL: Duration = Duration::from_millis(1_200);
+/// REST calls one venue may have in flight when all of them are slow.
+const MAX_REST_CALLS: usize = 4;
 /// Oldest catalog that still answers snapshots and statistics. Listings, tick
 /// sizes and contract multipliers rarely change within an hour, and an hour
 /// outlasts ordinary metadata outages and maintenance; after it a wrong
@@ -131,6 +139,14 @@ impl Command {
             | Self::PrepareLive { scope, .. }
             | Self::Statistics { scope, .. }
             | Self::PrepareStatistics { scope, .. } => *scope,
+        }
+    }
+
+    /// What a REST command asks for.
+    fn operation(&self) -> Option<Operation> {
+        match self {
+            Self::Snapshot { request, .. } => Some(request.operation()),
+            _ => None,
         }
     }
 
@@ -512,7 +528,7 @@ async fn run_owner(mut owner: Acquisition<'_>, mut stop: watch::Receiver<bool>) 
 
 struct Queue {
     commands: mpsc::Receiver<Command>,
-    /// Commands whose load has finished; they go before newer ones.
+    /// Commands whose load has finished, then those a lane may choose from.
     ready: VecDeque<Command>,
 }
 
@@ -536,16 +552,41 @@ impl Queue {
 struct Core {
     provider: Provider,
     generation: u64,
+    /// The last call this core made, in the order its lane started them.
+    call: u64,
 }
 
 /// A stock call owns its core and hands it back when it is done. A panic that
 /// escapes stock leaves the core in an unknown state, so then there is none.
-type Call<'a> = LocalBoxFuture<'a, (CatalogScope, Option<Core>)>;
+type Call<'a> = LocalBoxFuture<'a, FinishedCall>;
 
-/// Upstream calls that run one at a time, on cores no other lane uses.
+struct FinishedCall {
+    call: u64,
+    scope: CatalogScope,
+    core: Option<Core>,
+}
+
+/// When a call went to the exchange. Empty while it waits for the limiter, and
+/// for good if nothing may overtake it.
+type Sent = Rc<Cell<Option<Instant>>>;
+
+struct InFlight {
+    call: u64,
+    /// What a REST call asks for: one endpoint can hang while others work.
+    operation: Option<Operation>,
+    sent: Sent,
+}
+
+/// Upstream calls on cores no other lane uses. They run one at a time, except
+/// that a slow call lets the next one start, up to `max_calls`.
 struct Lane<'a> {
     queue: Queue,
-    call: Option<Call<'a>>,
+    calls: FuturesUnordered<Call<'a>>,
+    max_calls: usize,
+    /// Number of calls started.
+    started: u64,
+    /// Oldest first. All but the last are slow.
+    in_flight: Vec<InFlight>,
     /// One idle core per scope, with its connection and rate limiter.
     cores: HashMap<CatalogScope, Core>,
     /// The newest catalog of each scope. Cores with older markets are dropped as
@@ -554,26 +595,76 @@ struct Lane<'a> {
 }
 
 impl<'a> Lane<'a> {
-    fn new(commands: mpsc::Receiver<Command>) -> Self {
+    fn new(commands: mpsc::Receiver<Command>, max_calls: usize) -> Self {
         Self {
             queue: Queue::new(commands),
-            call: None,
+            calls: FuturesUnordered::new(),
+            max_calls,
+            started: 0,
+            in_flight: Vec::new(),
             cores: HashMap::new(),
             generations: HashMap::new(),
         }
     }
 
-    /// Finish the call in flight, then take the next command. Dropping this
-    /// future loses neither.
+    /// Finish calls until another may start, then take the next command.
+    /// Dropping this future loses neither.
     async fn next(&mut self) -> Option<Command> {
-        if let Some(call) = &mut self.call {
-            let (scope, core) = call.await;
-            self.call = None;
-            if let Some(core) = core.filter(|core| core.generation == self.generations[&scope]) {
-                self.cores.insert(scope, core);
+        loop {
+            let Some(newest) = self.in_flight.last() else {
+                return self.queue.next().await;
+            };
+            let now = Instant::now();
+            let free_at = newest.sent.get().unwrap_or(now) + SLOW_CALL;
+            let room = self.in_flight.len() < self.max_calls;
+            let free = room && free_at <= now;
+            if free {
+                while self.queue.ready.len() < COMMAND_CAPACITY {
+                    let Ok(command) = self.queue.commands.try_recv() else {
+                        break;
+                    };
+                    self.queue.ready.push_back(command);
+                }
+                if let Some(command) = self.choose() {
+                    return Some(command);
+                }
+            }
+            let space = self.queue.ready.len() < COMMAND_CAPACITY;
+            tokio::select! {
+                biased;
+                Some(finished) = self.calls.next() => self.finish(finished),
+                Some(command) = self.queue.commands.recv(), if free && space => {
+                    self.queue.ready.push_back(command);
+                }
+                _ = tokio::time::sleep_until(free_at.into()), if room && !free => {}
             }
         }
-        self.queue.next().await
+    }
+
+    /// The oldest command that asks for something the slow calls do not, or else
+    /// the oldest. The last free call is kept for the former, so one hung
+    /// endpoint cannot take them all.
+    fn choose(&mut self) -> Option<Command> {
+        let slow = &self.in_flight;
+        let other = self.queue.ready.iter().position(|command| {
+            let operation = command.operation();
+            slow.iter().all(|call| call.operation != operation)
+        });
+        let next = other.or((slow.len() + 1 < self.max_calls).then_some(0))?;
+        self.queue.ready.remove(next)
+    }
+
+    fn finish(&mut self, FinishedCall { call, scope, core }: FinishedCall) {
+        self.in_flight.retain(|running| running.call != call);
+        // Keep the core used last. An older one would not make the next call
+        // wait for the cost of the last.
+        let idle = self.cores.get(&scope).map_or(0, |idle| idle.call);
+        if let Some(core) = core
+            .filter(|core| core.generation == self.generations[&scope])
+            .filter(|core| core.call > idle)
+        {
+            self.cores.insert(scope, core);
+        }
     }
 
     /// Drop the idle core of a refreshed scope.
@@ -582,19 +673,31 @@ impl<'a> Lane<'a> {
         self.cores.remove(&scope);
     }
 
-    /// Take a core of `scope` that knows the markets of `loaded`.
-    fn core(
+    /// Register a new call and take a core of `scope` for it that knows the
+    /// markets of `loaded`.
+    fn start(
         &mut self,
         venue: Venue,
         scope: CatalogScope,
         config: &ProviderConfig,
         loaded: &LoadedCatalog,
-    ) -> Core {
+        operation: Option<Operation>,
+    ) -> (Core, Sent) {
         let generation = loaded.snapshot.generation;
-        self.cores.remove(&scope).unwrap_or_else(|| Core {
+        let mut core = self.cores.remove(&scope).unwrap_or_else(|| Core {
             provider: Provider::seeded(venue, scope, config, &loaded.markets),
             generation,
-        })
+            call: 0,
+        });
+        self.started += 1;
+        core.call = self.started;
+        let sent = Sent::default();
+        self.in_flight.push(InFlight {
+            call: self.started,
+            operation,
+            sent: Rc::clone(&sent),
+        });
+        (core, sent)
     }
 }
 
@@ -626,8 +729,8 @@ impl<'a> Acquisition<'a> {
             loads: FuturesUnordered::new(),
             tables: None,
             queue: Queue::new(catalog),
-            rest: Lane::new(rest),
-            statistics: Lane::new(statistics),
+            rest: Lane::new(rest, MAX_REST_CALLS),
+            statistics: Lane::new(statistics, 1),
         }
     }
 
@@ -700,6 +803,7 @@ impl<'a> Acquisition<'a> {
                     Core {
                         provider,
                         generation,
+                        call: 0,
                     },
                 );
                 Ok(snapshot)
@@ -753,9 +857,16 @@ impl<'a> Acquisition<'a> {
                 let _ = reply.send(Ok(snapshot));
             }
             Command::Snapshot { request, reply, .. } => {
-                let mut core = self.rest.core(venue, scope, config, loaded);
-                self.rest.call = Some(
+                let operation = Some(request.operation());
+                let (mut core, sent) = self.rest.start(venue, scope, config, loaded, operation);
+                let call = core.call;
+                self.rest.calls.push(
                     async move {
+                        // Not part of the exchange's response time.
+                        core.provider.wait_for_limiter().await;
+                        if !request.is_large() {
+                            sent.set(Some(Instant::now()));
+                        }
                         let result = catch_panic(fetch_snapshot(
                             venue,
                             &mut core.provider,
@@ -771,15 +882,16 @@ impl<'a> Acquisition<'a> {
                                 venue.public_id()
                             )))
                         }));
-                        (scope, core)
+                        FinishedCall { call, scope, core }
                     }
                     .boxed_local(),
                 );
             }
             Command::Statistics { params, reply, .. } => {
                 let failure = state.failure.as_ref().map(|failure| failure.error.clone());
-                let mut core = self.statistics.core(venue, scope, config, loaded);
-                self.statistics.call = Some(
+                let (mut core, _) = self.statistics.start(venue, scope, config, loaded, None);
+                let call = core.call;
+                self.statistics.calls.push(
                     async move {
                         let mut result = catch_panic(fetch_statistics(
                             venue,
@@ -803,7 +915,7 @@ impl<'a> Acquisition<'a> {
                                 venue.public_id()
                             )))
                         }));
-                        (scope, core)
+                        FinishedCall { call, scope, core }
                     }
                     .boxed_local(),
                 );

@@ -229,6 +229,12 @@ impl Provider {
             .filter(|duration| *duration > 0)
     }
 
+    /// Return once stock's limiter would let a request through, without
+    /// charging it for one.
+    pub(in crate::exchanges::ccxt) async fn wait_for_limiter(&self) {
+        dispatch!(self, exchange => exchange.exchange.throttle(&[ccxt::Value::Int(0)]).await);
+    }
+
     pub(in crate::exchanges::ccxt) async fn call(
         &mut self,
         method: &str,
