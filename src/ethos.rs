@@ -26,7 +26,7 @@ use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -38,7 +38,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, Semaphore};
+
+use crate::proxy_cache::{self, now_ms, Downloads, Policy, RefreshError};
 
 const DEFAULT_BASE_URL: &str = "https://api.ethos.network/api/v2";
 const DEFAULT_CLIENT_NAME: &str = concat!("ferris-market-data-backend@", env!("CARGO_PKG_VERSION"));
@@ -49,7 +50,6 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// A failed refresh keeps serving the last good value, flagged `stale`, for at
 /// most this long.
 const MAX_STALE: Duration = Duration::from_secs(3600);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
 /// Cached upstream responses kept in memory; the least recently used is dropped.
 const MAX_CACHE_ENTRIES: usize = 2048;
 const UPSTREAM_CONCURRENCY: usize = 4;
@@ -181,11 +181,20 @@ pub enum EthosError {
     Internal(String),
 }
 
-impl EthosError {
-    /// Errors that say the request itself is wrong; a cached value for the
-    /// same key is dropped instead of being served stale.
+impl RefreshError for EthosError {
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after } => *retry_after,
+            _ => None,
+        }
+    }
+
     fn is_definitive(&self) -> bool {
         matches!(self, Self::Validation(_) | Self::NotFound(_))
+    }
+
+    fn internal(message: String) -> Self {
+        Self::Internal(message)
     }
 }
 
@@ -217,28 +226,11 @@ impl IntoResponse for EthosError {
 // ---------------------------------------------------------------------------
 // Cache
 
-struct Fetched {
-    data: Arc<Value>,
-    at: Instant,
-    wall_ms: u64,
-}
-
-#[derive(Default)]
-struct Slot {
-    value: Option<Fetched>,
-    error: Option<EthosError>,
-    refresh_at: Option<Instant>,
-}
-
-#[derive(Clone)]
-struct Snapshot {
-    data: Arc<Value>,
-    fetched_at: u64,
-    stale: bool,
-}
+type Slot = proxy_cache::Slot<Value, EthosError>;
+type Snapshot = proxy_cache::Snapshot<Value>;
 
 struct Entry {
-    slot: Arc<Mutex<Slot>>,
+    slot: Arc<Slot>,
     last_used: Instant,
 }
 
@@ -246,7 +238,7 @@ struct Inner {
     client: reqwest::Client,
     base_url: reqwest::Url,
     config: EthosConfig,
-    downloads: Semaphore,
+    downloads: Downloads,
     recent_requests: parking_lot::Mutex<VecDeque<Instant>>,
     cache: parking_lot::Mutex<HashMap<String, Entry>>,
 }
@@ -284,15 +276,15 @@ impl EthosService {
             inner: Arc::new(Inner {
                 client,
                 base_url,
+                downloads: Downloads::new(UPSTREAM_CONCURRENCY, config.request_timeout),
                 config,
-                downloads: Semaphore::new(UPSTREAM_CONCURRENCY),
                 recent_requests: parking_lot::Mutex::new(VecDeque::new()),
                 cache: parking_lot::Mutex::new(HashMap::new()),
             }),
         })
     }
 
-    fn slot(&self, key: &str) -> Arc<Mutex<Slot>> {
+    fn slot(&self, key: &str) -> Arc<Slot> {
         let mut entries = self.inner.cache.lock();
         let now = Instant::now();
         if let Some(entry) = entries.get_mut(key) {
@@ -309,7 +301,7 @@ impl EthosService {
                 entries.remove(&idle);
             }
         }
-        let slot = Arc::new(Mutex::new(Slot::default()));
+        let slot = Arc::<Slot>::default();
         entries.insert(
             key.to_string(),
             Entry {
@@ -320,56 +312,25 @@ impl EthosService {
         slot
     }
 
-    /// Returns the cached value for `key`, refreshing it first when its TTL
-    /// has passed. Concurrent callers of one key share one refresh.
-    async fn cached(
+    /// Returns the cached value for `key`, refreshing it when its TTL has
+    /// passed. Concurrent callers of one key share one refresh.
+    async fn cached<F>(
         &self,
         key: &str,
         ttl: Duration,
-        fetch: impl Future<Output = Result<Value, EthosError>>,
-    ) -> Result<Snapshot, EthosError> {
+        fetch: impl FnOnce() -> F,
+    ) -> Result<Snapshot, EthosError>
+    where
+        F: Future<Output = Result<Value, EthosError>> + Send + 'static,
+    {
+        let policy = Policy {
+            source: "Ethos",
+            ttl,
+            failure_backoff: self.inner.config.failure_backoff,
+            max_stale: MAX_STALE,
+        };
         let slot = self.slot(key);
-        let mut slot = slot.lock().await;
-        if slot.refresh_at.is_none_or(|at| Instant::now() >= at) {
-            match fetch.await {
-                Ok(value) => {
-                    slot.value = Some(Fetched {
-                        data: Arc::new(value),
-                        at: Instant::now(),
-                        wall_ms: now_ms(),
-                    });
-                    slot.error = None;
-                    slot.refresh_at = Some(Instant::now() + ttl);
-                }
-                Err(error) => {
-                    let backoff = self.inner.config.failure_backoff;
-                    let wait = match &error {
-                        EthosError::RateLimited {
-                            retry_after: Some(wait),
-                        } => (*wait).min(MAX_RETRY_AFTER).max(backoff),
-                        _ => backoff,
-                    };
-                    if error.is_definitive() {
-                        slot.value = None;
-                    } else {
-                        tracing::warn!(%error, key, "Ethos refresh failed");
-                    }
-                    slot.refresh_at = Some(Instant::now() + wait);
-                    slot.error = Some(error);
-                }
-            }
-        }
-        match (&slot.value, &slot.error) {
-            (Some(value), error) if error.is_none() || value.at.elapsed() <= MAX_STALE => {
-                Ok(Snapshot {
-                    data: value.data.clone(),
-                    fetched_at: value.wall_ms,
-                    stale: error.is_some(),
-                })
-            }
-            (_, Some(error)) => Err(error.clone()),
-            (_, None) => Err(EthosError::Internal("empty Ethos cache".into())),
-        }
+        proxy_cache::read(&slot, &self.inner.downloads, policy, key, fetch).await
     }
 
     /// One cached upstream `GET`. The key is the path and the sorted query.
@@ -390,8 +351,11 @@ impl EthosService {
                 .collect::<Vec<_>>()
                 .join("&")
         );
-        self.cached(&key, ttl, self.request(segments, &sorted))
-            .await
+        self.cached(&key, ttl, || {
+            let (service, url) = (self.clone(), self.url(segments, &sorted));
+            async move { service.request(url?).await }
+        })
+        .await
     }
 
     fn claim_request(&self) -> Result<(), EthosError> {
@@ -414,12 +378,7 @@ impl EthosService {
         Ok(())
     }
 
-    /// One uncached upstream `GET`, with Ethos' error body mapped to ours.
-    async fn request(
-        &self,
-        segments: &[&str],
-        query: &[(&str, String)],
-    ) -> Result<Value, EthosError> {
+    fn url(&self, segments: &[&str], query: &[(&str, String)]) -> Result<reqwest::Url, EthosError> {
         let mut url = self.inner.base_url.clone();
         url.path_segments_mut()
             .map_err(|_| EthosError::Internal("Ethos base URL has no path".into()))?
@@ -428,12 +387,11 @@ impl EthosService {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let _download = self
-            .inner
-            .downloads
-            .acquire()
-            .await
-            .map_err(|_| EthosError::Internal("Ethos client is closed".into()))?;
+        Ok(url)
+    }
+
+    /// One uncached upstream `GET`, with Ethos' error body mapped to ours.
+    async fn request(&self, url: reqwest::Url) -> Result<Value, EthosError> {
         self.claim_request()?;
         let mut response = self
             .inner
@@ -495,30 +453,35 @@ impl EthosService {
 
     /// Every v2 market, in Ethos' default order, as one cached array.
     async fn all_markets(&self) -> Result<Snapshot, EthosError> {
-        let fetch = async {
-            let mut rows = Vec::new();
-            let mut cursor: Option<u64> = None;
-            for _ in 0..MAX_MARKET_PAGES {
-                let mut query = vec![("limit", "100".to_string())];
-                if let Some(cursor) = cursor {
-                    query.push(("cursor", cursor.to_string()));
-                }
-                let page = self.request(&["markets-v2"], &query).await?;
-                rows.extend(
-                    page["values"]
-                        .as_array()
-                        .ok_or_else(|| EthosError::UpstreamData("markets-v2 has no values".into()))?
-                        .iter()
-                        .cloned(),
-                );
-                match page["nextCursor"].as_u64() {
-                    Some(next) if Some(next) != cursor => cursor = Some(next),
-                    _ => return Ok(Value::Array(rows)),
-                }
+        self.cached("markets-v2:all", TTL_MARKETS, || {
+            let service = self.clone();
+            async move { service.fetch_all_markets().await }
+        })
+        .await
+    }
+
+    async fn fetch_all_markets(&self) -> Result<Value, EthosError> {
+        let mut rows = Vec::new();
+        let mut cursor: Option<u64> = None;
+        for _ in 0..MAX_MARKET_PAGES {
+            let mut query = vec![("limit", "100".to_string())];
+            if let Some(cursor) = cursor {
+                query.push(("cursor", cursor.to_string()));
             }
-            Ok(Value::Array(rows))
-        };
-        self.cached("markets-v2:all", TTL_MARKETS, fetch).await
+            let page = self.request(self.url(&["markets-v2"], &query)?).await?;
+            rows.extend(
+                page["values"]
+                    .as_array()
+                    .ok_or_else(|| EthosError::UpstreamData("markets-v2 has no values".into()))?
+                    .iter()
+                    .cloned(),
+            );
+            match page["nextCursor"].as_u64() {
+                Some(next) if Some(next) != cursor => cursor = Some(next),
+                _ => break,
+            }
+        }
+        Ok(Value::Array(rows))
     }
 
     async fn whuf_usd(&self) -> Option<f64> {
@@ -572,12 +535,6 @@ impl EthosService {
         }
         Ok(snapshot)
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn request_error(error: reqwest::Error) -> EthosError {
@@ -781,7 +738,7 @@ fn respond<T: Serialize>(source_url: String, snapshots: &[&Snapshot], body: T) -
     .into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(CLIENT_CACHE_CONTROL),
+        proxy_cache::cache_control(CLIENT_CACHE_CONTROL, stale),
     );
     response
 }
@@ -1464,7 +1421,7 @@ async fn raw_passthrough(
     let headers = response.headers_mut();
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(CLIENT_CACHE_CONTROL),
+        proxy_cache::cache_control(CLIENT_CACHE_CONTROL, snapshot.stale),
     );
     headers.insert("x-ethos-fetched-at", HeaderValue::from(snapshot.fetched_at));
     headers.insert(

@@ -25,6 +25,8 @@ struct Upstream {
     calls: Mutex<Vec<String>>,
     /// Status every request is answered with; 0 serves the fixtures.
     forced_status: AtomicU16,
+    /// Requests are not answered while a test holds this for writing.
+    gate: tokio::sync::RwLock<()>,
 }
 
 impl Upstream {
@@ -34,6 +36,12 @@ impl Upstream {
 
     fn count(&self, path: &str) -> usize {
         self.calls().iter().filter(|call| *call == path).count()
+    }
+
+    async fn wait_for_calls(&self, path: &str, count: usize) {
+        while self.count(path) < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
@@ -159,6 +167,7 @@ async fn upstream_handler(
     Path(path): Path<String>,
 ) -> Response {
     upstream.calls.lock().unwrap().push(path.clone());
+    let _open = upstream.gate.read().await;
     match upstream.forced_status.load(Ordering::SeqCst) {
         0 => match fixture(&path) {
             Some(body) => Json(body).into_response(),
@@ -234,6 +243,13 @@ async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
         axum::serve(listener, app).await.unwrap();
     });
     (format!("http://{addr}"), task)
+}
+
+/// Moves the cache's clock without sleeping. No request may be in flight.
+async fn advance(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
 }
 
 #[tokio::test]
@@ -448,6 +464,93 @@ async fn failed_refresh_serves_the_last_good_value_as_stale() {
             .await,
         "UPSTREAM_REQUEST_FAILED"
     );
+}
+
+#[tokio::test]
+async fn expired_value_is_served_early_and_refreshed_once() {
+    let h = Harness::start(|_| {}).await;
+    let first = h.body("/v1/bitcoin/mempool").await;
+    advance(31).await;
+
+    let gate = h.upstream.gate.write().await;
+    let callers = (0..20).map(|_| h.get("/v1/bitcoin/mempool", StatusCode::OK));
+    for (body, headers) in futures_util::future::join_all(callers).await {
+        assert_eq!(body["stale"], true);
+        assert_eq!(body["fetchedAt"], first["fetchedAt"]);
+        assert_eq!(body["count"], first["count"]);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    }
+    // Every caller has left; the refresh still fills the cache.
+    drop(gate);
+    let mut body = h.body("/v1/bitcoin/mempool").await;
+    while body["stale"] == true {
+        body = h.body("/v1/bitcoin/mempool").await;
+    }
+    assert!(body["fetchedAt"].as_u64() > first["fetchedAt"].as_u64());
+    assert_eq!(h.upstream.count("mempool"), 2);
+}
+
+#[tokio::test]
+async fn value_older_than_ten_ttls_waits_for_its_refresh() {
+    let h = Harness::start(|_| {}).await;
+    h.body("/v1/bitcoin/mempool").await;
+    advance(301).await;
+
+    let gate = h.upstream.gate.write().await;
+    let waiting = tokio::time::timeout(Duration::from_millis(600), h.body("/v1/bitcoin/mempool"));
+    assert!(waiting.await.is_err());
+    drop(gate);
+    assert_eq!(h.body("/v1/bitcoin/mempool").await["stale"], false);
+    assert_eq!(h.upstream.count("mempool"), 2);
+
+    // A failed refresh still falls back to it, up to the two-hour limit.
+    advance(301).await;
+    h.upstream.forced_status.store(500, Ordering::SeqCst);
+    assert_eq!(h.body("/v1/bitcoin/mempool").await["stale"], true);
+    advance(2 * 3600).await;
+    h.get("/v1/bitcoin/mempool", StatusCode::BAD_GATEWAY).await;
+}
+
+#[tokio::test]
+async fn first_load_completes_after_its_caller_leaves() {
+    let h = Harness::start(|_| {}).await;
+    let gate = h.upstream.gate.write().await;
+    tokio::select! {
+        _ = h.body("/v1/bitcoin/mempool") => panic!("answered without upstream"),
+        _ = h.upstream.wait_for_calls("mempool", 1) => {}
+    }
+    drop(gate);
+    assert_eq!(h.body("/v1/bitcoin/mempool").await["stale"], false);
+    assert_eq!(h.upstream.count("mempool"), 1);
+}
+
+#[tokio::test]
+async fn hung_refreshes_do_not_block_a_route_without_a_cached_value() {
+    let h = Harness::start(|_| {}).await;
+    let live = [
+        "/v1/bitcoin/mempool",
+        "/v1/bitcoin/blocks",
+        "/v1/bitcoin/fees",
+        "/v1/bitcoin/difficulty-adjustment",
+        "/v1/bitcoin/mempool/history",
+    ];
+    for path in live {
+        h.body(path).await;
+    }
+    advance(31).await;
+
+    let gate = h.upstream.gate.write().await;
+    for body in futures_util::future::join_all(live.map(|path| h.body(path))).await {
+        assert_eq!(body["stale"], true);
+    }
+    tokio::select! {
+        _ = h.body("/v1/bitcoin/mining/pools") => panic!("answered without upstream"),
+        called = tokio::time::timeout(
+            Duration::from_secs(5),
+            h.upstream.wait_for_calls("v1/mining/pools/1w", 1),
+        ) => called.expect("queued behind background refreshes"),
+    }
+    drop(gate);
 }
 
 #[tokio::test]
