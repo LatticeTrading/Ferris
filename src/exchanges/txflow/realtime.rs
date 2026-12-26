@@ -26,6 +26,9 @@ pub(super) const MAX_BOOK_LEVELS: u64 = 200;
 /// Unknown upstream frame-rate threshold: pace control frames, never burst.
 const PACE: Duration = Duration::from_millis(200);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Streams per socket. TxFlow documents one multiplexed socket per endpoint and
+/// no per-connection subscription cap for `/ws` / `/api-ws`.
+const CAPACITY: usize = 500;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Endpoint {
@@ -91,9 +94,7 @@ impl Protocol for TxProtocol {
     type Spec = Spec;
     type Session = TxSession;
     fn capacity(&self) -> usize {
-        // TxFlow documents one multiplexed socket per endpoint and no
-        // per-connection subscription cap for `/ws` / `/api-ws`.
-        500
+        CAPACITY
     }
     fn max_connections(&self) -> usize {
         // 10 sockets per IP per endpoint, shared with every process on the host.
@@ -124,6 +125,35 @@ enum Phase {
     Resync,
     /// No longer desired; unsubscribe frame not sent yet.
     Leaving,
+}
+/// Stream the next control frame is for. Broken books of current viewers come
+/// first, then new demand; nobody waits for an unsubscribe, so it goes last
+/// unless new demand needs the slot of a retired stream.
+fn next_stream<'a>(entries: impl Iterator<Item = (&'a str, Phase)>) -> Option<&'a str> {
+    let (mut resync, mut pending, mut leaving) = (None, None, None);
+    let mut open = 0;
+    for (stream, phase) in entries {
+        let first = match phase {
+            Phase::Live => {
+                open += 1;
+                continue;
+            }
+            Phase::Resync => {
+                open += 1;
+                &mut resync
+            }
+            Phase::Leaving => {
+                open += 1;
+                &mut leaving
+            }
+            Phase::Pending => &mut pending,
+        };
+        if first.is_none_or(|s| stream < s) {
+            *first = Some(stream);
+        }
+    }
+    let subscribe = pending.filter(|_| open < CAPACITY);
+    resync.or(subscribe).or(leaving)
 }
 struct Entry {
     feed: Arc<Feed<Spec>>,
@@ -164,7 +194,15 @@ impl Session<Spec> for TxSession {
                         e.feed = feed; // same wire stream, new lease generation
                     }
                     if e.phase == Phase::Leaving {
-                        e.phase = Phase::Live; // still subscribed upstream
+                        // Still subscribed upstream, but frames were dropped
+                        // meanwhile: a book needs a fresh snapshot.
+                        e.candles = CandleState::default();
+                        e.book.reset();
+                        e.phase = if matches!(e.feed.spec.kind, Kind::Book(_)) {
+                            Phase::Resync
+                        } else {
+                            Phase::Live
+                        };
                     }
                 }
                 None => {
@@ -215,35 +253,26 @@ impl Session<Spec> for TxSession {
         {
             return Ok(None);
         }
-        let pick = |phase: Phase| {
-            let mut keys = self
-                .entries
-                .iter()
-                .filter(|(_, e)| e.phase == phase)
-                .map(|(k, _)| k.clone())
-                .collect::<Vec<_>>();
-            keys.sort();
-            keys.into_iter().next()
+        let Some(stream) =
+            next_stream(self.entries.iter().map(|(k, e)| (k.as_str(), e.phase))).map(str::to_owned)
+        else {
+            return Ok(None);
         };
-        let frame = if let Some(stream) = pick(Phase::Leaving) {
-            let e = self.entries.remove(&stream).expect("picked");
-            self.frame(&e.feed.spec, false)
-        } else if let Some(stream) = pick(Phase::Resync) {
-            let e = self.entries.get_mut(&stream).expect("picked");
-            e.phase = Phase::Pending;
-            let spec = &self.entries[&stream].feed.spec;
-            self.frame(spec, false)
-        } else if let Some(stream) = pick(Phase::Pending) {
-            let e = self.entries.get_mut(&stream).expect("picked");
+        let e = self.entries.get_mut(&stream).expect("picked");
+        let subscribe = e.phase == Phase::Pending;
+        let leaving = e.phase == Phase::Leaving;
+        if subscribe {
             e.phase = Phase::Live;
             if matches!(e.feed.spec.kind, Kind::Book(_)) {
                 e.awaiting_since = Some(now);
             }
-            let spec = &self.entries[&stream].feed.spec;
-            self.frame(spec, true)
         } else {
-            return Ok(None);
-        };
+            e.phase = Phase::Pending;
+        }
+        let frame = self.frame(&self.entries[&stream].feed.spec, subscribe);
+        if leaving {
+            self.entries.remove(&stream);
+        }
         self.last_frame = Some(now);
         Ok(Some(frame))
     }
@@ -523,5 +552,28 @@ pub(super) fn ctx_spec(store: Arc<CtxStore>) -> Spec {
     Spec {
         stream: "ctxs".into(),
         kind: Kind::AssetCtxs(store),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_socket_frees_one_slot_before_subscribing() {
+        let live: Vec<String> = (0..CAPACITY - 2).map(|n| format!("live:{n}")).collect();
+        let mut entries: Vec<(&str, Phase)> =
+            live.iter().map(|s| (s.as_str(), Phase::Live)).collect();
+        entries.extend([
+            ("old:1", Phase::Leaving),
+            ("old:2", Phase::Leaving),
+            ("new", Phase::Pending),
+        ]);
+        assert_eq!(next_stream(entries.iter().copied()), Some("old:1"));
+        entries.retain(|(s, _)| *s != "old:1");
+        assert_eq!(next_stream(entries.iter().copied()), Some("new"));
+        // A viewer's broken book outranks both.
+        entries.push(("z", Phase::Resync));
+        assert_eq!(next_stream(entries.iter().copied()), Some("z"));
     }
 }

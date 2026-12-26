@@ -685,6 +685,38 @@ async fn book_feed_validates_sequence_and_resyncs_on_gap() {
 }
 
 #[tokio::test]
+async fn view_switch_subscribes_before_unsubscribing_and_returning_books_resync() {
+    let mut mock = Mock::start().await;
+    let e = mock.exchange();
+    let book = |s: &'static str| sub(&e, RealtimeChannel::OrderBook, s, json!({}));
+    let btc = book("BTC").await.unwrap();
+    let eth = book("ETH").await.unwrap();
+    let mut peer = mock.node_peer().await;
+    for _ in 0..2 {
+        assert_eq!(peer.control().await["method"], "subscribe");
+    }
+    drop((btc, eth));
+    let _tsla = book("TSLA").await.unwrap();
+    let first = peer.control().await;
+    assert_eq!(first["method"], "subscribe", "{first}");
+    // BTC is wanted again before its unsubscribe went out. Frames dropped in
+    // between make the old book unusable, so it restarts from a snapshot.
+    let mut btc = book("BTC").await.unwrap();
+    for method in ["unsubscribe", "subscribe"] {
+        let frame = peer.control().await;
+        assert_eq!(frame["method"], method);
+        assert_eq!(frame["subscription"]["coin"], "1");
+    }
+    let snapshot = &fixture_lines("ws_l2BookDepth.jsonl")[0];
+    peer.send(snapshot).await;
+    assert!(matches!(recv(&mut btc).await, RealtimeUpdate::OrderBook(_)));
+    let last = peer.control().await;
+    assert_eq!(last["method"], "unsubscribe");
+    assert_eq!(last["subscription"]["coin"], "2");
+    e.shutdown_native().await.unwrap();
+}
+
+#[tokio::test]
 async fn trades_route_by_instrument_id_on_one_socket_and_resubscribe_on_reconnect() {
     let mut mock = Mock::start().await;
     let e = mock.exchange();
