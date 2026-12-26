@@ -22,6 +22,7 @@ use crate::{
 
 use super::{
     catalog::Catalog,
+    flights::{Flights, Reply},
     live::{CatalogWatch, LiveHub, LINGER},
     rest::{fetch_snapshot, Operation, SnapshotRequest, SnapshotResponse},
     statistics::{self, fetch_statistics},
@@ -73,6 +74,7 @@ struct ServiceInner {
 
 struct Owner {
     commands: Commands,
+    snapshots: Flights,
     stop: watch::Sender<bool>,
     finished: watch::Receiver<bool>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
@@ -112,7 +114,7 @@ enum Command {
     Snapshot {
         scope: CatalogScope,
         request: SnapshotRequest,
-        reply: oneshot::Sender<Result<SnapshotResponse, ExchangeError>>,
+        reply: Reply,
     },
     PrepareLive {
         scope: CatalogScope,
@@ -153,7 +155,7 @@ impl Command {
     fn fail(self, error: ExchangeError) {
         match self {
             Self::Catalog { reply, .. } => drop(reply.send(Err(error))),
-            Self::Snapshot { reply, .. } => drop(reply.send(Err(error))),
+            Self::Snapshot { reply, .. } => reply.send(Err(error)),
             Self::PrepareLive { reply, .. } | Self::PrepareStatistics { reply, .. } => {
                 drop(reply.send(Err(error)))
             }
@@ -327,23 +329,32 @@ impl CcxtService {
         response.await.map_err(|_| owner_stopped(venue))?
     }
 
+    /// Equal requests pending at the same time share one command and its result.
     pub(super) async fn snapshot(
         &self,
         venue: Venue,
         request: SnapshotRequest,
     ) -> Result<SnapshotResponse, ExchangeError> {
         let scope = request.scope(venue)?;
-        let (reply, response) = oneshot::channel();
-        self.inner.owners[&venue]
-            .commands
-            .send(Command::Snapshot {
-                scope,
-                request,
-                reply,
+        let owner = &self.inner.owners[&venue];
+        owner
+            .snapshots
+            .join(scope, request, |request, reply, response| {
+                let commands = owner.commands.clone();
+                async move {
+                    commands
+                        .send(Command::Snapshot {
+                            scope,
+                            request,
+                            reply,
+                        })
+                        .await
+                        .map_err(|_| owner_stopped(venue))?;
+                    response.await.map_err(|_| owner_stopped(venue))?
+                }
             })
             .await
-            .map_err(|_| owner_stopped(venue))?;
-        response.await.map_err(|_| owner_stopped(venue))?
+            .map(Arc::unwrap_or_clone)
     }
 
     pub(crate) async fn prepare_live(
@@ -489,6 +500,7 @@ impl Owner {
                 rest,
                 statistics,
             },
+            snapshots: Flights::default(),
             stop,
             finished,
             thread: Mutex::new(Some(thread)),
@@ -744,7 +756,11 @@ impl<'a> Acquisition<'a> {
     /// load finishes. Either way at most one load per scope is in flight.
     fn admit(&mut self, mut command: Command) -> Option<Command> {
         let scope = command.scope();
-        if let Command::Snapshot { request, .. } = &mut command {
+        if let Command::Snapshot { request, reply, .. } = &mut command {
+            // Every caller has left.
+            if reply.is_abandoned() {
+                return None;
+            }
             let tables = static_tables(&mut self.tables, self.venue, self.config);
             if let Err(error) = request.prepare(self.venue, scope, tables) {
                 command.fail(error);
@@ -873,16 +889,19 @@ impl<'a> Acquisition<'a> {
                         if !request.is_large() {
                             sent.set(Some(Instant::now()));
                         }
-                        let result = catch_panic(fetch_snapshot(
-                            venue,
-                            &mut core.provider,
-                            &snapshot.catalog,
-                            snapshot.timestamp,
-                            request,
-                        ))
+                        let result = catch_panic(reply.run(config.request_timeout(), async || {
+                            fetch_snapshot(
+                                venue,
+                                &mut core.provider,
+                                &snapshot.catalog,
+                                snapshot.timestamp,
+                                &request,
+                            )
+                            .await
+                        }))
                         .await;
                         let core = result.is_ok().then_some(core);
-                        let _ = reply.send(result.unwrap_or_else(|panic| {
+                        reply.send(result.unwrap_or_else(|panic| {
                             Err(ExchangeError::UpstreamRequest(format!(
                                 "{} CCXT snapshot panicked: {panic}",
                                 venue.public_id()

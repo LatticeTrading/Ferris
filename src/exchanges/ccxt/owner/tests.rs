@@ -2,7 +2,10 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    exchanges::ccxt::live::tests::catalog::{config, provider_config},
+    exchanges::ccxt::{
+        flights::Outcome,
+        live::tests::catalog::{config, provider_config},
+    },
     models::{FetchOhlcvParams, FetchOrderBookParams},
 };
 
@@ -44,16 +47,27 @@ fn loaded(at: Instant) -> CatalogState {
     }
 }
 
-fn book(symbol: &str) -> Command {
-    Command::Snapshot {
-        scope: CatalogScope::Linear,
-        request: SnapshotRequest::Book(FetchOrderBookParams {
-            symbol: symbol.into(),
-            limit: None,
-            params: json!({}),
-        }),
-        reply: oneshot::channel().0,
-    }
+/// A snapshot command and what its caller waits for.
+fn snapshot(request: SnapshotRequest) -> (Command, impl Future<Output = Outcome> + Unpin) {
+    let scope = CatalogScope::Linear;
+    let mut command = None;
+    let answer = Flights::default().join(scope, request, |request, reply, response| {
+        command = Some(Command::Snapshot {
+            scope,
+            request,
+            reply,
+        });
+        async { response.await.unwrap() }
+    });
+    (command.unwrap(), answer)
+}
+
+fn book(symbol: &str) -> (Command, impl Future<Output = Outcome> + Unpin) {
+    snapshot(SnapshotRequest::Book(FetchOrderBookParams {
+        symbol: symbol.into(),
+        limit: None,
+        params: json!({}),
+    }))
 }
 
 #[test]
@@ -68,8 +82,9 @@ fn market_data_uses_a_catalog_until_its_maximum_age() {
     };
     assert!(!state.needs_load(&catalog, TTL, at + TTL - second));
     assert!(state.needs_load(&catalog, TTL, at + TTL));
-    assert!(!state.needs_load(&book("BTCUSDT"), TTL, at + MAX_CATALOG_AGE - second));
-    assert!(state.needs_load(&book("BTCUSDT"), TTL, at + MAX_CATALOG_AGE));
+    let (book, _) = book("BTCUSDT");
+    assert!(!state.needs_load(&book, TTL, at + MAX_CATALOG_AGE - second));
+    assert!(state.needs_load(&book, TTL, at + MAX_CATALOG_AGE));
 }
 
 #[test]
@@ -77,15 +92,16 @@ fn an_unknown_symbol_starts_at_most_one_early_refresh_per_ttl() {
     let at = Instant::now();
     let mut state = loaded(at);
     let after = |seconds| at + Duration::from_secs(seconds);
-    assert!(!state.awaits_listing(&book("BTCUSDT"), TTL, after(60)));
-    assert!(!state.awaits_listing(&book("NEWUSDT"), TTL, after(29)));
-    assert!(state.awaits_listing(&book("NEWUSDT"), TTL, after(30)));
+    let ((known, _), (unknown, _)) = (book("BTCUSDT"), book("NEWUSDT"));
+    assert!(!state.awaits_listing(&known, TTL, after(60)));
+    assert!(!state.awaits_listing(&unknown, TTL, after(29)));
+    assert!(state.awaits_listing(&unknown, TTL, after(30)));
 
     // That refresh succeeded without listing the symbol.
     state.loaded.as_mut().unwrap().at = after(31);
     state.refresh_at = Some(after(331));
-    assert!(!state.awaits_listing(&book("NEWUSDT"), TTL, after(200)));
-    assert!(state.awaits_listing(&book("NEWUSDT"), TTL, after(330)));
+    assert!(!state.awaits_listing(&unknown, TTL, after(200)));
+    assert!(state.awaits_listing(&unknown, TTL, after(330)));
 
     // A failed refresh is not repeated before its retry time.
     state.failure = Some(RefreshFailure {
@@ -93,8 +109,8 @@ fn an_unknown_symbol_starts_at_most_one_early_refresh_per_ttl() {
         error: ExchangeError::UpstreamRequest("down".into()),
     });
     state.refresh_at = Some(after(700));
-    assert!(!state.awaits_listing(&book("NEWUSDT"), TTL, after(699)));
-    assert!(state.awaits_listing(&book("NEWUSDT"), TTL, after(700)));
+    assert!(!state.awaits_listing(&unknown, TTL, after(699)));
+    assert!(state.awaits_listing(&unknown, TTL, after(700)));
 }
 
 /// An unprepared candle request panics in Ferris code, outside stock's own
@@ -135,47 +151,38 @@ async fn a_core_lost_to_a_panic_is_replaced_without_reloading_metadata() {
     let (_statistics, statistics) = mpsc::channel(1);
     let mut owner = Acquisition::new(Venue::Binance, &config, [catalog, rest, statistics]);
 
-    let command = book("BTCUSDT");
+    let (command, _first) = book("BTCUSDT");
     assert!(owner.admit(command).is_none());
     let load = owner.loads.next().await.unwrap();
     owner.finish_load(load);
     let command = owner.rest.next().await.unwrap();
     owner.run(command).await;
 
-    let (reply, candles) = oneshot::channel();
-    let candle = Command::Snapshot {
-        scope: CatalogScope::Linear,
-        request: SnapshotRequest::Ohlcv(FetchOhlcvParams {
-            symbol: "BTCUSDT".into(),
-            timeframe: None,
-            since: None,
-            limit: None,
-            params: json!({}),
-        }),
-        reply,
-    };
+    let (candle, candles) = snapshot(SnapshotRequest::Ohlcv(FetchOhlcvParams {
+        symbol: "BTCUSDT".into(),
+        timeframe: None,
+        since: None,
+        limit: None,
+        params: json!({}),
+    }));
     rest_queue.send(candle).await.ok().unwrap();
     let command = owner.rest.next().await.unwrap();
     assert!(owner.rest.cores.contains_key(&CatalogScope::Linear));
     owner.run(command).await;
 
-    let (reply, mut books) = oneshot::channel();
-    let mut command = book("BTCUSDT");
-    if let Command::Snapshot { reply: unused, .. } = &mut command {
-        *unused = reply;
-    }
+    let (command, mut books) = book("BTCUSDT");
     rest_queue.send(command).await.ok().unwrap();
     let command = owner.rest.next().await.unwrap();
-    let error = candles.await.unwrap().err().unwrap();
+    let error = candles.await.err().unwrap();
     assert!(error.to_string().contains("panicked"), "{error}");
     assert!(owner.rest.cores.is_empty());
     let command = owner.admit(command).unwrap();
     owner.run(command).await;
     let answer = tokio::select! {
-        answer = &mut books => answer.unwrap(),
+        answer = &mut books => answer,
         _ = owner.rest.next() => unreachable!("no command is queued"),
     };
-    assert!(matches!(answer, Ok(SnapshotResponse::Book(_))));
+    assert!(matches!(answer.as_deref(), Ok(SnapshotResponse::Book(_))));
     assert_eq!(loads.load(Ordering::Relaxed), 1);
     server.abort();
 }

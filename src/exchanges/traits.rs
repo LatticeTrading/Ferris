@@ -15,6 +15,11 @@ pub enum ExchangeError {
     UnsupportedFeature(String),
     #[error("upstream request failed: {0}")]
     UpstreamRequest(String),
+    /// No answer: the request failed below HTTP, or its body was cut off. Stock
+    /// CCXT does not tell a timeout apart from the rest. Clients see it as
+    /// `UpstreamRequest`.
+    #[error("upstream request failed: {0}")]
+    UpstreamConnection(String),
     #[error("upstream response invalid: {0}")]
     UpstreamData(String),
     #[error("internal exchange error: {0}")]
