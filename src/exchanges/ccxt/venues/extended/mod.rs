@@ -124,7 +124,7 @@ pub(in crate::exchanges::ccxt) fn rest_core(
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
     catalog_default, catalog_ttl, configure, data_default, market_types, raw_symbol,
-    trading_metadata,
+    trading_metadata, RATE_LIMIT_PAUSES,
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

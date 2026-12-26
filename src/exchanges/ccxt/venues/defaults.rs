@@ -25,6 +25,10 @@ pub(in crate::exchanges::ccxt) fn configure(
     Ok(())
 }
 
+/// Snapshots refused for their rate are not repeated. Exchanges that count per
+/// minute refuse an early repeat too, and some ban an address that insists.
+pub(in crate::exchanges::ccxt) const RATE_LIMIT_PAUSES: &[std::time::Duration] = &[];
+
 /// How long loaded stock metadata is reused before a request reloads it.
 pub(in crate::exchanges::ccxt) fn catalog_ttl(_config: &Config) -> std::time::Duration {
     std::time::Duration::from_secs(30)

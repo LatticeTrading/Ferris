@@ -4,7 +4,7 @@
 //! Waiters are polled by hand, so each one has joined before the test goes on, and
 //! dropping one is what a client disconnect does to its handler.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     body::Body,
@@ -39,6 +39,13 @@ struct Call {
 impl Call {
     fn answer(self, body: Value) {
         self.reply.send(Json(body).into_response()).unwrap();
+    }
+
+    /// Refuse the call for its rate, inside an HTTP 200.
+    fn refuse(self) {
+        self.answer(
+            json!({"retCode":10006, "retMsg":"Too many visits!", "result":{}, "retExtInfo":{}}),
+        );
     }
 
     /// Reset the connection after the first bytes of the body.
@@ -239,13 +246,13 @@ async fn an_upstream_error_reaches_every_waiter_once() {
         h.waiting(10, Value::Null).await,
         h.waiting(10, Value::Null).await,
     ];
-    h.candle_call(10).await.answer(
-        json!({"retCode":10006, "retMsg":"Too many visits!", "result":{}, "retExtInfo":{}}),
-    );
+    h.candle_call(10)
+        .await
+        .answer(json!({"retCode":10016, "retMsg":"Service error", "result":{}, "retExtInfo":{}}));
     for waiter in waiters {
         match finish(waiter).await {
-            Err(ExchangeError::UpstreamRequest(message)) => assert!(message.contains("10006")),
-            other => panic!("expected the shared rate limit error, got {other:?}"),
+            Err(ExchangeError::UpstreamRequest(message)) => assert!(message.contains("10016")),
+            other => panic!("expected the shared error, got {other:?}"),
         }
     }
     // Nobody retried, and the error is not remembered.
@@ -302,6 +309,99 @@ async fn a_timeout_is_not_retried() {
     let _held = h.candle_call(10).await;
     assert!(lost(finish(first).await));
     assert!(lost(finish(second).await));
+    h.stop().await;
+}
+
+fn refused(result: Result<Vec<CcxtOhlcv>, ExchangeError>) -> bool {
+    matches!(result, Err(ExchangeError::UpstreamRateLimited(_)))
+}
+
+#[tokio::test]
+async fn a_bybit_call_refused_for_its_rate_is_repeated_after_a_pause() {
+    let mut h = Harness::start().await;
+    let waiter = h.waiting(10, Value::Null).await;
+    h.candle_call(10).await.refuse();
+    let at = Instant::now();
+    let repeat = h.candle_call(10).await;
+    assert!(at.elapsed() >= Duration::from_millis(400));
+    let limited = (StatusCode::TOO_MANY_REQUESTS, "Too Many Requests").into_response();
+    repeat.reply.send(limited).unwrap();
+    let at = Instant::now();
+    let repeat = h.candle_call(10).await;
+    assert!(at.elapsed() >= Duration::from_millis(400));
+    repeat.answer(candles(2));
+    closes_at(waiter, 2).await;
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_call_nobody_waits_for_is_not_repeated() {
+    let mut h = Harness::start().await;
+    let left = h.waiting(10, Value::Null).await;
+    let next = h.waiting(11, Value::Null).await;
+    h.candle_call(10).await.refuse();
+    let at = Instant::now();
+    drop(left);
+    let call = h.candle_call(11).await;
+    // The exchange still gets its pause.
+    assert!(at.elapsed() >= Duration::from_millis(400));
+    call.answer(candles(2));
+    closes_at(next, 2).await;
+    h.stop().await;
+}
+
+/// After 1.2 s without an answer a call lets the next one start.
+#[tokio::test]
+async fn nothing_overtakes_a_refused_call_before_its_repeat() {
+    let mut h = Harness::start().await;
+    let first = h.waiting(1, Value::Null).await;
+    let second = h.waiting(2, Value::Null).await;
+    let third = h.waiting(3, Value::Null).await;
+    let call = h.candle_call(1).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    call.refuse();
+    // The second would start 1.2 s after the first attempt.
+    let slow = h.candle_call(1).await;
+    let call = h.candle_call(2).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    slow.refuse();
+    // The third would start 1.2 s after the second, which is still in flight.
+    h.candle_call(1).await.answer(candles(2));
+    closes_at(first, 2).await;
+    call.answer(candles(3));
+    closes_at(second, 3).await;
+    h.candle_call(3).await.answer(candles(4));
+    closes_at(third, 4).await;
+    h.stop().await;
+}
+
+/// Stock reports the two forms of a Binance refusal as different errors.
+#[tokio::test]
+async fn other_venues_are_not_asked_again_after_a_refusal() {
+    let mut h = Harness::start().await;
+    let exchange = CcxtExchange::new(Venue::Binance, h.service.clone());
+    for (status, rate_limited) in [
+        (StatusCode::TOO_MANY_REQUESTS, false),
+        (StatusCode::BAD_REQUEST, true),
+    ] {
+        let candle = exchange.fetch_ohlcv(FetchOhlcvParams {
+            symbol: "BTCUSDT".into(),
+            timeframe: Some("1m".into()),
+            since: None,
+            limit: Some(10),
+            params: Value::Null,
+        });
+        let body = Json(json!({"code":-1003, "msg":"Too many requests"}));
+        let refusal = async {
+            let reply = h.call().await.reply;
+            reply.send((status, body).into_response()).unwrap();
+        };
+        let (result, ()) = timeout(LIMIT, async { tokio::join!(candle, refusal) })
+            .await
+            .unwrap();
+        assert!(result.is_err());
+        assert_eq!(refused(result), rate_limited);
+    }
     h.stop().await;
 }
 

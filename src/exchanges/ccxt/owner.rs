@@ -29,6 +29,7 @@ use super::{
     statistics_profile,
     stream::{live_scope, prepare_live, PreparedTopic},
     venue::{exchange_error, CatalogScope, MarketState, Provider, ProviderConfig, Venue},
+    venues::rate_limit_pauses,
 };
 
 /// Commands one lane queues before its senders wait.
@@ -584,8 +585,8 @@ struct FinishedCall {
     core: Option<Core>,
 }
 
-/// When a call went to the exchange. Empty while it waits for the limiter, and
-/// for good if nothing may overtake it.
+/// When a call last went to the exchange. Empty while it waits for the limiter
+/// or, after a refusal, to be repeated, and for good if nothing may overtake it.
 type Sent = Rc<Cell<Option<Instant>>>;
 
 struct InFlight {
@@ -603,7 +604,6 @@ struct Lane<'a> {
     max_calls: usize,
     /// Number of calls started.
     started: u64,
-    /// Oldest first. All but the last are slow.
     in_flight: Vec<InFlight>,
     /// One idle core per scope, with its connection and rate limiter.
     cores: HashMap<CatalogScope, Core>,
@@ -629,11 +629,12 @@ impl<'a> Lane<'a> {
     /// Dropping this future loses neither.
     async fn next(&mut self) -> Option<Command> {
         loop {
-            let Some(newest) = self.in_flight.last() else {
+            let now = Instant::now();
+            let sent = self.in_flight.iter();
+            let Some(last) = sent.map(|call| call.sent.get().unwrap_or(now)).max() else {
                 return self.queue.next().await;
             };
-            let now = Instant::now();
-            let free_at = newest.sent.get().unwrap_or(now) + SLOW_CALL;
+            let free_at = last + SLOW_CALL;
             let room = self.in_flight.len() < self.max_calls;
             let free = room && free_at <= now;
             if free {
@@ -889,7 +890,14 @@ impl<'a> Acquisition<'a> {
                         if !request.is_large() {
                             sent.set(Some(Instant::now()));
                         }
-                        let result = catch_panic(reply.run(config.request_timeout(), async || {
+                        let pauses = rate_limit_pauses(venue);
+                        let pause = async |length| {
+                            // Nothing may overtake this call meanwhile.
+                            let before = sent.take();
+                            tokio::time::sleep(length).await;
+                            sent.set(before.map(|_| Instant::now()));
+                        };
+                        let attempt = async || {
                             fetch_snapshot(
                                 venue,
                                 &mut core.provider,
@@ -898,8 +906,9 @@ impl<'a> Acquisition<'a> {
                                 &request,
                             )
                             .await
-                        }))
-                        .await;
+                        };
+                        let run = reply.run(config.request_timeout(), pauses, pause, attempt);
+                        let result = catch_panic(run).await;
                         let core = result.is_ok().then_some(core);
                         reply.send(result.unwrap_or_else(|panic| {
                             Err(ExchangeError::UpstreamRequest(format!(

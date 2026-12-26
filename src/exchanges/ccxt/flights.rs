@@ -3,19 +3,14 @@
 //! This is not a cache: a request leaves the table before its result is
 //! published, so callers only join an acquisition that was pending when they asked.
 
-use std::{
-    collections::HashMap,
-    future::Future,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use futures_util::{
     future::{BoxFuture, Shared, WeakShared},
     FutureExt,
 };
 use parking_lot::Mutex;
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, time::Instant};
 
 use crate::exchanges::traits::ExchangeError;
 
@@ -26,6 +21,11 @@ use super::{
 
 pub(super) type Outcome = Result<Arc<SnapshotResponse>, ExchangeError>;
 type Pending = BoxFuture<'static, Outcome>;
+
+/// A refused request older than this is not repeated. Requests wait for the
+/// pauses of those before them too, so a refusal that lasts would otherwise let
+/// the queue, and every caller's wait, grow without end.
+const PATIENCE: Duration = Duration::from_secs(8);
 
 #[derive(PartialEq, Eq, Hash)]
 struct Key {
@@ -66,6 +66,7 @@ impl Flights {
                 key: Arc::clone(&key),
             },
             sender,
+            asked: Instant::now(),
         };
         let flight = start(key.request.clone(), reply, response).boxed().shared();
         flights.insert(key, flight.downgrade().expect("unpolled flight"));
@@ -77,6 +78,7 @@ impl Flights {
 pub(super) struct Reply {
     entry: Entry,
     sender: oneshot::Sender<Outcome>,
+    asked: Instant,
 }
 
 impl Reply {
@@ -88,20 +90,39 @@ impl Reply {
     /// Run the acquisition. A lost connection would fail a whole group for one
     /// call, so while several waiters remain it is tried once more. An attempt
     /// that took `timeout` may have timed out, and those are never repeated.
+    /// A call refused for its rate is repeated after each of `pauses` in turn,
+    /// which `pause` waits out, while anyone still wants the answer and it is
+    /// not overdue.
     pub(super) async fn run(
         &self,
         timeout: Duration,
+        pauses: &[Duration],
+        pause: impl AsyncFn(Duration),
         mut attempt: impl AsyncFnMut() -> Result<SnapshotResponse, ExchangeError>,
     ) -> Result<SnapshotResponse, ExchangeError> {
-        let started = Instant::now();
-        let result = attempt().await;
-        if matches!(result, Err(ExchangeError::UpstreamConnection(_)))
-            && started.elapsed() < timeout
-            && self.waiters() > 1
-        {
-            return attempt().await;
+        let mut pauses = pauses.iter();
+        let mut reconnected = false;
+        loop {
+            let started = Instant::now();
+            let result = attempt().await;
+            match result {
+                Err(ExchangeError::UpstreamConnection(_))
+                    if !reconnected && started.elapsed() < timeout && self.waiters() > 1 =>
+                {
+                    reconnected = true;
+                }
+                Err(ExchangeError::UpstreamRateLimited(_)) if self.asked.elapsed() < PATIENCE => {
+                    let Some(length) = pauses.next() else {
+                        return result;
+                    };
+                    pause(*length).await;
+                    if self.is_abandoned() {
+                        return result;
+                    }
+                }
+                _ => return result,
+            }
         }
-        result
     }
 
     fn waiters(&self) -> usize {
