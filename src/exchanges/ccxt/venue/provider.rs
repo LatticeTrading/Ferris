@@ -1,4 +1,4 @@
-use ccxt::{types::Market, Params, TypedExchange};
+use ccxt::{exchanges, types::Market, Params, TypedExchange};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::exchanges::traits::ExchangeError;
@@ -43,20 +43,65 @@ impl Provider {
         scope: CatalogScope,
         config: &ProviderConfig,
     ) -> Self {
-        let config = Some(config.for_scope(venue, scope));
+        let value = Some(config.for_scope(venue, scope));
+        // A core comes with a rate limiter of its own; use the exchange's.
+        macro_rules! throttled {
+            ($exchange:ident, $core:expr) => {{
+                let mut core = $core;
+                core.exchange.internals.throttle = config.throttle.clone();
+                Self::$exchange(ccxt::$exchange::from_core(core))
+            }};
+        }
         match venue {
-            Venue::Binance => Self::Binance(ccxt::Binance::new(config)),
-            Venue::Bybit => Self::Bybit(ccxt::Bybit::new(config)),
-            Venue::Hyperliquid => Self::Hyperliquid(ccxt::Hyperliquid::new(config)),
-            Venue::Lighter => Self::Lighter(ccxt::Lighter::new(config)),
-            Venue::Aster => Self::Aster(ccxt::Aster::new(config)),
-            Venue::Apex => Self::Apex(ccxt::Apex::new(config)),
-            Venue::Bitfinex => Self::Bitfinex(ccxt::Bitfinex::new(config)),
-            Venue::Kucoin => Self::Kucoin(ccxt::Kucoin::new(config)),
-            Venue::Nado => Self::Nado(ccxt::Nado::new(config)),
+            Venue::Binance => throttled!(Binance, exchanges::binance::BinanceCore::new(value)),
+            Venue::Bybit => throttled!(Bybit, exchanges::bybit::BybitCore::new(value)),
+            Venue::Hyperliquid => throttled!(
+                Hyperliquid,
+                exchanges::hyperliquid::HyperliquidCore::new(value)
+            ),
+            Venue::Lighter => throttled!(Lighter, exchanges::lighter::LighterCore::new(value)),
+            Venue::Aster => throttled!(Aster, exchanges::aster::AsterCore::new(value)),
             Venue::Extended => {
-                Self::Extended(super::super::venues::extended::rest_provider(config))
+                throttled!(Extended, super::super::venues::extended::rest_core(value))
             }
+            Venue::Apex => throttled!(Apex, exchanges::apex::ApexCore::new(value)),
+            Venue::Bitfinex => throttled!(Bitfinex, exchanges::bitfinex::BitfinexCore::new(value)),
+            Venue::Kucoin => throttled!(Kucoin, exchanges::kucoin::KucoinCore::new(value)),
+            Venue::Nado => throttled!(Nado, exchanges::nado::NadoCore::new(value)),
+        }
+    }
+
+    /// Another provider with this one's loaded markets, made without a request:
+    /// stock `Value`s are reference counted, so the copy shares them. It also
+    /// shares the HTTP connections and the exchange's rate limiter. `self` must
+    /// not have failed a call: a core can be left half changed by one.
+    pub(in crate::exchanges::ccxt) fn fork(&self) -> Self {
+        macro_rules! fork {
+            ($($exchange:ident $module:ident $core:ident,)+) => {
+                match self {
+                    $(Self::$exchange(source) => {
+                        // Not `source.exchange.clone()`: stock has a method of
+                        // that name. The derived clone resets the internals.
+                        let mut exchange = Clone::clone(&source.exchange);
+                        exchange.internals.throttle = source.internals.throttle.clone();
+                        exchange.internals.http_client = source.internals.http_client.clone();
+                        let core = exchanges::$module::$core { exchange };
+                        Self::$exchange(ccxt::$exchange::from_core(core))
+                    })+
+                }
+            };
+        }
+        fork! {
+            Binance binance BinanceCore,
+            Bybit bybit BybitCore,
+            Hyperliquid hyperliquid HyperliquidCore,
+            Lighter lighter LighterCore,
+            Aster aster AsterCore,
+            Extended extended ExtendedCore,
+            Apex apex ApexCore,
+            Bitfinex bitfinex BitfinexCore,
+            Kucoin kucoin KucoinCore,
+            Nado nado NadoCore,
         }
     }
 
