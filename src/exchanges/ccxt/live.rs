@@ -8,7 +8,10 @@ use std::{
 };
 
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{broadcast, oneshot, watch, Notify};
+use tokio::{
+    sync::{broadcast, oneshot, watch, Notify},
+    time::Instant,
+};
 
 use crate::{
     exchanges::traits::ExchangeError,
@@ -87,6 +90,12 @@ const MAX_RECONNECT: Duration = Duration::from_secs(15);
 /// at a few times its cost on a fresh connection.
 const RETAINED_HASH_FLOOR: usize = 512;
 const RETAINED_HASH_RATIO: usize = 4;
+/// Stock CCXT does not notice a connection that has gone silent, so a live
+/// session does not prove its last book current. A feed that has been silent
+/// for twice its longest pause so far is taken to be stalled, within these
+/// bounds; before its second update, only the upper one applies.
+const MIN_STALL: Duration = Duration::from_secs(1);
+const MAX_STALL: Duration = Duration::from_secs(10);
 
 /// Shared, owned catalog cell for maintained statistics and book metadata. The coordinator
 /// publishes a fresh snapshot after a REST catalog reload; the live feed merges
@@ -145,10 +154,41 @@ struct Feed {
     spec: Arc<LiveSpec>,
     sender: broadcast::Sender<Publication>,
     delivery: Arc<DeliveryState>,
+    /// Last published order book. Replacing and publishing, like reading and
+    /// attaching, happen under this lock, so a joiner sees each book exactly
+    /// once. Empty once its epoch has ended.
+    latest: Mutex<Option<Latest>>,
     /// Recent forced executions of this feed, for late joiners. Appending and
     /// publishing, like snapshotting and attaching, happen under this lock, so
     /// a joiner sees each row exactly once. Gone with the feed: not history.
     liquidations: Mutex<VecDeque<Liquidation>>,
+}
+
+struct Latest {
+    publication: Publication,
+    at: Instant,
+    /// Longest time between two publications of this epoch.
+    pause: Option<Duration>,
+}
+
+impl Latest {
+    fn after(previous: Option<Self>, publication: Publication) -> Self {
+        let at = Instant::now();
+        let pause = previous.map(|last| (at - last.at).max(last.pause.unwrap_or_default()));
+        Self {
+            publication,
+            at,
+            pause,
+        }
+    }
+
+    /// When the feed counts as stalled unless it publishes again.
+    fn stalls_at(&self) -> Instant {
+        self.at
+            + self
+                .pause
+                .map_or(MAX_STALL, |pause| (pause * 2).clamp(MIN_STALL, MAX_STALL))
+    }
 }
 
 impl Feed {
@@ -160,6 +200,7 @@ impl Feed {
         first: bool,
         liquidations: bool,
     ) -> Option<RealtimeReceiver> {
+        let latest = self.latest.lock();
         let retained = self.liquidations.lock();
         let receiver = self.sender.subscribe();
         let receiver = if first {
@@ -177,8 +218,19 @@ impl Feed {
                     }),
                 ))))
         } else {
-            receiver.with_filter(UpdateFilter::Market)
+            receiver.with_filter(UpdateFilter::Market).with_initial(
+                latest
+                    .as_ref()
+                    .filter(|book| Instant::now() < book.stalls_at())
+                    .map(|book| book.publication.clone()),
+            )
         })
+    }
+
+    /// End the current epoch. What it published is no longer replayed.
+    fn end_epoch(&self) -> u64 {
+        *self.latest.lock() = None;
+        self.delivery.epoch.fetch_add(1, Ordering::AcqRel) + 1
     }
 }
 
@@ -434,6 +486,7 @@ fn new_feed(
         spec,
         sender,
         delivery: Arc::new(DeliveryState::default()),
+        latest: Mutex::new(None),
         liquidations: Mutex::new(VecDeque::new()),
     });
     let receiver = feed
@@ -480,7 +533,7 @@ struct ActiveFeed {
 
 impl ActiveFeed {
     fn new(feed: Arc<Feed>) -> Self {
-        let epoch = feed.delivery.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let epoch = feed.end_epoch();
         Self {
             feed,
             epoch,
@@ -494,10 +547,17 @@ impl ActiveFeed {
     }
 
     fn publish(&self, update: RealtimeUpdate, book_depth: usize) {
-        let _ = self.feed.sender.send(Publication {
+        let publication = Publication {
             book_depth,
             ..Publication::at(self.epoch, update)
-        });
+        };
+        let mut latest = self.feed.latest.lock();
+        // A book is complete state; trades and candles are increments a joiner
+        // would read as new.
+        if matches!(publication.update, RealtimeUpdate::OrderBook(_)) {
+            *latest = Some(Latest::after(latest.take(), publication.clone()));
+        }
+        let _ = self.feed.sender.send(publication);
     }
 
     /// Retain and publish forced executions. A print the venue replays (a
@@ -534,7 +594,7 @@ impl ActiveFeed {
 
     fn invalidate(&mut self) {
         self.ready = false;
-        self.epoch = self.feed.delivery.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.epoch = self.feed.end_epoch();
         // A new epoch/reconnect means the stock cache is cleared and rebuilt:
         // stale pointer marks would otherwise suppress the fresh baseline.
         self.ticker_marks.clear();
@@ -708,9 +768,8 @@ async fn run_url(
 }
 
 fn publish_error(feed: &Feed, message: String) {
-    let epoch = feed.delivery.epoch.fetch_add(1, Ordering::AcqRel) + 1;
     let _ = feed.sender.send(Publication::at(
-        epoch,
+        feed.end_epoch(),
         RealtimeUpdate::Error(message.into()),
     ));
 }
