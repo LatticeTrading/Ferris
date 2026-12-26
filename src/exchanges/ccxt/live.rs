@@ -7,7 +7,7 @@ use std::{
         Arc, LazyLock,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use parking_lot::{Mutex, RwLock};
@@ -635,6 +635,15 @@ fn desired_feeds(control: &Mutex<Control>) -> Vec<Arc<Feed>> {
     control.feeds.values().cloned().collect()
 }
 
+/// A session that lived this long, or delivered data for `HEALTHY_DATA`, was a
+/// working one: the next dial starts the backoff over.
+const HEALTHY_LIFE: Duration = Duration::from_secs(30);
+const HEALTHY_DATA: Duration = Duration::from_secs(5);
+
+fn was_healthy(lived: Duration, delivering: Option<Duration>) -> bool {
+    lived > HEALTHY_LIFE || delivering.is_some_and(|time| time >= HEALTHY_DATA)
+}
+
 async fn run_url(
     url: &str,
     slot: Option<usize>,
@@ -667,7 +676,7 @@ async fn run_url(
         let worker_changed = Arc::clone(&changed);
         let mut worker_stop = stop.clone();
         let (reply, response) = oneshot::channel();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         // Every reconnect gets a new OS thread as well as a new runtime: the
         // stock deferred coroutine queue is thread-local and not cancellable.
         let thread = thread::Builder::new()
@@ -683,6 +692,7 @@ async fn run_url(
                 },
             )
             .spawn(move || {
+                let mut first_data = None;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -696,6 +706,7 @@ async fn run_url(
                                 &worker_control,
                                 &worker_changed,
                                 &mut worker_stop,
+                                &mut first_data,
                             ));
                             // Drop stock reader/writer/keepalive tasks before a
                             // replacement can use the same registry URL.
@@ -711,7 +722,7 @@ async fn run_url(
                 let exit = result.unwrap_or_else(|panic| {
                     SessionExit::Reconnect(super::stream::panic_error(panic))
                 });
-                let _ = reply.send(exit);
+                let _ = reply.send((exit, first_data));
             });
         let thread = match thread {
             Ok(thread) => thread,
@@ -726,7 +737,7 @@ async fn run_url(
             thread: Some(thread),
             stop: stopping.clone(),
         };
-        let exit = response.await.unwrap_or(SessionExit::Stop);
+        let (exit, first_data) = response.await.unwrap_or((SessionExit::Stop, None));
         // The reply is the thread's final action. Joining also runs its TLS
         // destructors; cancellation of this supervisor joins via SessionThread.
         if let Some(thread) = session.thread.take() {
@@ -765,13 +776,22 @@ async fn run_url(
                 for feed in desired_feeds(&control) {
                     publish_error(&feed, error.to_string());
                 }
-                if started.elapsed() > Duration::from_secs(30) {
+                if was_healthy(
+                    started.elapsed(),
+                    first_data.map(|at: Instant| at.elapsed()),
+                ) {
                     delay = INITIAL_RECONNECT;
                 }
-                tokio::select! {
-                    _ = stop.changed() => {},
-                    _ = changed.notified() => {},
-                    _ = tokio::time::sleep(delay) => {},
+                // A change in demand does not shorten the wait: every newcomer
+                // would cost a dial and double the delay for all. Only the last
+                // viewer leaving ends it.
+                let retry = tokio::time::Instant::now() + delay;
+                loop {
+                    tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = changed.notified() => if desired_feeds(&control).is_empty() { break },
+                        _ = tokio::time::sleep_until(retry) => break,
+                    }
                 }
                 delay = (delay * 2).min(MAX_RECONNECT);
             }
@@ -827,6 +847,7 @@ async fn run_session(
     control: &Mutex<Control>,
     changed: &Notify,
     stop: &mut watch::Receiver<bool>,
+    first_data: &mut Option<Instant>,
 ) -> SessionExit {
     let desired = desired_feeds(control);
     let Some(first) = desired.first() else {
@@ -1196,6 +1217,7 @@ async fn run_session(
                 }
                 current.ready = true;
                 current.publish(update, book_depth);
+                first_data.get_or_insert_with(Instant::now);
             }
             Ok(None) => {}
             Err(error) => break SessionExit::Reconnect(error),

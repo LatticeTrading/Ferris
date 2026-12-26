@@ -90,6 +90,7 @@ pub(super) fn session(spec: Arc<LiveSpec>) -> Session {
                 &control,
                 &changed,
                 &mut stopping,
+                &mut None,
             )
             .await
         }),
