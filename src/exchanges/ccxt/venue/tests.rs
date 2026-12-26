@@ -29,7 +29,6 @@ fn only_a_missing_answer_is_a_connection_error() {
         ExchangeError::UpstreamConnection(_)
     ));
     for (kind, message) in [
-        ("RateLimitExceeded", "bybit {\"retCode\":10006}"),
         ("DDoSProtection", "blocked"),
         ("ExchangeNotAvailable", "HTTP 502: "),
         ("RequestTimeout", "HTTP 504: "),
@@ -42,6 +41,14 @@ fn only_a_missing_answer_is_a_connection_error() {
             "{kind}"
         );
     }
+    assert!(matches!(
+        convert(
+            Venue::Bybit,
+            "RateLimitExceeded",
+            "bybit {\"retCode\":10006}"
+        ),
+        ExchangeError::UpstreamRateLimited(_)
+    ));
     // An API answer stock files under the same kind.
     assert!(matches!(
         convert(Venue::Aster, "NetworkError", "aster {\"code\":-1001}"),

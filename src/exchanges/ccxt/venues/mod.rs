@@ -79,6 +79,11 @@ pub(super) fn data_capabilities(venue: Venue) -> crate::models::ExchangeDataCapa
     capabilities
 }
 
+/// How long to wait before each repeat of a snapshot refused for its rate.
+pub(super) fn rate_limit_pauses(venue: Venue) -> &'static [std::time::Duration] {
+    dispatch!(venue, exchange => exchange::RATE_LIMIT_PAUSES)
+}
+
 fn scope_error(venue: Venue, scope: CatalogScope) -> ExchangeError {
     ExchangeError::BadSymbol(format!(
         "{} has no qualified {scope:?} catalog profile",

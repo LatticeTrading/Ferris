@@ -145,3 +145,41 @@ fn params_separate_by_content_but_not_key_order() {
     }
     assert!(!shares_params(json!({"a": [1, 2]}), json!({"a": [2, 1]})));
 }
+
+/// When a request that waited `queued` seconds and is always refused goes out,
+/// in seconds after its turn came.
+async fn refused_calls(queued: u64) -> Vec<u64> {
+    let mut reply = None;
+    let _waiter = Flights::default().join(
+        CatalogScope::Linear,
+        SnapshotRequest::Ohlcv(candles()),
+        |_, sender, response| {
+            reply = Some(sender);
+            async { response.await.unwrap() }
+        },
+    );
+    tokio::time::sleep(Duration::from_secs(queued)).await;
+    let started = Instant::now();
+    let mut calls = Vec::new();
+    let pauses = [1, 2].map(Duration::from_secs);
+    let result = reply
+        .unwrap()
+        .run(Duration::MAX, &pauses, tokio::time::sleep, async || {
+            calls.push(started.elapsed().as_secs());
+            Err(ExchangeError::UpstreamRateLimited("refused".into()))
+        })
+        .await;
+    assert!(matches!(result, Err(ExchangeError::UpstreamRateLimited(_))));
+    calls
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_call_is_repeated_once_per_pause() {
+    assert_eq!(refused_calls(0).await, [0, 1, 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_request_is_not_repeated() {
+    assert_eq!(refused_calls(7).await, [0, 1]);
+    assert_eq!(refused_calls(8).await, [0]);
+}

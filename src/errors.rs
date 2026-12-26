@@ -51,7 +51,9 @@ fn map_exchange_error(error: ExchangeError) -> (StatusCode, &'static str, String
         ExchangeError::UnsupportedFeature(message) => {
             (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE", message)
         }
-        ExchangeError::UpstreamRequest(message) | ExchangeError::UpstreamConnection(message) => {
+        ExchangeError::UpstreamRequest(message)
+        | ExchangeError::UpstreamConnection(message)
+        | ExchangeError::UpstreamRateLimited(message) => {
             (StatusCode::BAD_GATEWAY, "UPSTREAM_REQUEST_FAILED", message)
         }
         ExchangeError::UpstreamData(message) => {

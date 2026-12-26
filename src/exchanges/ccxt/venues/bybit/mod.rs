@@ -1,5 +1,7 @@
 //! Bybit provider configuration and catalog identity policy.
 
+use std::time::Duration;
+
 use ccxt::types::Market;
 use serde_json::{json, Value as JsonValue};
 
@@ -111,5 +113,10 @@ pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 pub(in crate::exchanges::ccxt) use super::defaults::{
     catalog_ttl, configure, display_quote, raw_symbol, trading_metadata,
 };
+
+/// Bybit's refusals (10006) are short: in production the calls sent right after
+/// one succeeded. A blocked address gets HTTP 403, which is not repeated.
+pub(in crate::exchanges::ccxt) const RATE_LIMIT_PAUSES: &[Duration] =
+    &[Duration::from_millis(500); 4];
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Linear;
