@@ -9,7 +9,7 @@ use tokio::time::timeout;
 use super::liquidations::{contract, Fixture};
 use crate::{
     exchanges::ccxt::{
-        live::{owner_budget, LiveHub},
+        live::{owner_budget, LiveHub, LINGER},
         Venue,
     },
     realtime::RealtimeChannel,
@@ -43,7 +43,7 @@ async fn open(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_venue_at_its_connection_budget_is_refused_by_name_and_no_other_venue_is() {
-    let hub = LiveHub::default();
+    let hub = LiveHub::new(LINGER);
     let budget = owner_budget(Venue::Bybit);
     // One distinct Bybit URL per fixture, one more than the venue may hold.
     let bybit: Vec<(Fixture, String)> = (0..=budget)

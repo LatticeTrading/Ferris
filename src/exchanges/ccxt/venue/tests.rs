@@ -3,7 +3,10 @@ mod liquidations;
 
 use super::*;
 use crate::exchanges::ccxt::{
-    catalog::Catalog, live::LiveHub, owner::CatalogSnapshot, stream::prepare_live,
+    catalog::Catalog,
+    live::{LiveHub, LINGER},
+    owner::CatalogSnapshot,
+    stream::prepare_live,
 };
 use crate::realtime::{RealtimeChannel, RealtimeTopic, RealtimeUpdate};
 use ccxt::types::Market;
@@ -98,7 +101,7 @@ async fn trade_owner_delivers_new_rows(venue: Venue) {
     )
     .await
     .unwrap();
-    let hub = LiveHub::default();
+    let hub = LiveHub::new(LINGER);
     let mut subscription = hub.subscribe(prepared).await.unwrap();
     timeout(Duration::from_secs(5), registered)
         .await

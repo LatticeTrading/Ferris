@@ -96,6 +96,15 @@ const RETAINED_HASH_RATIO: usize = 4;
 /// bounds; before its second update, only the upper one applies.
 const MIN_STALL: Duration = Duration::from_secs(1);
 const MAX_STALL: Duration = Duration::from_secs(10);
+/// How long an order book stays subscribed upstream after its last viewer
+/// left, so a client that reconnects or switches back finds it live. A feed
+/// that stalls goes at once: resubscribing is what recovers it. Trades and
+/// candles go at once too: they are never replayed, so whoever comes back is
+/// better served by a new subscription.
+pub(super) const LINGER: Duration = Duration::from_secs(30);
+/// Every feed of a connection makes each of its frames costlier (about 85us at
+/// one feed, 290us at 100), so only this many may linger: a page's worth.
+const MAX_LINGERING: usize = 32;
 
 /// Shared, owned catalog cell for maintained statistics and book metadata. The coordinator
 /// publishes a fresh snapshot after a REST catalog reload; the live feed merges
@@ -125,9 +134,9 @@ impl CatalogWatch {
 // The stock registry is process-global, including across CcxtService instances.
 static URL_OWNERS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
-#[derive(Default)]
 pub(super) struct LiveHub {
     state: Mutex<HubState>,
+    linger: Duration,
 }
 
 #[derive(Default)]
@@ -147,7 +156,50 @@ struct UrlOwner {
 
 struct Control {
     accepting: bool,
+    linger: Duration,
     feeds: HashMap<String, Arc<Feed>>,
+}
+
+impl Control {
+    /// Drop every feed that neither has a viewer nor lingers.
+    fn prune(&mut self) {
+        let (now, linger) = (Instant::now(), self.linger);
+        self.feeds.retain(|_, feed| {
+            feed.viewed() || feed.lingers_until(linger).is_some_and(|until| now < until)
+        });
+        let lingering = self.feeds.values().filter(|feed| !feed.viewed()).count();
+        for _ in MAX_LINGERING..lingering {
+            self.evict();
+        }
+    }
+
+    /// When the first lingering feed is due to go.
+    fn lapse(&self) -> Option<Instant> {
+        self.feeds
+            .values()
+            .filter(|feed| !feed.viewed())
+            .filter_map(|feed| feed.lingers_until(self.linger))
+            .min()
+    }
+
+    /// Give up the feed that has lingered longest, if any does.
+    fn evict(&mut self) -> bool {
+        let oldest = self
+            .feeds
+            .iter()
+            .filter(|(_, feed)| !feed.viewed())
+            .min_by_key(|(_, feed)| *feed.delivery.left_at.lock())
+            .map(|(key, _)| key.clone());
+        oldest.is_some_and(|key| self.feeds.remove(&key).is_some())
+    }
+
+    /// `None` while anyone is watching, otherwise when the last viewer left.
+    /// A connection without feeds is already closing and sorts first.
+    fn idle_since(&self) -> Option<Option<Instant>> {
+        self.feeds.values().try_fold(None, |last, feed| {
+            (!feed.viewed()).then(|| last.max(*feed.delivery.left_at.lock()))
+        })
+    }
 }
 
 struct Feed {
@@ -192,23 +244,14 @@ impl Latest {
 }
 
 impl Feed {
-    /// Attach one viewer. `first` creates the feed's initial demand; a later
-    /// viewer fails to join a generation whose last viewer already left.
-    fn viewer(
-        &self,
-        changed: Arc<Notify>,
-        first: bool,
-        liquidations: bool,
-    ) -> Option<RealtimeReceiver> {
+    /// Attach one viewer. A feed its connection still owns can always take
+    /// one, also when it lingers: it is released only by leaving `Control`.
+    fn viewer(&self, changed: Arc<Notify>, liquidations: bool) -> RealtimeReceiver {
         let latest = self.latest.lock();
         let retained = self.liquidations.lock();
-        let receiver = self.sender.subscribe();
-        let receiver = if first {
-            RealtimeReceiver::new(receiver, Arc::clone(&self.delivery), changed)
-        } else {
-            RealtimeReceiver::join(receiver, Arc::clone(&self.delivery), changed)?
-        };
-        Some(if liquidations {
+        let receiver =
+            RealtimeReceiver::new(self.sender.subscribe(), Arc::clone(&self.delivery), changed);
+        if liquidations {
             receiver
                 .with_filter(UpdateFilter::Liquidations)
                 .with_initial(Some(Publication::new(RealtimeUpdate::Liquidations(
@@ -224,7 +267,20 @@ impl Feed {
                     .filter(|book| Instant::now() < book.stalls_at())
                     .map(|book| book.publication.clone()),
             )
-        })
+        }
+    }
+
+    fn viewed(&self) -> bool {
+        self.delivery.viewers.load(Ordering::Acquire) != 0
+    }
+
+    /// Until when the feed stays subscribed without a viewer: the end of its
+    /// grace period, or before it when the feed stalls. Only a feed with a
+    /// book to hand to whoever comes back lingers.
+    fn lingers_until(&self, linger: Duration) -> Option<Instant> {
+        let stalls_at = self.latest.lock().as_ref()?.stalls_at();
+        let left_at = (*self.delivery.left_at.lock())?;
+        Some(stalls_at.min(left_at + linger))
     }
 
     /// End the current epoch. What it published is no longer replayed.
@@ -234,7 +290,39 @@ impl Feed {
     }
 }
 
+impl HubState {
+    /// Close the longest idle connection whose going lets `spec` be admitted,
+    /// and return its completion. Without a free slot only one at the same
+    /// base URL helps.
+    fn retire_idle(&self, spec: &LiveSpec, slot_free: bool) -> Option<watch::Receiver<bool>> {
+        let (_, owner) = self
+            .owners
+            .iter()
+            .filter(|(url, owner)| {
+                owner.venue == spec.venue
+                    && (slot_free
+                        || url
+                            .rsplit_once('/')
+                            .is_some_and(|(base, _)| base == spec.url))
+            })
+            .filter_map(|(_, owner)| Some((owner.control.lock().idle_since()?, owner)))
+            .min_by_key(|(since, _)| *since)?;
+        let mut control = owner.control.lock();
+        control.accepting = false;
+        control.feeds.clear();
+        owner.stop.send_replace(true);
+        Some(owner.finished.clone())
+    }
+}
+
 impl LiveHub {
+    pub(super) fn new(linger: Duration) -> Self {
+        Self {
+            state: Mutex::default(),
+            linger,
+        }
+    }
+
     pub(super) async fn subscribe(
         &self,
         prepared: PreparedTopic,
@@ -275,11 +363,10 @@ impl LiveHub {
                     (0..slots)
                         .map(|slot| format!("{}/{slot}", spec.url))
                         .find(|url| !hub.owners.contains_key(url))
-                        .ok_or_else(|| capacity("all stock Binance URL slots are in use"))?
                 } else {
-                    spec.url.clone()
+                    Some(spec.url.clone())
                 };
-                if let Some(owner) = hub.owners.get(&url) {
+                if let Some(owner) = url.as_ref().and_then(|url| hub.owners.get(url)) {
                     if let Some(receiver) = owner.attach(Arc::clone(&spec), liquidations)? {
                         return Ok(RealtimeSubscription {
                             key: client_key,
@@ -295,19 +382,37 @@ impl LiveHub {
                         .values()
                         .filter(|owner| owner.venue == spec.venue)
                         .count();
-                    admit_owner(spec.venue, held, hub.owners.len())?;
-                    let slot = spec
-                        .slots
-                        .and_then(|_| url.rsplit('/').next()?.parse().ok());
-                    let (owner, receiver) =
-                        UrlOwner::start(url.clone(), slot, Arc::clone(&spec), liquidations)?;
-                    hub.owners.insert(url, Arc::new(owner));
-                    return Ok(RealtimeSubscription {
-                        key: client_key,
-                        topic,
-                        levels_limit: levels,
-                        receiver: receiver.with_book_amount_mode(mode).with_book_depth(depth),
-                    });
+                    let slot_free = url.is_some();
+                    let admitted = url
+                        .ok_or_else(|| capacity("all stock Binance URL slots are in use"))
+                        .and_then(|url| {
+                            admit_owner(spec.venue, held, hub.owners.len()).map(|()| url)
+                        });
+                    match admitted {
+                        Ok(url) => {
+                            let slot = spec
+                                .slots
+                                .and_then(|_| url.rsplit('/').next()?.parse().ok());
+                            let (owner, receiver) = UrlOwner::start(
+                                url.clone(),
+                                slot,
+                                Arc::clone(&spec),
+                                liquidations,
+                                self.linger,
+                            )?;
+                            hub.owners.insert(url, Arc::new(owner));
+                            return Ok(RealtimeSubscription {
+                                key: client_key,
+                                topic,
+                                levels_limit: levels,
+                                receiver: receiver
+                                    .with_book_amount_mode(mode)
+                                    .with_book_depth(depth),
+                            });
+                        }
+                        // Demand comes before a connection nobody is watching.
+                        Err(refusal) => Some(hub.retire_idle(&spec, slot_free).ok_or(refusal)?),
+                    }
                 }
             };
             if let Some(mut finished) = waiting {
@@ -351,6 +456,7 @@ impl UrlOwner {
         slot: Option<usize>,
         spec: Arc<LiveSpec>,
         liquidations: bool,
+        linger: Duration,
     ) -> Result<(Self, RealtimeReceiver), ExchangeError> {
         let reservation = UrlReservation::acquire(&url)?;
         let venue = spec.venue;
@@ -358,6 +464,7 @@ impl UrlOwner {
         let (feed, receiver) = new_feed(Arc::clone(&spec), Arc::clone(&changed), liquidations);
         let control = Arc::new(Mutex::new(Control {
             accepting: true,
+            linger,
             feeds: HashMap::from([(spec.key.clone(), feed)]),
         }));
         let (stop, stopping) = watch::channel(false);
@@ -395,12 +502,13 @@ impl UrlOwner {
     }
 
     fn attach_existing(&self, key: &str, liquidations: bool) -> Option<RealtimeReceiver> {
-        let control = self.control.lock();
+        let mut control = self.control.lock();
         if !control.accepting {
             return None;
         }
+        control.prune();
         let feed = control.feeds.get(key)?;
-        feed.viewer(Arc::clone(&self.changed), false, liquidations)
+        Some(feed.viewer(Arc::clone(&self.changed), liquidations))
     }
 
     fn attach(
@@ -412,17 +520,11 @@ impl UrlOwner {
         if !control.accepting {
             return Ok(None);
         }
+        // Demand comes before a feed nobody is watching.
+        control.prune();
         control
             .feeds
-            .retain(|_, feed| feed.delivery.viewers.load(Ordering::Acquire) != 0);
-        let maximum = if spec.venue == Venue::Bitfinex {
-            BITFINEX_FEEDS
-        } else {
-            MAX_SHARED_FEEDS
-        };
-        if control.feeds.len() >= maximum {
-            return Err(capacity("shared live URL subscription limit reached"));
-        }
+            .retain(|_, feed| feed.viewed() || feed.spec.hash != spec.hash);
         if control
             .feeds
             .values()
@@ -431,6 +533,14 @@ impl UrlOwner {
             return Err(ExchangeError::UnsupportedFeature(
                 "stock CCXT cannot maintain these conflicting acquisitions at the same URL".into(),
             ));
+        }
+        let maximum = if spec.venue == Venue::Bitfinex {
+            BITFINEX_FEEDS
+        } else {
+            MAX_SHARED_FEEDS
+        };
+        if control.feeds.len() >= maximum && !control.evict() {
+            return Err(capacity("shared live URL subscription limit reached"));
         }
         let (feed, receiver) = new_feed(spec, Arc::clone(&self.changed), liquidations);
         control.feeds.insert(feed.spec.key.clone(), feed);
@@ -489,9 +599,7 @@ fn new_feed(
         latest: Mutex::new(None),
         liquidations: Mutex::new(VecDeque::new()),
     });
-    let receiver = feed
-        .viewer(changed, true, liquidations)
-        .expect("the first viewer creates the demand");
+    let receiver = feed.viewer(changed, liquidations);
     (feed, receiver)
 }
 
@@ -619,13 +727,26 @@ enum SessionExit {
 
 fn desired_feeds(control: &Mutex<Control>) -> Vec<Arc<Feed>> {
     let mut control = control.lock();
-    control
-        .feeds
-        .retain(|_, feed| feed.delivery.viewers.load(Ordering::Acquire) != 0);
+    control.prune();
     if control.feeds.is_empty() {
         control.accepting = false;
     }
     control.feeds.values().cloned().collect()
+}
+
+/// Resolves when a lingering feed is due to go. `lapse` is when to look first.
+/// Every update postpones a stall, so this looks again by itself: ending the
+/// session's `select!` cancels `ws_run`, and with it a REST book snapshot some
+/// other feed may be waiting for.
+async fn lapsed(control: &Mutex<Control>, lapse: &mut Option<Instant>) {
+    while let Some(at) = *lapse {
+        tokio::time::sleep_until(at).await;
+        *lapse = control.lock().lapse();
+        if lapse.is_some_and(|at| at <= Instant::now()) {
+            return;
+        }
+    }
+    std::future::pending().await
 }
 
 async fn run_url(
@@ -820,6 +941,7 @@ async fn run_session(
     let mut cache_routes: HashMap<i64, String> = HashMap::new();
     let mut hashes = Vec::new();
     let mut reconcile = true;
+    let mut lapse = None;
     let exit = 'session: loop {
         if *stop.borrow() {
             break SessionExit::Stop;
@@ -846,12 +968,6 @@ async fn run_session(
             }) {
                 break SessionExit::Reconfigure(feed.spec.venue);
             }
-            // A retiring Bitfinex channel still occupies a server slot.
-            if first.spec.venue == Venue::Bitfinex
-                && desired.len() + retiring.len() + removed.len() > 30
-            {
-                break SessionExit::Reconfigure(Venue::Bitfinex);
-            }
             if retiring.len() + removed.len() > MAX_SHARED_FEEDS {
                 break SessionExit::Reconnect(capacity("pending unsubscribe limit reached"));
             }
@@ -872,8 +988,7 @@ async fn run_session(
                 );
             }
             for feed in desired {
-                if let Some(current) = active.get_mut(&feed.spec.key) {
-                    current.epoch = feed.delivery.epoch.load(Ordering::Acquire);
+                if active.contains_key(&feed.spec.key) {
                     continue;
                 }
                 // A native retirement cannot be cancelled locally: the peer
@@ -882,6 +997,13 @@ async fn run_session(
                 if retiring.get(&feed.spec.key).is_some_and(|retired| {
                     LiveProvider::unsubscribe_mode(&retired.spec) == UnsubscribeMode::Native
                 }) {
+                    continue;
+                }
+                // A retiring Bitfinex channel still occupies a server slot: its
+                // acknowledgement reconciles again and lets this feed in.
+                if first.spec.venue == Venue::Bitfinex
+                    && active.len() + retiring.len() >= BITFINEX_FEEDS
+                {
                     continue;
                 }
                 if let Some(retired) = retiring.remove(&feed.spec.key) {
@@ -895,6 +1017,7 @@ async fn run_session(
             }
             cache_routes.retain(|_, key| active.contains_key(key));
             rebuild_hashes(&active, &retiring, &mut hashes);
+            lapse = control.lock().lapse();
             reconcile = false;
             if recycle_due(retained_hashes(url, hashes.len()), hashes.len()) {
                 break 'session SessionExit::Recycle(first.spec.venue);
@@ -905,6 +1028,7 @@ async fn run_session(
             biased;
             _ = stop.changed() => break SessionExit::Stop,
             _ = changed.notified() => { reconcile = true; continue; },
+            _ = lapsed(control, &mut lapse) => { reconcile = true; continue; },
             _ = async {
                 match deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,

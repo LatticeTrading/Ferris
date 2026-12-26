@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     catalog::Catalog,
-    live::{CatalogWatch, LiveHub},
+    live::{CatalogWatch, LiveHub, LINGER},
     rest::{fetch_snapshot, SnapshotRequest, SnapshotResponse},
     statistics::fetch_statistics,
     statistics_profile,
@@ -105,6 +105,12 @@ impl CatalogState {
 
 impl CcxtService {
     pub fn start(config: &Config) -> Result<Self, ExchangeError> {
+        Self::start_with_linger(config, LINGER)
+    }
+
+    /// Like [`Self::start`], with another grace period for order books
+    /// whose last viewer left (zero releases them at once).
+    pub fn start_with_linger(config: &Config, linger: Duration) -> Result<Self, ExchangeError> {
         // Validate every configuration before starting any threads.
         let configs = Venue::ALL
             .into_iter()
@@ -117,7 +123,7 @@ impl CcxtService {
         Ok(Self {
             inner: Arc::new(ServiceInner {
                 owners,
-                live: LiveHub::default(),
+                live: LiveHub::new(linger),
             }),
         })
     }

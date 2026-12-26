@@ -58,7 +58,7 @@ async fn a_book_is_replayed_only_while_its_feed_is_alive_and_its_epoch_lasts() {
     let (feed, _first) = new_feed(book_spec(&watch), Arc::clone(&changed), false);
     let mut current = ActiveFeed::new(Arc::clone(&feed));
     let replayed = |feed: &Feed| {
-        let mut joiner = feed.viewer(Arc::clone(&changed), false, false).unwrap();
+        let mut joiner = feed.viewer(Arc::clone(&changed), false);
         let update = joiner.recv().now_or_never();
         matches!(update, Some(Ok(RealtimeUpdate::OrderBook(_))))
     };

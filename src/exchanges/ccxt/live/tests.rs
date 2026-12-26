@@ -1,5 +1,6 @@
 mod books;
 mod catalog;
+mod linger;
 mod liquidations;
 
 use super::*;

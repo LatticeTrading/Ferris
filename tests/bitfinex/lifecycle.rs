@@ -210,3 +210,85 @@ async fn reused_server_id_and_transport_failure_reconnect_with_fresh_books() {
     drop((b, t));
     h.stop().await;
 }
+
+/// Bitfinex allows 30 channels per connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_connection_trades_a_lingering_channel_without_restarting() {
+    let h = Harness::start_with_linger(Duration::from_secs(60)).await;
+    let subscribe = |symbol: &'static str, channel, params: Value| {
+        h.realtime.subscribe(
+            channel,
+            RealtimeTopic {
+                exchange: "bitfinex".into(),
+                symbol: symbol.into(),
+                params,
+            },
+        )
+    };
+    let mut trades = h.subscribe(RealtimeChannel::Trades, json!({})).await;
+    let mut lingering = h.subscribe(RealtimeChannel::OrderBook, json!({})).await;
+    let (conn, tc) = h.command("subscribe", Some(TRADES), 1).await;
+    let (_, bc) = h.command("subscribe", Some(BOOK), 1).await;
+    let mut held = Vec::new();
+    for symbol in [NATIVE, "tBTCUSD", "tETHUSD"] {
+        for timeframe in [
+            "1m", "5m", "15m", "30m", "1h", "3h", "4h", "6h", "12h", "1d",
+        ] {
+            if held.len() < 28 {
+                let params = json!({"timeframe": timeframe});
+                held.push(
+                    subscribe(symbol, RealtimeChannel::Ohlcv, params)
+                        .await
+                        .unwrap(),
+                );
+            }
+        }
+    }
+    let subscribed = |count: usize| {
+        let mut rx = h.mock.commands.subscribe();
+        async move {
+            timeout(
+                WINDOW,
+                rx.wait_for(|rows| {
+                    rows.iter()
+                        .filter(|(_, v)| v["event"] == "subscribe")
+                        .count()
+                        == count
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+    };
+    subscribed(30).await;
+    h.inject(book(&bc["chanId"], 2.0));
+    next(&mut lingering).await;
+    drop(lingering);
+
+    // The new feed waits for the lingering channel's acknowledgement.
+    h.mock.ack_mode.store(1, Ordering::SeqCst);
+    let added = subscribe("tBTCUSD", RealtimeChannel::Trades, json!({}))
+        .await
+        .expect("a lingering channel must give way");
+    let (_, unsub) = h.command("unsubscribe", None, 1).await;
+    assert_eq!(unsub["chanId"], bc["chanId"]);
+    quiet(&mut trades).await;
+    subscribed(30).await;
+    h.inject(json!({"event":"unsubscribed","status":"OK","chanId":bc["chanId"]}));
+    let (same, _) = h.command("subscribe", Some("trades:tBTCUSD"), 1).await;
+    assert_eq!(same, conn);
+    h.inject(trade(&tc["chanId"], 1));
+    assert!(
+        matches!(next(&mut trades).await, RealtimeUpdate::Trades(_)),
+        "the other viewers must not be interrupted"
+    );
+    assert!(
+        subscribe("tETHUSD", RealtimeChannel::Trades, json!({}))
+            .await
+            .is_err(),
+        "thirty watched channels are the limit"
+    );
+    drop((held, added, trades));
+    h.stop().await;
+}
