@@ -87,6 +87,9 @@ pub enum CatalogScope {
 pub(super) struct ProviderConfig {
     value: Value,
     catalog_ttl: std::time::Duration,
+    /// The stock rate limiter of the exchange. Every REST provider made from
+    /// this configuration, or from a clone of it, draws from this one budget.
+    throttle: ccxt::exchange::ThrottleHandle,
 }
 
 impl ProviderConfig {
@@ -108,7 +111,11 @@ impl ProviderConfig {
         if catalog_ttl.is_zero() {
             return Err(ExchangeError::Internal("invalid CCXT catalog TTL".into()));
         }
-        Ok(Self { value, catalog_ttl })
+        Ok(Self {
+            value,
+            catalog_ttl,
+            throttle: Default::default(),
+        })
     }
 
     /// Age at which this venue's loaded metadata is reloaded on demand.

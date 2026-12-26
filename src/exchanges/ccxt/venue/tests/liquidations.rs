@@ -192,6 +192,7 @@ impl Fixture {
                 "options": {"defaultType": "swap", "defaultSubType": "linear"}
             }),
             catalog_ttl: Duration::from_secs(30),
+            throttle: Default::default(),
         };
         let catalog = Arc::new(CatalogSnapshot {
             venue,
