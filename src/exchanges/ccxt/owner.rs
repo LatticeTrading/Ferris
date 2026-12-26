@@ -20,7 +20,8 @@ use crate::{
 use super::{
     catalog::Catalog,
     live::{CatalogWatch, LiveHub},
-    rest::{fetch_snapshot, SnapshotRequest, SnapshotResponse},
+    pool::{SnapshotPool, SnapshotReply},
+    rest::{SnapshotRequest, SnapshotResponse},
     statistics::fetch_statistics,
     statistics_profile,
     stream::{live_scope, prepare_live, PreparedTopic},
@@ -69,7 +70,7 @@ enum Command {
     Snapshot {
         scope: CatalogScope,
         request: SnapshotRequest,
-        reply: oneshot::Sender<Result<SnapshotResponse, ExchangeError>>,
+        reply: SnapshotReply,
     },
     PrepareLive {
         scope: CatalogScope,
@@ -177,7 +178,8 @@ impl CcxtService {
             })
             .await
             .map_err(|_| owner_stopped(venue))?;
-        response.await.map_err(|_| owner_stopped(venue))?
+        let shared = response.await.map_err(|_| owner_stopped(venue))??;
+        Ok(Arc::unwrap_or_clone(shared))
     }
 
     pub(crate) async fn prepare_live(
@@ -343,6 +345,7 @@ async fn run_owner(
     // WS URL registry. Live owners must own an actual URL across ALL channels;
     // creating another instance/thread at that URL would not isolate transport.
     let mut catalogs: HashMap<CatalogScope, CatalogState> = HashMap::new();
+    let snapshots = SnapshotPool::new(venue);
     loop {
         let command = tokio::select! {
             biased;
@@ -377,16 +380,26 @@ async fn run_owner(
             }
             Command::Snapshot {
                 scope,
-                request,
+                mut request,
                 reply,
             } => {
                 let state = catalogs.entry(scope).or_default();
                 let result = tokio::select! {
                     biased;
                     _ = stop.changed() => break,
-                    result = run_snapshot(venue, scope, &config, state, request) => result,
+                    result = prepare_snapshot(venue, scope, &config, state, &mut request) => result,
                 };
-                let _ = reply.send(result);
+                match result {
+                    Ok(snapshot) => snapshots.submit(
+                        &snapshot,
+                        state.provider.as_ref().expect("loaded provider"),
+                        request,
+                        reply,
+                    ),
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::PrepareLive {
                 scope,
@@ -465,56 +478,30 @@ async fn run_owner(
     }
 }
 
-async fn run_snapshot(
+/// Resolve what needs no metadata, then the catalog the request runs against.
+/// The request itself is the pool's: only a load holds the lane.
+async fn prepare_snapshot(
     venue: Venue,
     scope: CatalogScope,
     config: &ProviderConfig,
     state: &mut CatalogState,
-    mut request: SnapshotRequest,
-) -> Result<SnapshotResponse, ExchangeError> {
-    let result = std::panic::AssertUnwindSafe(async {
-        let new_provider = state.provider.is_none();
-        let provider = state
-            .provider
-            .get_or_insert_with(|| Provider::new(venue, scope, config));
-        if let Err(error) = request.prepare(venue, scope, provider) {
-            if new_provider {
-                state.provider = None;
-            }
-            return Err(error);
+    request: &mut SnapshotRequest,
+) -> Result<Arc<CatalogSnapshot>, ExchangeError> {
+    let new_provider = state.provider.is_none();
+    let provider = state
+        .provider
+        .get_or_insert_with(|| Provider::new(venue, scope, config));
+    if let Err(error) = request.prepare(venue, scope, provider) {
+        if new_provider {
+            state.provider = None;
         }
-        let snapshot = if new_provider || !state.is_fresh(config.catalog_ttl()) {
-            load_catalog(venue, scope, config, state).await?
-        } else {
-            Arc::clone(state.snapshot.as_ref().expect("loaded catalog"))
-        };
-        fetch_snapshot(
-            venue,
-            state.provider.as_mut().expect("loaded provider"),
-            &snapshot.catalog,
-            snapshot.timestamp,
-            request,
-        )
-        .await
-    })
-    .catch_unwind()
-    .await;
-    let result = result.unwrap_or_else(|panic| {
-        Err(ExchangeError::UpstreamRequest(format!(
-            "{} CCXT snapshot panicked: {}",
-            venue.public_id(),
-            panic_message(panic)
-        )))
-    });
-    if matches!(
-        &result,
-        Err(ExchangeError::UpstreamRequest(_)
-            | ExchangeError::UpstreamData(_)
-            | ExchangeError::Internal(_))
-    ) {
-        state.provider = None;
+        return Err(error);
     }
-    result
+    if new_provider || !state.is_fresh(config.catalog_ttl()) {
+        load_catalog(venue, scope, config, state).await
+    } else {
+        Ok(Arc::clone(state.snapshot.as_ref().expect("loaded catalog")))
+    }
 }
 
 async fn run_statistics(
@@ -613,7 +600,7 @@ async fn load_catalog(
     Ok(snapshot)
 }
 
-fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+pub(super) fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
     if let Some(message) = panic.downcast_ref::<&str>() {
         (*message).to_string()
     } else if let Some(message) = panic.downcast_ref::<String>() {

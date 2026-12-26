@@ -217,3 +217,11 @@ pub(in crate::exchanges::ccxt) fn exchange_error(
         ExchangeError::UpstreamRequest(message)
     }
 }
+
+/// Whether the exchange refused a call for its rate (HTTP 429, or a stock
+/// mapping of the venue's own code). `exchange_error` keeps the stock kind only
+/// in the message, as `[Kind]`.
+pub(in crate::exchanges::ccxt) fn rate_limited(error: &ExchangeError) -> bool {
+    matches!(error, ExchangeError::UpstreamRequest(message)
+        if message.contains("[RateLimitExceeded]") || message.contains("[DDoSProtection]"))
+}

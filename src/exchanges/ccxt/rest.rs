@@ -32,12 +32,14 @@ pub(super) enum Operation {
     Book,
 }
 
+#[derive(PartialEq, Eq, Hash)]
 pub(super) enum SnapshotRequest {
     Trades(FetchTradesParams),
     Ohlcv(FetchOhlcvParams),
     Book(FetchOrderBookParams),
 }
 
+#[derive(Clone)]
 pub(super) enum SnapshotResponse {
     Trades(Vec<CcxtTrade>),
     Ohlcv(Vec<CcxtOhlcv>),
@@ -159,7 +161,7 @@ pub(super) async fn fetch_snapshot(
     provider: &mut Provider,
     catalog: &Catalog,
     catalog_timestamp: u64,
-    request: SnapshotRequest,
+    request: &SnapshotRequest,
 ) -> Result<SnapshotResponse, ExchangeError> {
     match request {
         SnapshotRequest::Trades(request) => {
