@@ -22,7 +22,7 @@ use super::{
     catalog::Catalog,
     live::{CatalogWatch, LiveHub},
     rest::{fetch_snapshot, SnapshotRequest, SnapshotResponse},
-    statistics::fetch_statistics,
+    statistics::{self, fetch_statistics},
     statistics_profile,
     stream::{live_scope, prepare_live, PreparedTopic},
     venue::{exchange_error, CatalogScope, MarketState, Provider, ProviderConfig, Venue},
@@ -129,6 +129,12 @@ struct LoadedCatalog {
     at: Instant,
 }
 
+/// Consecutive failed loads since the last good one, and the latest error.
+struct RefreshFailure {
+    count: u32,
+    error: ExchangeError,
+}
+
 /// Metadata of one acquisition profile, independent of the cores that use it.
 #[derive(Default)]
 struct CatalogState {
@@ -137,7 +143,7 @@ struct CatalogState {
     /// A load is in flight; it answers every command in `waiting`.
     loading: bool,
     waiting: Vec<Command>,
-    failures: u32,
+    failure: Option<RefreshFailure>,
     /// When the next request starts a background refresh.
     refresh_at: Option<Instant>,
     /// When a missing symbol last caused a refresh before `refresh_at`.
@@ -196,7 +202,7 @@ impl CatalogState {
         if self.loading || self.refresh_due(now) {
             return true;
         }
-        let check = self.failures == 0
+        let check = self.failure.is_none()
             && now.saturating_duration_since(loaded.at) >= NEW_LISTING_AGE
             && self
                 .listing_checked_at
@@ -558,10 +564,9 @@ impl<'a> Acquisition<'a> {
         let waiting = std::mem::take(&mut state.waiting);
         let (result, core) = match result {
             Ok((loaded, core)) => {
-                if state.failures > 0 && state.loaded.is_some() {
+                if state.failure.take().is_some() && state.loaded.is_some() {
                     tracing::info!("{venue} {scope:?} catalog refresh recovered");
                 }
-                state.failures = 0;
                 state.refresh_at = Some(loaded.at + ttl);
                 let snapshot = Arc::clone(&loaded.snapshot);
                 if let Some(watch) = &state.watch {
@@ -571,13 +576,17 @@ impl<'a> Acquisition<'a> {
                 (Ok(snapshot), Some(core))
             }
             Err(error) => {
-                if state.failures == 0 && state.loaded.is_some() {
+                let count = state.failure.as_ref().map_or(0, |failure| failure.count);
+                if count == 0 && state.loaded.is_some() {
                     tracing::warn!(
                         "{venue} {scope:?} catalog refresh failed, keeping the last one: {error}"
                     );
                 }
-                let retry = REFRESH_RETRY * (1 << state.failures.min(4));
-                state.failures += 1;
+                let retry = REFRESH_RETRY * (1 << count.min(4));
+                state.failure = Some(RefreshFailure {
+                    count: count + 1,
+                    error: error.clone(),
+                });
                 state.refresh_at = Some(Instant::now() + retry.min(MAX_REFRESH_RETRY));
                 (Err(error), None)
             }
@@ -641,9 +650,17 @@ impl<'a> Acquisition<'a> {
             }
             Command::Statistics { params, reply, .. } => {
                 let work = fetch_statistics(venue, core, &snapshot, &params);
-                let result = drive(stop, loads, &mut finished, work).await?;
+                let mut result = drive(stop, loads, &mut finished, work).await?;
                 if result.is_err() {
                     self.cores.remove(&scope);
+                }
+                if let (Ok(Ok(statistics)), Some(failure)) = (&mut result, &state.failure) {
+                    // Values are current, but the market list may not be.
+                    statistics.complete_catalogs.clear();
+                    statistics.source_failures.push(statistics::failure(
+                        statistics_profile::catalog_source(venue),
+                        &failure.error,
+                    ));
                 }
                 let _ = reply.send(result.unwrap_or_else(|panic| {
                     Err(ExchangeError::UpstreamRequest(format!(

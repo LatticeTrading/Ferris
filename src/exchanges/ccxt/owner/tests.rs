@@ -85,7 +85,10 @@ fn an_unknown_symbol_starts_at_most_one_early_refresh_per_ttl() {
     assert!(state.awaits_listing(&book("NEWUSDT"), TTL, after(330)));
 
     // A failed refresh is not repeated before its retry time.
-    state.failures = 1;
+    state.failure = Some(RefreshFailure {
+        count: 1,
+        error: ExchangeError::UpstreamRequest("down".into()),
+    });
     state.refresh_at = Some(after(700));
     assert!(!state.awaits_listing(&book("NEWUSDT"), TTL, after(699)));
     assert!(state.awaits_listing(&book("NEWUSDT"), TTL, after(700)));

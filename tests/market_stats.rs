@@ -36,9 +36,9 @@ use axum::{
 use ferris_market_data_backend::{
     config::Config,
     exchanges::{
-        ccxt::{CcxtExchange, CcxtService, Venue},
+        ccxt::{CatalogScope, CatalogSnapshot, CcxtExchange, CcxtService, Venue},
         registry::ExchangeRegistry,
-        traits::{MarketDataExchange, MarketStatsSource},
+        traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
     },
     models::{
         FetchMarketStatsParams, FetchMarketStatsRequest, MarketStatsFieldName, MarketStatsValue,
@@ -293,6 +293,16 @@ fn ccxt_stats_exchange(venue: Venue, base: &str, timeout_ms: u64) -> Arc<CcxtExc
         venue,
         ccxt_service(venue, base, timeout_ms),
     ))
+}
+
+/// Load metadata now. Polls refresh it in the background at the venue's own
+/// pace, so a test that changes metadata must not depend on that timing.
+async fn reload_catalog(
+    service: &CcxtService,
+    venue: Venue,
+) -> Result<Arc<CatalogSnapshot>, ExchangeError> {
+    let loaded = service.catalog(venue, CatalogScope::Default).await?;
+    service.refresh_catalog(&loaded).await
 }
 
 /// Registers `source` for its own exchange id and a disabled CCXT exchange for
@@ -1077,8 +1087,9 @@ async fn market_stats_coordinator_applies_failures_without_false_removals_or_res
         models::MarketStatsFieldState,
     };
     let (mock, upstream, up_stop, up_server) = hyperliquid_server().await;
+    let service = ccxt_service(Venue::Hyperliquid, &upstream, 2_000);
     let source: Arc<dyn MarketDataExchange> =
-        ccxt_stats_exchange(Venue::Hyperliquid, &upstream, 2_000);
+        Arc::new(CcxtExchange::new(Venue::Hyperliquid, service.clone()));
     let mut registry = ExchangeRegistry::new();
     registry.register(source);
     let coordinator = MarketStatsCoordinator::new(Arc::new(registry));
@@ -1111,6 +1122,10 @@ async fn market_stats_coordinator_applies_failures_without_false_removals_or_res
         body: json!({"offline":true}),
         barrier: None,
     };
+    reload_catalog(&service, Venue::Hyperliquid)
+        .await
+        .err()
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(31)).await;
     selected.receiver.changed().await.unwrap();
     let failed = project_snapshot(&selected.topic, &selected.receiver.borrow_and_update());
@@ -1127,6 +1142,7 @@ async fn market_stats_coordinator_applies_failures_without_false_removals_or_res
     removed[0]["universe"].as_array_mut().unwrap().remove(2);
     removed[1].as_array_mut().unwrap().remove(2);
     *mock.primary.write().await = Reply::ok(removed);
+    reload_catalog(&service, Venue::Hyperliquid).await.unwrap();
     tokio::time::sleep(Duration::from_secs(31)).await;
     selected.receiver.changed().await.unwrap();
     let removed = project_snapshot(&selected.topic, &selected.receiver.borrow_and_update());
@@ -1491,8 +1507,9 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
 #[tokio::test]
 async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect() {
     let (mock, upstream, up_stop, up_server) = hyperliquid_server().await;
+    let service = ccxt_service(Venue::Hyperliquid, &upstream, 2_000);
     let source: Arc<dyn MarketDataExchange> =
-        ccxt_stats_exchange(Venue::Hyperliquid, &upstream, 2_000);
+        Arc::new(CcxtExchange::new(Venue::Hyperliquid, service.clone()));
     let (url, state, stop, server) = backend(source).await;
     let client = reqwest::Client::new();
     let mut all_socket = stats_socket(&url).await;
@@ -1573,6 +1590,10 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
         body: json!({"offline":true}),
         barrier: None,
     };
+    reload_catalog(&service, Venue::Hyperliquid)
+        .await
+        .err()
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(31)).await;
     let all_failed = ws_delta(&mut all_socket, &mut all).await;
     let selected_failed = ws_delta(&mut btc_socket, &mut selected).await;
@@ -1598,6 +1619,7 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     let mut delisted = primary_fixture();
     delisted[0]["universe"][2]["isDelisted"] = json!(true);
     *mock.primary.write().await = Reply::ok(delisted);
+    reload_catalog(&service, Venue::Hyperliquid).await.unwrap();
     after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
     tokio::time::sleep(Duration::from_secs(31)).await;
     let all_delisted = ws_delta(&mut all_socket, &mut all).await;
@@ -1631,6 +1653,7 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     removed[0]["universe"].as_array_mut().unwrap().remove(2);
     removed[1].as_array_mut().unwrap().remove(2);
     *mock.primary.write().await = Reply::ok(removed);
+    reload_catalog(&service, Venue::Hyperliquid).await.unwrap();
     after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
     tokio::time::sleep(Duration::from_secs(31)).await;
     let all_removed = ws_delta(&mut all_socket, &mut all).await;
@@ -1661,6 +1684,7 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     .await;
 
     *mock.primary.write().await = Reply::ok(primary_fixture());
+    reload_catalog(&service, Venue::Hyperliquid).await.unwrap();
     after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
     tokio::time::sleep(Duration::from_secs(31)).await;
     let added = ws_delta(&mut all_socket, &mut all).await;
