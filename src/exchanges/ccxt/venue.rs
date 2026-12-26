@@ -111,7 +111,7 @@ impl ProviderConfig {
         Ok(Self { value, catalog_ttl })
     }
 
-    /// Age at which this venue's loaded metadata is reloaded on demand.
+    /// Age at which the next request for this venue's metadata refreshes it.
     pub(super) fn catalog_ttl(&self) -> std::time::Duration {
         self.catalog_ttl
     }
@@ -142,7 +142,7 @@ impl ProviderConfig {
 }
 
 mod provider;
-pub(super) use provider::{exchange_error, Provider};
+pub(super) use provider::{exchange_error, MarketState, Provider};
 
 #[cfg(test)]
 mod tests;

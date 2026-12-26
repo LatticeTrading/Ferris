@@ -57,7 +57,7 @@ fn config() -> Config {
     }
 }
 
-pub(super) fn provider_config(venue: Venue) -> ProviderConfig {
+pub(in crate::exchanges::ccxt) fn provider_config(venue: Venue) -> ProviderConfig {
     ProviderConfig::new(venue, &config()).unwrap()
 }
 

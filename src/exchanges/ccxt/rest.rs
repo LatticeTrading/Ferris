@@ -53,7 +53,15 @@ impl SnapshotRequest {
         }
     }
 
-    fn params(&self) -> &JsonValue {
+    pub(super) fn symbol(&self) -> &str {
+        match self {
+            Self::Trades(request) => &request.symbol,
+            Self::Ohlcv(request) => &request.symbol,
+            Self::Book(request) => &request.symbol,
+        }
+    }
+
+    pub(super) fn params(&self) -> &JsonValue {
         match self {
             Self::Trades(request) => &request.params,
             Self::Ohlcv(request) => &request.params,
