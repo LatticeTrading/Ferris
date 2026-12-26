@@ -237,6 +237,8 @@ impl PhoenixExchange {
         }
         drop(worker);
         loop {
+            // Created before the state check: `notify_waiters` reaches it even
+            // when the frame lands between the check and the await.
             let notified = self.mids.changed.notified();
             {
                 let state = self.mids.state.lock().await;
@@ -561,7 +563,7 @@ fn spawn_mids_worker(cache: Arc<PhoenixMidCache>) -> JoinHandle<()> {
                 state.received_at = Some(Instant::now());
                 state.received_wall = Some(received_wall);
                 drop(state);
-                cache.changed.notify_one();
+                cache.changed.notify_waiters();
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -1497,6 +1499,43 @@ mod tests {
             HashMap::from([("BTC".into(), 100.5)])
         );
         assert!(parse_all_mids(&json!({"channel":"trades", "mids":{"BTC":1.0}})).is_none());
+    }
+
+    #[tokio::test]
+    async fn one_all_mids_frame_answers_every_waiting_caller() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws = format!("ws://{}", listener.local_addr().unwrap());
+        let (send_frame, frame_due) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.next().await.unwrap().unwrap(); // subscription
+            frame_due.await.unwrap();
+            socket
+                .send(Message::Text(
+                    json!({"channel":"allMids","mids":{"SOL":100.5}}).to_string(),
+                ))
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let exchange = PhoenixExchange::with_urls("http://127.0.0.1:1", ws).unwrap();
+        let mut callers = futures_util::future::join_all((0..20).map(|_| exchange.all_mids()));
+        // Every caller is parked before the only frame is sent.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut callers)
+                .await
+                .is_err()
+        );
+        send_frame.send(()).unwrap();
+        let results = tokio::time::timeout(Duration::from_secs(3), callers)
+            .await
+            .expect("a waiter missed the frame");
+        for result in results {
+            assert_eq!(result.unwrap().0["SOL"], 100.5);
+        }
+        exchange.shutdown_live().await.unwrap();
+        server.abort();
     }
 
     #[test]
