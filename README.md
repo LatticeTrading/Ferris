@@ -1625,6 +1625,20 @@ Each exchange has its place in the first 40 seconds of every minute. Its round t
 
 The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
 
+**The exchanges' own past** (job `past`). Seven exchanges publish the open interest of the time before. A background task per exchange fetches it once, after that whatever the rounds missed for more than 10 minutes, a time the server was down included. It goes back from now, the most traded markets first, and writes only into minutes that have no value: on 5-minute marks, or on full hours where the exchange has nothing finer. A restart goes on where it stopped. What it fetched shows in `openInterestSince`.
+
+| Exchange | How far, how fine | Also | Requests a minute |
+|---|---|---|---|
+| Binance USD-M | 30 days, 5 min | mark price (value ÷ amount) | 40 |
+| Bybit | 30 days at 5 min, a year at 1 h | – | 300 |
+| KuCoin | 7 days, 5 min | – | 300 |
+| Extended | since July 2025, 1 h | – | 120 |
+| Phoenix | since November 2025, 1 h | mark and index price | 60 |
+| Nado | since 17 November 2025, 5 min | index price | 60, for 4 markets each |
+| Bitfinex | 30 days, 5 min | mark price | 20 |
+
+Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
 ```bash
