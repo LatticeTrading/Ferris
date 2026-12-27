@@ -652,6 +652,7 @@ Bybit notes:
 
 - If `params.category` is omitted, backend fetches and combines `linear`, `inverse`, and `spot` categories.
 - `info.category` is always included for Bybit rows so frontend can disambiguate contract families while keeping canonical `symbol`.
+- `category: "option"` lists every option of the coins CCXT knows (BTC, ETH, SOL, XRP, MNT, DOGE), following Bybit's page cursor. Options that do not trade yet appear only with `includeInactive: true`.
 - All retained rows carry identities; only supported perpetual products participate in Bybit statistics. Specify the same category when selecting those IDs; unlike the combined catalog default, statistics default to `linear`.
 
 Error shape for this endpoint:
