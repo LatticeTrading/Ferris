@@ -8,12 +8,12 @@ use crate::{
     exchanges::{
         ccxt::{
             catalog::CatalogMarket,
-            convert::{json_string, IdentityParts},
+            convert::{json_string, IdentityParts, TradingMetadata},
             venue::{CatalogScope, Venue},
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 use super::scope_error;
@@ -97,8 +97,54 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    asset_class, catalog_ttl, configure, display_quote, market_types, raw_symbol, trading_metadata,
-    PREWARM, RATE_LIMIT_PAUSES,
+    asset_class, catalog_ttl, configure, display_quote, market_types, raw_symbol, PREWARM,
+    RATE_LIMIT_PAUSES,
 };
+
+/// "Group B" of <https://docs.asterdex.com/trading/perpetuals/fees-and-specs/fees>,
+/// read on 2026-12-27. The exchange's API does not name it.
+const GROUP_B: [&str; 17] = [
+    "AEONUSDT",
+    "ASTEROIDUSDT",
+    "AVLUSDT",
+    "BAYUSDT",
+    "BASECATUSDT",
+    "CARDSUSDT",
+    "CATEUSDT",
+    "DELTAUSDT",
+    "FONEUSDT",
+    "MEMEUSDT",
+    "MARSCOINUSDT",
+    "NESUSDT",
+    "OUSDT",
+    "OKBUSDT",
+    "PREDICTUSDT",
+    "PUNDIAIUSDT",
+    "RTXUSDT",
+];
+
+pub(in crate::exchanges::ccxt) fn trading_metadata(
+    market: &Market,
+    info: &JsonValue,
+) -> TradingMetadata {
+    let real_world = info["underlyingSubType"].as_array().is_some_and(|kinds| {
+        kinds
+            .iter()
+            .any(|kind| matches!(kind.as_str(), Some("STOCK" | "Commodities" | "ETF")))
+    });
+    TradingMetadata {
+        // Stock has one old rate for every market.
+        fees: if !market.contract {
+            Fees::default()
+        } else if GROUP_B.contains(&market.id.as_str()) {
+            Fees::bps(10.0, 0.0)
+        } else if real_world {
+            Fees::bps(1.25, 0.0)
+        } else {
+            Fees::bps(4.0, 0.0)
+        },
+        ..super::defaults::trading_metadata(market, info)
+    }
+}
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

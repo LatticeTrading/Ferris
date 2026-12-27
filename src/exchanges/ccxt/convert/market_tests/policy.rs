@@ -46,6 +46,7 @@ mod example {
             } else {
                 defaults.contract_size
             },
+            fees: defaults.fees,
         }
     }
 }

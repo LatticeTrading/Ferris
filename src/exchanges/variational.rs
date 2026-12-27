@@ -19,12 +19,13 @@ use tracing::warn;
 
 use crate::{
     exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    impact::{Impact, ImpactError},
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
         CapabilityReason, CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTrade, DataCapability,
-        ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
-        FetchOhlcvParams, FetchOrderBookParams, FetchTradesParams, FundingKind, FundingRateUnit,
-        FundingValue, MarketCatalog, MarketScope, MarketStatsAllMarketsCapability,
+        ExchangeDataCapabilities, FeatureCapability, Fees, FetchMarketStatsParams,
+        FetchMarketsParams, FetchOhlcvParams, FetchOrderBookParams, FetchTradesParams, FundingKind,
+        FundingRateUnit, FundingValue, MarketCatalog, MarketScope, MarketStatsAllMarketsCapability,
         MarketStatsCapabilities, MarketStatsField, MarketStatsFieldName, MarketStatsFieldState,
         MarketStatsRow, MarketStatsScope, MarketStatsSelectedMarketsCapability,
         MarketStatsSourceFailure, MarketStatsSupportedCapabilities, MarketStatsValue,
@@ -331,6 +332,25 @@ impl MarketDataExchange for VariationalExchange {
             "Variational publishes indicative quote tiers, not an order book".into(),
         ))
     }
+
+    async fn fetch_impact(&self, symbol: &str, params: &Value) -> Result<Impact, ImpactError> {
+        validate_params(params)?;
+        let observation = self.observation().await?;
+        if let Some(error) = &observation.refresh_error {
+            return Err(ExchangeError::UpstreamRequest(error.clone()).into());
+        }
+        let symbol = symbol.trim();
+        for listing in &observation.snapshot.listings {
+            let ticker = &listing.ticker;
+            if ticker == symbol
+                || make_market_id("variational", UnifiedMarketType::Perp, None, None, ticker)?
+                    == symbol
+            {
+                return quoted_impact(&listing.quotes, observation.wall);
+            }
+        }
+        Err(ExchangeError::BadSymbol(format!("unknown Variational market `{symbol}`")).into())
+    }
 }
 
 #[async_trait]
@@ -429,7 +449,8 @@ impl MarketStatsSource for VariationalExchange {
         let mut rows = Vec::new();
         let mut field_received_at = HashMap::new();
         for listing in &observation.snapshot.listings {
-            let market = market_from_listing(listing)?;
+            let mut market = market_from_listing(listing)?;
+            market.fees = None;
             let id = market
                 .identity
                 .as_ref()
@@ -530,6 +551,27 @@ struct Listing {
     open_interest: Value,
     #[serde(default)]
     funding: Value,
+    #[serde(default)]
+    quotes: Value,
+}
+
+/// The cost of an order from the quotes for $1k, $100k and, on a few markets,
+/// $1M. `base`, for the smallest orders, is the tightest one.
+fn quoted_impact(quotes: &Value, received_at: u64) -> Result<Impact, ImpactError> {
+    let quote = |name: &str| {
+        let quote = &quotes[name];
+        number(&quote["bid"]).zip(number(&quote["ask"]))
+    };
+    let tightest = quote("base").ok_or(ImpactError::NotQuoted)?;
+    let tiers: Vec<_> = [
+        (1_000.0, "size_1k"),
+        (100_000.0, "size_100k"),
+        (1_000_000.0, "size_1m"),
+    ]
+    .into_iter()
+    .filter_map(|(usd, name)| Some((usd, quote(name)?)))
+    .collect();
+    Impact::of_quotes(tightest, &tiers, received_at)
 }
 
 fn validate_params(params: &Value) -> Result<(), ExchangeError> {
@@ -586,6 +628,8 @@ fn market_from_listing(listing: &Listing) -> Result<UnifiedMarket, ExchangeError
         quote: "USDC".into(),
         market_type: UnifiedMarketType::Perp,
         expiry: None,
+        // It charges none: what an order costs is in the quote.
+        fees: Some(Fees::bps(0.0, 0.0)),
         asset_class: None,
         active: true,
         min_order_size: None,
@@ -779,6 +823,7 @@ mod tests {
                     "long_open_interest": long, "short_open_interest": short
                 }),
                 funding: Value::Null,
+                quotes: Value::Null,
             })
         };
         for (long, short, expected) in [("70.5", "30", 70.5), ("30", "70.5", 70.5), ("0", "0", 0.0)]
@@ -794,5 +839,37 @@ mod tests {
         let half = field("70.5".into(), Value::Null);
         assert_eq!(half.state, MarketStatsFieldState::Unavailable);
         assert_eq!(half.value, None);
+    }
+
+    #[test]
+    fn an_order_takes_the_quote_of_the_next_larger_size() {
+        let mut quotes = serde_json::json!({
+            "updated_at": "2026-12-27T07:47:34Z",
+            "base": {"bid": "99.9", "ask": "100.1"},
+            "size_1k": {"bid": "99", "ask": "101"},
+            "size_100k": {"bid": "98", "ask": "103"},
+        });
+        let impact = quoted_impact(&quotes, 7).unwrap();
+        assert_eq!((impact.mid, impact.received_at), (100.0, 7));
+        let whole = |costs: crate::impact::Costs| costs.map(|cost| cost.map(f64::round));
+        let buy = Some(300.0);
+        assert_eq!(
+            whole(impact.buy_bps),
+            [Some(100.0), buy, buy, buy, buy, buy]
+        );
+        let sell = Some(200.0);
+        assert_eq!(
+            whole(impact.sell_bps),
+            [Some(100.0), sell, sell, sell, sell, sell]
+        );
+
+        // Larger than the largest quote: no cost.
+        quotes["size_100k"] = Value::Null;
+        let small = quoted_impact(&quotes, 7).unwrap();
+        assert_eq!(small.buy_bps[1..], [None; 5]);
+        assert!(matches!(
+            quoted_impact(&Value::Null, 7),
+            Err(ImpactError::NotQuoted)
+        ));
     }
 }

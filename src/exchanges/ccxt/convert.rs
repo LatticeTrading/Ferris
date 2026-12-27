@@ -16,7 +16,7 @@ use ccxt::runtime::{DECIMAL_PLACES, SIGNIFICANT_DIGITS, TICK_SIZE};
 
 use crate::exchanges::traits::ExchangeError;
 use crate::market_stats::make_market_id;
-use crate::models::{MarketIdentity, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType};
+use crate::models::{Fees, MarketIdentity, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType};
 
 use super::catalog::CatalogMarket;
 use super::venue::Venue;
@@ -70,6 +70,7 @@ pub(super) fn convert_market(
         min_order_size,
         tick_size,
         contract_size,
+        fees: Some(metadata.fees),
         info: UnifiedMarketInfo {
             category: venue_category(venue, market),
             raw_symbol: Some(raw_symbol(venue, market, raw_info)),
@@ -255,6 +256,7 @@ mod tests;
 pub(in crate::exchanges::ccxt) struct TradingMetadata {
     pub active: bool,
     pub contract_size: Option<f64>,
+    pub fees: Fees,
 }
 
 pub(in crate::exchanges::ccxt) struct IdentityParts {

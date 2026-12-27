@@ -31,6 +31,7 @@ use ferris_market_data_backend::{
     exchanges::{
         ccxt::{CatalogScope, CcxtExchange, CcxtService, Venue},
         registry::ExchangeRegistry,
+        traits::MarketDataExchange,
     },
     models::UnifiedMarketType,
     realtime::RealtimeService,
@@ -189,6 +190,16 @@ fn book(coin: &str) -> Value {
     })
 }
 
+fn sides(bids: &[(&str, &str)], asks: &[(&str, &str)]) -> Value {
+    let side = |levels: &[(&str, &str)]| {
+        let levels = levels.iter();
+        json!(levels
+            .map(|(px, sz)| json!({"px": px, "sz": sz, "n": 1}))
+            .collect::<Vec<_>>())
+    };
+    json!({"coin": "BTC", "time": T, "levels": [side(bids), side(asks)]})
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     Refuse,
@@ -241,7 +252,15 @@ async fn info(State(mock): State<Mock>, Json(request): Json<Value>) -> Response 
         },
         "recentTrades" => trades(request["coin"].as_str().unwrap_or_default()),
         "candleSnapshot" => candles(request["req"]["coin"].as_str().unwrap_or_default()),
-        "l2Book" => book(request["coin"].as_str().unwrap_or_default()),
+        "l2Book" => {
+            let coin = request["coin"].as_str().unwrap_or_default();
+            match request["nSigFigs"].as_u64() {
+                // The levels of `book`, named by their worse end, and more.
+                Some(4) if coin == "BTC" => sides(&[("59990", "2.0")], &[("60010", "1.2")]),
+                Some(3) if coin == "BTC" => sides(&[("59900", "2.0")], &[("60100", "5.0")]),
+                _ => book(coin),
+            }
+        }
         other => panic!("unexpected Hyperliquid info request `{other}`: {request}"),
     };
     Json(body).into_response()
@@ -947,6 +966,47 @@ async fn hyperliquid_books_route_primary_hip3_and_spot_with_depth_bounds() {
     )
     .await;
     assert_eq!(h.mock.calls.lock().await.len(), before);
+    h.stop().await;
+}
+
+/// The fine book has 1 coin to sell and 2 to buy; 100,000 dollars are 1.67.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_costs_take_wider_books_only_for_what_does_not_fit() {
+    let h = Harness::start().await;
+    let exchange = CcxtExchange::new(Venue::Hyperliquid, h.service.clone());
+    let impact = exchange.fetch_impact("BTC", &Value::Null).await.unwrap();
+    let figures: Vec<_> = h
+        .calls("l2Book")
+        .await
+        .iter()
+        .map(|call| call.get("nSigFigs").cloned())
+        .collect();
+    assert_eq!(figures, [None, Some(json!(4)), Some(json!(3))]);
+
+    let mid = 60_000.5;
+    assert_eq!(impact.mid, mid);
+    let near = |cost: Option<f64>, average: f64| {
+        let expected = (average / mid - 1.0).abs() * 10_000.0;
+        assert!(
+            (cost.unwrap() - expected).abs() < 1e-6,
+            "{cost:?} {expected}"
+        );
+    };
+    near(impact.buy_bps[4], 60_001.0);
+    // One coin at 60,001, 0.2 at 60,010 and the rest at 60,100.
+    let coins = 100_000.0 / mid;
+    let paid = 60_001.0 + 0.2 * 60_010.0 + (coins - 1.2) * 60_100.0;
+    near(impact.buy_bps[5], paid / coins);
+    // Selling fits in the fine book, whatever the wider ones say.
+    let got = 1.5 * 60_000.0 + (coins - 1.5) * 59_999.0;
+    near(impact.sell_bps[5], got / coins);
+
+    // The other market's book is no deeper with fewer digits.
+    let thin = exchange
+        .fetch_impact("xyz:BTC", &Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(thin.buy_bps[0], None);
     h.stop().await;
 }
 

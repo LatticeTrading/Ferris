@@ -7,7 +7,7 @@ use crate::exchanges::ccxt::{
 use crate::{
     config::Config,
     exchanges::traits::ExchangeError,
-    models::{AssetClass, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarketType},
 };
 use ccxt::types::Market;
 use serde_json::Value as JsonValue;
@@ -49,6 +49,7 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
     market: &Market,
     info: &JsonValue,
 ) -> TradingMetadata {
+    let number = |key| ccxt::value::get_value_k(&market.raw, key).as_f64();
     TradingMetadata {
         // Preserve the historical application of these flags to ALL venues and
         // products, not just the venue associated with the isPreListing name.
@@ -60,7 +61,8 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
         // Read the stock Value, not its JSON projection: JSON turns nonfinite
         // numbers into null, which would hide an invalid contract size.
         // Do not fall back to order limits or infer a multiplier.
-        contract_size: ccxt::value::get_value_k(&market.raw, "contractSize").as_f64(),
+        contract_size: number("contractSize"),
+        fees: Fees::of_fractions(number("taker"), number("maker")),
     }
 }
 

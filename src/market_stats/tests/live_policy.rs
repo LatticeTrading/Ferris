@@ -52,6 +52,7 @@ fn live_failure_is_not_the_polling_exclusion_list_or_all_emitted_fields() {
             quote: "USDC".into(),
             market_type: UnifiedMarketType::Perp,
             expiry: None,
+            fees: None,
             asset_class: None,
             active: true,
             min_order_size: None,
