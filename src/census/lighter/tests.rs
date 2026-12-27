@@ -249,7 +249,7 @@ fn a_restart_goes_on_where_it_stopped() {
     let memory = book.memory().unwrap();
     let again = |days, now| {
         let shown = [2, 77].into_iter();
-        Book::restore(days, memory.clone(), shown, now).unwrap()
+        Book::restore(days, &memory, shown, now).unwrap()
     };
 
     let mut book = again(3, TODAY * DAY + HOUR);
@@ -419,7 +419,7 @@ fn a_day_that_has_to_wait_holds_up_no_other() {
     assert_eq!(book.next_day(TODAY - 1, unreadable), None);
     assert_eq!(book.next_day(TODAY - 1, |_| false), Some(TODAY - 2));
     let memory = book.memory().unwrap();
-    let again = Book::restore(3, memory, [].into_iter(), TODAY * DAY + 9).unwrap();
+    let again = Book::restore(3, &memory, [].into_iter(), TODAY * DAY + 9).unwrap();
     assert_eq!(again.confirmed_at(), confirmed_at);
     // Read at last, or given up.
     book.file_done(TODAY - 2, None);
@@ -1093,5 +1093,40 @@ async fn a_broken_file_is_fetched_once_and_the_others_are_read() {
         .unwrap();
     assert_eq!(asked(last), 1);
     assert!(asked(last - 1) >= 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_memory_that_cannot_be_read_is_kept_in_a_file() {
+    let folder = folder("lighter-memory");
+    let path = folder.join("state.json");
+    let start = || async {
+        let lighter = Lighter::new(quick("127.0.0.1:1", folder.clone())).unwrap();
+        let config = CensusConfig {
+            path: Some(path.clone()),
+            read: None,
+        };
+        let budget = crate::hyperliquid::budget::Budget::new(Default::default());
+        Census::start(config, vec![Arc::new(lighter)], budget).await
+    };
+    start().await.stop().await;
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let memory = &mut state["venues"]["lighterxyz"]["memory"];
+    memory["known"] = json!("of another version");
+    let memory = memory.clone();
+    std::fs::write(&path, state.to_string()).unwrap();
+
+    // The save at the end replaces it in the census's own file.
+    start().await.stop().await;
+    let files = std::fs::read_dir(&folder).unwrap();
+    let names = files.map(|file| file.unwrap().path());
+    let kept: Vec<_> = names.filter(|name| *name != path).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let name = kept[0].file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("state.json.lighterxyz.unreadable-"));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&kept[0]).unwrap()).unwrap();
+    assert_eq!(saved, memory);
+    start().await.stop().await;
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "once");
     std::fs::remove_dir_all(folder).unwrap();
 }

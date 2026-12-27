@@ -207,6 +207,16 @@ impl Handle {
         })
     }
 
+    /// Writes a memory its venue cannot read to a file of its own beside the
+    /// census's, which the next save replaces. Another version of the program
+    /// may still read it.
+    pub fn set_aside(&self, memory: &serde_json::Value) -> std::io::Result<PathBuf> {
+        let path = self.inner.path.as_ref().expect("a running census");
+        let path = state::beside(path, &format!(".{}", self.venue));
+        std::fs::write(&path, serde_json::to_vec(memory)?)?;
+        state::set_aside(&path, now())
+    }
+
     fn with<T>(&self, change: impl FnOnce(&mut VenueState) -> T) -> T {
         let mut state = self.inner.state.write();
         let state = state.as_mut().expect("a running census has a state");
