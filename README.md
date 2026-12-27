@@ -1715,6 +1715,8 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | `perp-dex.open-interest`; `perp-dex.{slug}.` with `open-interest`, `open-interest-share`, the 20 largest venues listed, any other by its slug; `asset.{coin}.perp-dex-share` over all venues of the coin. Perpetuals only, each contract counted once | DefiLlama | 1 h |
 | `dex.volume`, `launchpad.volume`, `launchpad.fees`: all of a kind together, dollars a day; `protocol.{slug}.volume` | DefiLlama | 6 h; one protocol 1 h |
 | `asset.{coin}.market-cap`, one year | CoinGecko, a request every 15 s | 12 h |
+| `asset.{coin}.exchange-spot-volume`, `….exchange-futures-volume` for BNB, OKB, BGB, GT, KCS and CRO: dollars a day on the token's exchange, one year | CoinGecko, as above | 12 h |
+| `asset.{coin}.exchange-volume-share` for the same six: spot and futures of six exchanges together. The first request after a start answers 503 for about three minutes, until all twelve volumes are there | computed | 1 min |
 | `asset.{coin}.cap-to-fees`, `asset.{coin}.cap-to-revenue`: market cap by a year's fees or revenue at the pace of the 30 full days before | computed | 1 min |
 | `stablecoins.supply`, `stablecoins.` with `usdt.supply`, `usdc.supply`, `chain.{name}.supply` for `ethereum`, `tron`, `solana`, `bsc`, `base`, `arbitrum`, `hyperliquid`. Dollar coins only | DefiLlama | 1 h |
 | `market.fear-greed` | alternative.me | as [`/v1/fear-greed`](#fear--greed-index) |
@@ -2116,7 +2118,7 @@ Defaults:
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
-- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; market caps in `/v1/series`)
+- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; market caps and exchange volumes in `/v1/series`)
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
 - `SERIES_CACHE_TTL_SECONDS` (default: unset; replaces how long each dataset of `/v1/series` is kept)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)

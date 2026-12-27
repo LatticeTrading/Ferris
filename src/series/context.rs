@@ -48,13 +48,15 @@ pub(super) struct Inputs {
     pub stale: bool,
 }
 
+/// A clone counts as the same load, for a part that outlives its caller.
+#[derive(Clone)]
 pub struct Context {
     pub(super) service: SeriesService,
     pub(super) source: Source,
     pub(super) turn: Arc<Turn>,
     /// The series it loads named its `inputs`.
     pub(super) is_computed: bool,
-    pub(super) inputs: Mutex<Inputs>,
+    pub(super) inputs: Arc<Mutex<Inputs>>,
 }
 
 impl Context {
