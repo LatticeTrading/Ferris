@@ -1,0 +1,374 @@
+{
+ "status": "success",
+ "data": [
+  {
+   "chain": "Ethereum",
+   "project": "lido",
+   "symbol": "STETH",
+   "tvlUsd": 15269227683,
+   "apyBase": 2.27104,
+   "apyReward": null,
+   "apy": 2.27104,
+   "pool": "747c1d2a-c668-4682-b9f9-296708a3dd90",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 2.78729,
+   "underlyingTokens": [
+    "0x0000000000000000000000000000000000000000"
+   ]
+  },
+  {
+   "chain": "Solana",
+   "project": "jito-liquid-staking",
+   "symbol": "JITOSOL",
+   "tvlUsd": 586085741,
+   "apyBase": 4.85,
+   "apyReward": null,
+   "apy": 4.85,
+   "pool": "0e7d0722-9054-4907-8593-567b353c0900",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 4.98642,
+   "underlyingTokens": [
+    "So11111111111111111111111111111111111111112"
+   ]
+  },
+  {
+   "chain": "Hyperliquid L1",
+   "project": "kinetiq-khype",
+   "symbol": "KHYPE",
+   "tvlUsd": 591508004,
+   "apyBase": 1.83947,
+   "apyReward": null,
+   "apy": 1.83947,
+   "pool": "9f25a954-db87-4bb2-a8b2-4be0b843a44c",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 1.93755,
+   "underlyingTokens": [
+    "0x5555555555555555555555555555555555555555"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "aave-v3",
+   "symbol": "USDC",
+   "tvlUsd": 351662751,
+   "apyBase": 3.58941,
+   "apyReward": null,
+   "apy": 3.58941,
+   "pool": "aa70268e-4b52-42bf-a116-608b370f9501",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 3.33251,
+   "underlyingTokens": [
+    "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "aave-v3",
+   "symbol": "WETH",
+   "tvlUsd": 598226535,
+   "apyBase": 1.31358,
+   "apyReward": null,
+   "apy": 1.31358,
+   "pool": "e880e828-ca59-4ec6-8d4f-27182a4dc23d",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 1.57054,
+   "underlyingTokens": [
+    "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "aave-v3",
+   "symbol": "WETH",
+   "tvlUsd": 3850409,
+   "apyBase": 1.49615,
+   "apyReward": null,
+   "apy": 1.49615,
+   "pool": "ef8c5c38-6a41-4383-9dc8-6fb31e69a0c9",
+   "poolMeta": "Prime Instance",
+   "exposure": "single",
+   "apyMean30d": 1.74805,
+   "underlyingTokens": [
+    "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "aave-v3",
+   "symbol": "USDC",
+   "tvlUsd": 46367827,
+   "apyBase": 3.58941,
+   "apyReward": 2.44,
+   "apy": 6.02941,
+   "pool": "6f00d46b-8735-49ae-9ced-2a0fccc56ad0",
+   "poolMeta": "Umbrella",
+   "exposure": "single",
+   "apyMean30d": 5.34565,
+   "underlyingTokens": [
+    "0xD4fa2D31b7968E448877f69A96DE69f5de8cD23E"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "fluid-lending",
+   "symbol": "USDC",
+   "tvlUsd": 130613970,
+   "apyBase": 4.74,
+   "apyReward": null,
+   "apy": 4.74,
+   "pool": "4438dabc-7f0c-430b-8136-2722711ae663",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 4.76634,
+   "underlyingTokens": [
+    "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "fluid-lending",
+   "symbol": "ETH",
+   "tvlUsd": 36346686,
+   "apyBase": 2.35,
+   "apyReward": null,
+   "apy": 2.35,
+   "pool": "cbb9fc26-2b9e-436a-95d0-c75e2c0f5869",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 2.08366,
+   "underlyingTokens": [
+    "0x0000000000000000000000000000000000000000"
+   ]
+  },
+  {
+   "chain": "Solana",
+   "project": "jupiter-lend",
+   "symbol": "USDC",
+   "tvlUsd": 379215217,
+   "apyBase": 4.45617,
+   "apyReward": null,
+   "apy": 4.45617,
+   "pool": "d783c8df-e2ed-44b4-8317-161ccc1b5f06",
+   "poolMeta": "Earn",
+   "exposure": "single",
+   "apyMean30d": 3.81039,
+   "underlyingTokens": [
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "aave-v4",
+   "symbol": "CBBTC",
+   "tvlUsd": 49347624,
+   "apyBase": 0.0006,
+   "apyReward": null,
+   "apy": 0.0006,
+   "pool": "8ffd620d-343f-4d62-8801-cb3ab1b38a1d",
+   "poolMeta": "Core",
+   "exposure": "single",
+   "apyMean30d": 0.00105,
+   "underlyingTokens": [
+    "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+   ]
+  },
+  {
+   "chain": "Solana",
+   "project": "kamino-lend",
+   "symbol": "CBBTC",
+   "tvlUsd": 30793844,
+   "apyBase": 0.00218,
+   "apyReward": null,
+   "apy": 0.00218,
+   "pool": "ec8af777-6c9e-440a-9a3d-355f556baa04",
+   "poolMeta": "SOL/BTC Market",
+   "exposure": "single",
+   "apyMean30d": 0.00343,
+   "underlyingTokens": [
+    "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"
+   ]
+  },
+  {
+   "chain": "Plasma",
+   "project": "aave-v3",
+   "symbol": "USDT0",
+   "tvlUsd": 24843793,
+   "apyBase": 3.95504,
+   "apyReward": 0.39638,
+   "apy": 4.35141,
+   "pool": "e338c687-a5d8-4abf-bc04-127990811b0a",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 4.24409,
+   "underlyingTokens": [
+    "0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb"
+   ]
+  },
+  {
+   "chain": "Polygon",
+   "project": "aave-v3",
+   "symbol": "USDC",
+   "tvlUsd": 10812665,
+   "apyBase": 2.05913,
+   "apyReward": null,
+   "apy": 2.05913,
+   "pool": "1b8b4cdb-0728-42a8-bf13-2c8fea7427ee",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 2.34126,
+   "underlyingTokens": [
+    "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "maple",
+   "symbol": "USDC",
+   "tvlUsd": 641975883,
+   "apyBase": 4.8938,
+   "apyReward": 0,
+   "apy": 4.8938,
+   "pool": "43641cf5-a92e-416b-bce9-27113d3c0db6",
+   "poolMeta": "Syrup USDC",
+   "exposure": "single",
+   "apyMean30d": 5.06938,
+   "underlyingTokens": [
+    "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "sky-lending",
+   "symbol": "SUSDS",
+   "tvlUsd": 3367709883,
+   "apyBase": 3.8,
+   "apyReward": null,
+   "apy": 3.8,
+   "pool": "d8c4eff5-c8a9-46fc-a888-057c4c668e72",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 3.8,
+   "underlyingTokens": [
+    "0xdC035D45d973E3EC169d2276DDab16f1e407384F"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "blackrock-buidl",
+   "symbol": "BUIDL",
+   "tvlUsd": 1305221120,
+   "apyBase": 4.15955,
+   "apyReward": null,
+   "apy": 4.15955,
+   "pool": "b663ca59-c7e6-4435-ae4a-28d339ce6a15",
+   "poolMeta": "Institutional",
+   "exposure": "single",
+   "apyMean30d": 4.02658,
+   "underlyingTokens": [
+    "0x6a9DA2D710BB9B700acde7Cb81F10F1fF8C89041"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "blackrock-buidl",
+   "symbol": "BUIDL",
+   "tvlUsd": 158979494,
+   "apyBase": 3.81646,
+   "apyReward": null,
+   "apy": 3.81646,
+   "pool": "b2b1d98f-cac1-4e7b-8cd8-d67b576fd259",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 3.68411,
+   "underlyingTokens": [
+    "0x7712c34205737192402172409a8f7ccef8aa2aec"
+   ]
+  },
+  {
+   "chain": "Base",
+   "project": "morpho-blue",
+   "symbol": "STEAKUSDC",
+   "tvlUsd": 297043511,
+   "apyBase": 4.29343,
+   "apyReward": null,
+   "apy": 4.29343,
+   "pool": "ba68527f-8ec2-4c55-827a-8f4673ae047c",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 4.5733,
+   "underlyingTokens": [
+    "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+   ]
+  },
+  {
+   "chain": "Base",
+   "project": "morpho-blue",
+   "symbol": "CBBTC",
+   "tvlUsd": 1950295294,
+   "apyBase": 0,
+   "apyReward": null,
+   "apy": 0,
+   "pool": "7d33d57d-36dc-414b-9538-22a223250468",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 0,
+   "underlyingTokens": [
+    "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+   ]
+  },
+  {
+   "chain": "Ethereum",
+   "project": "uniswap-v3",
+   "symbol": "USDC-WETH",
+   "tvlUsd": 74369418,
+   "apyBase": 7.68718,
+   "apyReward": null,
+   "apy": 7.68718,
+   "pool": "49717ee2-9808-4288-b76d-e658195b7979",
+   "poolMeta": "0.3%",
+   "exposure": "multi",
+   "apyMean30d": 77.46917,
+   "underlyingTokens": [
+    "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+   ]
+  },
+  {
+   "chain": "Solana",
+   "project": "kamino-lend",
+   "symbol": "JITOSOL",
+   "tvlUsd": 58166487,
+   "apyBase": 0.00035,
+   "apyReward": null,
+   "apy": 0.00035,
+   "pool": "1da10c92-fd2e-4506-a4d1-8c8fa22ff744",
+   "poolMeta": "SOL/BTC Market",
+   "exposure": "single",
+   "apyMean30d": 0.00031,
+   "underlyingTokens": [
+    "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn"
+   ]
+  },
+  {
+   "chain": "Base",
+   "project": "morpho-blue",
+   "symbol": "CBBTC",
+   "tvlUsd": 1950295294,
+   "apyBase": 4.75,
+   "apyReward": null,
+   "apy": 4.75,
+   "pool": "invented-isolated-market",
+   "poolMeta": null,
+   "exposure": "single",
+   "apyMean30d": 0,
+   "underlyingTokens": [
+    "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+   ]
+  }
+ ]
+}

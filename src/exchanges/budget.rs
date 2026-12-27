@@ -14,6 +14,8 @@ use std::{
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
+use crate::proxy_cache::now_ms;
+
 /// All of Binance's `/futures/data/…` addresses: open interest, long/short
 /// ratios, taker volume. They share 1,000 requests in 5 minutes, apart from
 /// every other limit of Binance.
@@ -136,6 +138,96 @@ impl Budget {
     }
 }
 
+/// After a ban that doesn't say how long it is: Binance's shortest.
+const BAN: Duration = Duration::from_secs(120);
+
+/// Whether an exchange shut this server's address out. Whoever asks it without
+/// a viewer waits until that is over: asking on makes it longer, for viewers
+/// too.
+#[derive(Default)]
+pub struct Ban {
+    state: Mutex<BanState>,
+}
+
+#[derive(Default)]
+struct BanState {
+    until: Option<Instant>,
+    /// Bans less than an hour apart.
+    count: u32,
+}
+
+impl Ban {
+    /// When it ends, while there is one.
+    pub fn until(&self) -> Option<Instant> {
+        let until = self.state.lock().until;
+        until.filter(|until| *until > Instant::now())
+    }
+
+    pub async fn over(&self) {
+        while let Some(until) = self.until() {
+            tokio::time::sleep_until(until).await;
+        }
+    }
+
+    /// The exchange answered with a ban. It lasts as long as it said, or else
+    /// two minutes and twice as long each time, up to an hour.
+    pub fn banned(&self, retry_after: Option<Duration>) {
+        let now = Instant::now();
+        let mut state = self.state.lock();
+        let is_on = state.until.is_some_and(|until| until > now);
+        if !is_on {
+            let is_new = state
+                .until
+                .is_none_or(|until| now >= until + Duration::from_secs(3_600));
+            state.count = if is_new { 1 } else { state.count + 1 };
+        }
+        let wait = match retry_after {
+            Some(wait) => wait.clamp(Duration::from_secs(1), LONGEST_ASKED_PAUSE),
+            // Of a request that was under way: the same ban.
+            None if is_on => return,
+            None => (BAN * (1 << (state.count - 1).min(6))).min(LONGEST_PAUSE),
+        };
+        state.until = state.until.max(Some(now + wait));
+    }
+}
+
+/// What an error's text says about the rate.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Refusal {
+    /// The address is shut out, not just too fast.
+    pub is_ban: bool,
+    pub retry_after: Option<Duration>,
+}
+
+/// `None` if the exchange did not refuse the request for its rate. A failed
+/// part of an answer is only a message; stock CCXT puts the kind of error in
+/// it, Binance the end of a ban.
+pub(crate) fn refusal(message: &str) -> Option<Refusal> {
+    const BANS: [&str; 3] = ["[DDoSProtection]", "HTTP 418", "banned until"];
+    const REFUSALS: [&str; 4] = [
+        "[RateLimitExceeded]",
+        "HTTP 429",
+        "rate limited",
+        "refused for its rate",
+    ];
+    let has = |signs: &[&str]| signs.iter().any(|sign| message.contains(sign));
+    let is_ban = has(&BANS);
+    if !is_ban && !has(&REFUSALS) {
+        return None;
+    }
+    let number = |before: &str| -> Option<u64> {
+        let rest = message.split_once(before)?.1;
+        let end = rest.find(|c: char| !c.is_ascii_digit());
+        rest[..end.unwrap_or(rest.len())].parse().ok()
+    };
+    let retry_after = number("retry after ").map(Duration::from_secs);
+    let until = || number("banned until ").map(|ms| ms.saturating_sub(now_ms()));
+    Some(Refusal {
+        is_ban,
+        retry_after: retry_after.or_else(|| until().map(Duration::from_millis)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +252,54 @@ mod tests {
         // users' requests are a minute old.
         budget.background().await;
         assert_eq!(start.elapsed(), 64 * SECOND);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ban_lasts_as_long_as_it_says_or_longer_each_time() {
+        let ban = Ban::default();
+        let left = |ban: &Ban| ban.until().map(|until| until - Instant::now());
+        assert_eq!(left(&ban), None);
+        for minutes in [2, 4, 8, 16, 32, 60, 60] {
+            ban.banned(None);
+            // Of a request that was under way.
+            ban.banned(None);
+            assert_eq!(left(&ban), Some(60 * minutes * SECOND));
+            ban.over().await;
+            assert_eq!(left(&ban), None);
+        }
+        ban.banned(Some(500 * SECOND));
+        assert_eq!(left(&ban), Some(500 * SECOND));
+        tokio::time::advance(4_100 * SECOND).await;
+        ban.banned(None);
+        assert_eq!(left(&ban), Some(120 * SECOND));
+    }
+
+    #[test]
+    fn an_error_says_whether_it_is_a_ban_and_for_how_long() {
+        let seconds = |message: &str| {
+            let refusal = refusal(message)?;
+            Some((
+                refusal.is_ban,
+                refusal.retry_after.map(|wait| wait.as_secs()),
+            ))
+        };
+        assert_eq!(seconds("binance: [ExchangeNotAvailable] HTTP 502: "), None);
+        assert_eq!(
+            seconds("nado: [RateLimitExceeded] nado 429 Too Many Requests; retry after 7s"),
+            Some((false, Some(7)))
+        );
+        assert_eq!(
+            seconds("binance: [DDoSProtection] binance 418 I'm a teapot; retry after 300s"),
+            Some((true, Some(300)))
+        );
+        let until = now_ms() + 90_500;
+        let banned = format!(
+            "binance: [RateLimitExceeded] {{\"code\":-1003,\"msg\":\"Way too many requests; \
+             IP(1.2.3.4) banned until {until}. Please use the websocket\"}}"
+        );
+        let (is_ban, wait) = seconds(&banned).unwrap();
+        assert!(is_ban && (88..=90).contains(&wait.unwrap()));
+        assert_eq!(seconds("Phoenix returned HTTP 418"), Some((true, None)));
     }
 
     #[tokio::test(start_paused = true)]

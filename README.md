@@ -45,7 +45,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `POST /v1/fetchMarketStats`
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
-- DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`; see [DefiLlama TVL](#defillama-tvl)
+- DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`, and what lending, staking and saving pay, `GET /v1/defillama/yields`; see [DefiLlama TVL](#defillama-tvl)
 - A coin's largest pools on decentralized exchanges, from GeckoTerminal: `GET /v1/dex/pools/{symbol}`; see [DEX pools](#dex-pools)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
@@ -638,7 +638,7 @@ curl -X POST http://127.0.0.1:8787/v1/fetchImpact -H 'content-type: application/
 
 Snapshot endpoint for exchange symbols/market metadata, acquired from stock CCXT. Display symbols use `BASE/QUOTE` without a settlement suffix; base/quote naming follows CCXT, except Extended preserves its native collateral display name. Symbols are not unique market identities and must not be normalized into IDs.
 
-Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. The venue's own filing goes first: Binance `underlyingType` (not on spot, and on options only for commodities), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`, Aster `underlyingSubType`, TxFlow `marketTags`. Hyperliquid's own perpetuals are `crypto`, and its builder markets are filed by `perpCategories`. Where a venue is silent, a market of a coin listed in `src/data/coins.json` is `crypto`. Everything else stays `null`, and so do nine tickers that are both a coin and a stock (`BB`, `C`, `CAT`, `CVX`, `FORM`, `ON`, `PURR`, `QNT`, `STX`).
+Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. The venue's own filing goes first: Binance `underlyingType` (not on spot, and on options only for commodities), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`, Aster `underlyingSubType`, TxFlow `marketTags`. Hyperliquid's own perpetuals are `crypto`, and its builder markets are filed by `perpCategories`. Where a venue is silent, a market of a coin listed in `src/data/coins.json` is `crypto`, and a perpetual or future of something in `src/data/assets.json` has the class other venues agree on. Everything else stays `null`, and so do nine tickers that are both a coin and a stock (`BB`, `C`, `CAT`, `CVX`, `FORM`, `ON`, `PURR`, `QNT`, `STX`).
 
 Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
 
@@ -1157,7 +1157,61 @@ Every chain, largest TVL first, with its DEX volume, fees and dollar stablecoins
 - `null` means DefiLlama has no figure for that chain.
 - The figures come from four replies, each cached for itself. One that could not be read is named in `failed` (`dexVolume`, `fees`, `stablecoins`) and its columns are `null`; `fetchedAt` is the oldest of them.
 
+#### `GET /v1/defillama/yields`
+
+About ninety rates to hold against a perpetual's funding: staked ETH, SOL and HYPE, the large lending markets, dollars that pay their holder, and Morpho's large vaults. The highest first, cached for an hour. Query: `asset` (`ETH`, `BTC`, `SOL`, `HYPE` or `USD`; all of them when left out).
+
+```json
+{
+  "source": "defillama", "sourceUrl": "https://defillama.com/yields",
+  "fetchedAt": 1798360000000, "stale": false, "failed": [],
+  "yields": [
+    { "id": "aa70268e-4b52-42bf-a116-608b370f9501", "asset": "USD", "kind": "lending",
+      "project": "aave-v3", "chain": "Ethereum", "symbol": "USDC", "poolMeta": null,
+      "apy": 3.58941, "apyReward": null, "apr": 3.5265, "apyMean30d": 3.33251,
+      "borrowApy": 4.57996, "borrowApr": 4.4782, "sizeUsd": 2721624488 }
+  ]
+}
+```
+
+- Rates are percent a year. `apy` is compounded and includes `apyReward`, the part paid in the protocol's own token. `apr` is the same rate without compounding, as funding is.
+- `kind` is `staking`, `lending`, `savings` or `vault`. `poolMeta` tells several markets of one protocol apart.
+- `borrowApy` and `borrowApr` are what borrowing the same coin costs, `null` where that is not possible or DefiLlama does not say. Rewards for borrowing are not taken off.
+- `sizeUsd` is everything supplied, `null` where DefiLlama only knows what is left to borrow.
+- The borrow rates come from an endpoint DefiLlama does not document. Without it `failed` is `["borrow"]`, and the supply rates stand alone.
+
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `defillama`.
+
+### Hyperliquid as a business
+
+#### `GET /v1/hyperliquid/network`
+
+The Assistance Fund that buys HYPE with the trading fees, HYPE's supply and staking, the listing auctions, and the revenue as DefiLlama counts it. No parameters.
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798344000000, "stale": false, "failed": [],
+  "assistanceFund": { "hype": 50569664.85, "costUsd": 1543516155.47, "bought24hUsd": 659250.59 },
+  "supply": { "circulating": 300393728.56, "total": 998509215.84 },
+  "staking": { "hype": 438290873.46, "aprPercent": 2.15, "validators": 35, "active": 27, "jailed": 6 },
+  "revenue": { "source": "defillama", "day": 1798243200000, "dayUsd": 1320612, "days30Usd": 84930006 },
+  "auctions": [
+    { "kind": "perp", "startedAt": 1798322400000, "durationMs": 111600000,
+      "startHype": 1205.95568, "currentHype": 1064.587005 },
+    { "kind": "spot", "startedAt": 1798322400000, "durationMs": 111600000,
+      "startHype": 500, "currentHype": 500 }
+  ]
+}
+```
+
+- `costUsd` is what Hyperliquid counts the fund's HYPE to have cost. `bought24hUsd` adds up what it paid in the last 24 hours.
+- More HYPE is staked than circulates, because holders of coins that do not circulate stake too: a share must be one of `total`. `staking.hype` counts every validator, `aprPercent` is the active ones' daily figure weighted by stake, in percent.
+- `revenue.day` is the start of the last full UTC day. `days30Usd` ends with it, and is `null` if DefiLlama lacks one of the days.
+- An auction's price falls evenly to 500 HYPE until somebody pays it. `currentHype` is the price when it was asked.
+- Each figure is a request of its own. The auctions are kept for 2 minutes, the revenue for `DEFILLAMA_CACHE_TTL_SECONDS`, the others for 10 minutes. After a failure the last copy is served with `stale: true`, an auction for 10 minutes and the rest for 6 hours; after that the member is `null` and named in `failed`. `fetchedAt` is the oldest part's. Only when nothing at all could be read is the answer an error: `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`; `503 SOURCE_OFF` when `SOURCES_OFF` names `hyperliquid`.
+
+The recorder's job `network` stores the fund's balance and the staked HYPE once a day, soon after midnight UTC, as `asset.hype.assistance-fund` and `asset.hype.staked` of `/v1/series`. Hyperliquid has no past of either.
 
 ### Bitcoin network data (mempool.space)
 
@@ -1760,7 +1814,7 @@ Ferris can keep the past of every perpetual and dated future: open interest, mar
 
 Each exchange has its place in the first 40 seconds of every minute. Its round takes what a viewer's statistics poll brought in the 45 seconds before, or else asks the exchange itself, as one poll does; it never counts as a viewer. Lighter and Hyperliquid send their values over a socket that stays open, so they cost no requests. Open interest on Binance and Aster comes from the sweep described under `/v1/fetchMarketStats`, which then runs all the time: 60 seconds apart for Binance's 80 largest markets, 5 minutes for the others. Binance COIN-M is asked every 5 minutes. A value is stored once, in the minute of the first round after it was received, so a figure that has not been read again leaves its minute empty. An exchange that refuses a request for its rate is asked half as often for an hour. A failed round leaves only that exchange's minute empty.
 
-The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
+The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. What a start cuts off a damaged log is kept beside it as `2026-12-28.log.torn`. On Sundays SQLite checks the whole file; the result is in the log.
 
 **The exchanges' own past** (job `past`). Seven exchanges publish the open interest of the time before. A background task per exchange fetches it once, after that whatever the rounds missed for more than 10 minutes, a time the server was down included. It goes back from now, the most traded markets first, and writes only into minutes that have no value: on 5-minute marks, or on full hours where the exchange has nothing finer. A restart goes on where it stopped. What it fetched shows in `openInterestSince`.
 
@@ -1774,7 +1828,7 @@ The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that i
 | Nado | since 17 November 2025, 5 min | index price | 60, for 4 markets each |
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
-Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
@@ -1782,7 +1836,7 @@ To rebuild the database from the day files, name an empty folder and run the pro
 RECORDER_PATH=/var/lib/latticeterminal/recorder ferris-market-data-backend --restore /path/to/backup
 ```
 
-Values are stored to six significant digits as the exchange gave them, in coins or in dollars, and converted when they are read. Open interest counts one side. A missing value is never filled in: an exchange that updates a figure every 5 minutes has one value every 5 minutes. Markets of one coin share a key (`1000PEPE` and `kPEPE` are both `PEPE`), unless the price of one, per coin and in dollars, was more than 10% from the median for an hour: it then has a key of its own, such as `PRL@lighterxyz`, and the log says so. Markets quoted in test currencies are left out.
+Values are stored to six significant digits as the exchange gave them, in coins or in dollars, and converted when they are read. Open interest counts one side. A missing value is never filled in: an exchange that updates a figure every 5 minutes has one value every 5 minutes. Markets of one coin share a key (`1000PEPE` and `kPEPE` are both `PEPE`), unless the price of one, per coin and in dollars, was more than 10% from the median for an hour: it then has a key of its own, such as `PRL@lighterxyz`, and the log says so; six hours within 10% on end make it that coin again. When a market changes its key, the hourly totals of both coins are added up again for the last 7 days, within minutes. Markets quoted in test currencies are left out.
 
 #### `GET /v1/recorder`
 
@@ -1957,9 +2011,12 @@ Defaults:
 - `TXFLOW_NETWORK` (`mainnet` | `testnet`; derived from the API host, required for custom hosts; mixed-network URLs fail at startup)
 - `DEFILLAMA_BASE_URL` (default: `https://api.llama.fi`; root of DefiLlama's TVL API. A paid plan uses `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths)
 - `DEFILLAMA_STABLECOINS_BASE_URL` (default: `https://stablecoins.llama.fi`; on a paid plan `https://pro-api.llama.fi/{KEY}/stablecoins`)
+- `DEFILLAMA_YIELDS_BASE_URL` (default: `https://yields.llama.fi`; on a paid plan `https://pro-api.llama.fi/{KEY}/yields`)
 - `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list, each protocol's TVL and the chains are reused before DefiLlama is asked again)
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
+- `TREASURY_BASE_URL` (default: `https://home.treasury.gov`; the US Treasury's yield curves, for the `us.yield.*`, `us.real-yield.*`, `us.spread.*` and `us.breakeven.10y` series of `/v1/series`)
+- `NEWYORKFED_BASE_URL` (default: `https://markets.newyorkfed.org`), `FISCALDATA_BASE_URL` (default: `https://api.fiscaldata.treasury.gov/services/api/fiscal_service`) and `FEDERALRESERVE_BASE_URL` (default: `https://www.federalreserve.gov`): the Fed's rates and reverse repo, the Treasury's account, and the Fed's balance sheet and broad dollar index, for the other `us.*` series of `/v1/series`
 - `GECKOTERMINAL_BASE_URL` (default: `https://api.geckoterminal.com/api/v2`)
 - `GECKOTERMINAL_CACHE_TTL_SECONDS` (default: `300`; how long a chain's DEX pools are reused)
 - `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; the contracts behind the DEX pools)
@@ -1967,6 +2024,9 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
+- `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
+- `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
+- `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
 - `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`; the routes of `defillama` answer `503 SOURCE_OFF`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)

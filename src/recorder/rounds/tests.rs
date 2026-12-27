@@ -152,7 +152,7 @@ fn poller(fake: &Arc<Fake>, every: i64) -> Poller {
         ..request(json!({}))
     };
     let statistics = MarketStatsCoordinator::new(Arc::new(registry));
-    Poller::new(fake.clone(), statistics, vec![request])
+    Poller::new(fake.clone(), statistics, vec![request], Arc::default())
 }
 
 fn minute(minutes: i64) -> i64 {
@@ -253,6 +253,73 @@ async fn a_refusal_halves_the_requests_for_an_hour() {
         poller.round(minute(61)).await;
         assert_eq!(fake.calls.lock().len(), 31);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_asked_for_as_long_as_a_refusal_says() {
+    let refusals = [
+        (
+            "binance: [DDoSProtection] binance 418 I'm a teapot; retry after 300s",
+            true,
+        ),
+        (
+            "nado: [RateLimitExceeded] nado 429; retry after 300s",
+            false,
+        ),
+    ];
+    for (message, is_ban) in refusals {
+        let fake = Arc::new(Fake::default());
+        let mut poller = poller(&fake, 1);
+        let refusal = ExchangeError::UpstreamRequest(message.into());
+        fake.answers.lock().push_back(Err(refusal));
+        poller.round(minute(0)).await;
+        assert_eq!(poller.ban.until().is_some(), is_ban);
+        for minutes in 1..5 {
+            tokio::time::advance(Duration::from_secs(60)).await;
+            let outcome = poller.round(minute(minutes)).await;
+            assert!(outcome.rows.is_empty());
+            assert_eq!(outcome.failures.len(), usize::from(is_ban));
+            assert_eq!(fake.calls.lock().len(), 1, "minute {minutes}");
+        }
+        tokio::time::advance(Duration::from_secs(120)).await;
+        assert_eq!(poller.round(minute(6)).await.rows.len(), 1);
+        assert_eq!(fake.calls.lock().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn during_a_ban_viewers_go_on_and_their_figures_are_recorded() {
+    let sweep = Sweep::new(Plan {
+        source: "test:openInterest",
+        url: "http://127.0.0.1:1".into(),
+        largest: 0,
+        timeout: Duration::from_secs(5),
+    })
+    .unwrap();
+    let fake = Arc::new(Fake {
+        sweep: Some(sweep.clone()),
+        ..Fake::default()
+    });
+    let mut poller = poller(&fake, 1);
+    poller.ban.banned(Some(Duration::from_secs(300)));
+    assert!(sweep.is_held());
+    let viewer = FetchMarketStatsRequest {
+        exchange: "phoenix".into(),
+        market_ids: None,
+        fields: Some(vec![MarketStatsFieldName::MarkPrice]),
+        params: Value::Null,
+    };
+    poller.statistics.snapshot(viewer).await.unwrap();
+    assert_eq!(marks(&poller.round(minute(0)).await), [1.0]);
+    assert_eq!(fake.calls.lock().len(), 1);
+    assert!(!sweep.is_held());
+    let viewers = sweep.hold();
+    poller.round(minute(1)).await;
+    assert!(sweep.is_held());
+    drop(viewers);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    poller.round(minute(5)).await;
+    assert!(sweep.is_held());
 }
 
 #[tokio::test(start_paused = true)]

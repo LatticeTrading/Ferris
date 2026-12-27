@@ -2,7 +2,7 @@
 //!
 //! Upstream reference: https://api-docs.defillama.com/llms-free.txt
 //! (`GET /protocols` and `GET /protocol/{slug}` on https://api.llama.fi, no key;
-//! what [`chains`] adds stands there).
+//! what [`chains`], [`revenue`] and [`yields`] add stands there).
 //!
 //! The upstream payloads are far too large to hand to a browser: `/protocols`
 //! is about 10 MB and `/protocol/aave-v3` about 31 MB, almost all of it
@@ -39,9 +39,14 @@ use crate::{
 };
 
 mod chains;
+mod revenue;
+mod yields;
+
+pub(crate) use revenue::Revenue;
 
 const DEFAULT_BASE_URL: &str = "https://api.llama.fi";
 const DEFAULT_STABLECOINS_BASE_URL: &str = "https://stablecoins.llama.fi";
+const DEFAULT_YIELDS_BASE_URL: &str = "https://yields.llama.fi";
 const SOURCE: &str = "defillama";
 const SITE_URL: &str = "https://defillama.com";
 
@@ -58,6 +63,8 @@ const UPSTREAM_CONCURRENCY: usize = 2;
 /// DefiLlama recomputes TVL hourly, and the terminal does not need the newest
 /// reading, so both caches are refreshed at most twice an hour.
 const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(1800);
+/// DefiLlama computes yields once an hour.
+const DEFAULT_YIELDS_TTL: Duration = Duration::from_secs(3600);
 const DEFAULT_LIMIT: usize = 500;
 const MAX_LIMIT: usize = 10_000;
 /// How long a browser may reuse a response without asking this server again.
@@ -87,11 +94,15 @@ pub struct DefiLlamaConfig {
     /// Root of the stablecoins API, which has a host of its own. On a paid
     /// plan `https://pro-api.llama.fi/{KEY}/stablecoins`.
     pub stablecoins_base_url: String,
+    /// Root of the yields API, likewise. On a paid plan
+    /// `https://pro-api.llama.fi/{KEY}/yields`.
+    pub yields_base_url: String,
     /// The operator switched DefiLlama off (`SOURCES_OFF`).
     pub off: bool,
     pub protocols_ttl: Duration,
     pub protocol_ttl: Duration,
     pub chains_ttl: Duration,
+    pub yields_ttl: Duration,
     /// Wait after a failed refresh before the same key is tried again.
     pub failure_backoff: Duration,
     /// Upstream requests allowed in any 60 seconds. This is a self-imposed
@@ -105,10 +116,12 @@ impl Default for DefiLlamaConfig {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             stablecoins_base_url: DEFAULT_STABLECOINS_BASE_URL.to_string(),
+            yields_base_url: DEFAULT_YIELDS_BASE_URL.to_string(),
             off: false,
             protocols_ttl: DEFAULT_CACHE_TTL,
             protocol_ttl: DEFAULT_CACHE_TTL,
             chains_ttl: DEFAULT_CACHE_TTL,
+            yields_ttl: DEFAULT_YIELDS_TTL,
             failure_backoff: Duration::from_secs(30),
             requests_per_minute: 60,
             request_timeout: Duration::from_secs(30),
@@ -127,6 +140,9 @@ impl DefiLlamaConfig {
         }
         if let Ok(base_url) = std::env::var("DEFILLAMA_STABLECOINS_BASE_URL") {
             config.stablecoins_base_url = base_url;
+        }
+        if let Ok(base_url) = std::env::var("DEFILLAMA_YIELDS_BASE_URL") {
+            config.yields_base_url = base_url;
         }
         if let Ok(seconds) = std::env::var("DEFILLAMA_CACHE_TTL_SECONDS") {
             let ttl = seconds
@@ -232,18 +248,18 @@ pub struct ProtocolSummary {
     pub listed_at: Option<u64>,
 }
 
-struct ProtocolIndex {
+pub(crate) struct ProtocolIndex {
     /// Sorted by TVL, largest first, protocols without TVL last.
-    rows: Vec<ProtocolSummary>,
+    pub rows: Vec<ProtocolSummary>,
     /// Every slug `/protocol/{slug}` accepts: listed protocols and their parents.
-    slugs: HashSet<String>,
+    pub slugs: HashSet<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ProtocolInfo {
+pub(crate) struct ProtocolInfo {
     slug: String,
-    name: String,
+    pub name: String,
     symbol: Option<String>,
     category: Option<String>,
     chains: Vec<String>,
@@ -263,11 +279,11 @@ struct ProtocolInfo {
 /// `[timestampMs, usd]`, the layout the OHLCV endpoints use for candles.
 type TvlPoint = (u64, f64);
 
-struct ProtocolTvl {
-    info: ProtocolInfo,
-    chain_tvls: BTreeMap<String, f64>,
+pub(crate) struct ProtocolTvl {
+    pub info: ProtocolInfo,
+    pub chain_tvls: BTreeMap<String, f64>,
     extra_tvls: BTreeMap<String, f64>,
-    history: Vec<TvlPoint>,
+    pub history: Vec<TvlPoint>,
     chain_history: BTreeMap<String, Vec<TvlPoint>>,
 }
 
@@ -511,12 +527,14 @@ struct ProtocolEntry {
 enum Host {
     Api,
     Stablecoins,
+    Yields,
 }
 
 struct Inner {
     client: reqwest::Client,
     base_url: reqwest::Url,
     stablecoins_base_url: reqwest::Url,
+    yields_base_url: reqwest::Url,
     config: DefiLlamaConfig,
     downloads: Downloads,
     /// Start times of the upstream requests made in the last minute.
@@ -524,6 +542,8 @@ struct Inner {
     index: Arc<Slot<ProtocolIndex>>,
     protocols: parking_lot::Mutex<HashMap<String, ProtocolEntry>>,
     chains: chains::Slots,
+    yields: yields::Slots,
+    hyperliquid_revenue: Arc<Slot<Revenue>>,
 }
 
 /// The root of one API. It is never echoed in an error: on a paid plan it
@@ -551,6 +571,7 @@ impl DefiLlamaService {
             "DEFILLAMA_STABLECOINS_BASE_URL",
             &config.stablecoins_base_url,
         )?;
+        let yields_base_url = root("DEFILLAMA_YIELDS_BASE_URL", &config.yields_base_url)?;
         let client = reqwest::Client::builder()
             .user_agent("ferris-market-data-backend/defillama")
             .timeout(config.request_timeout)
@@ -561,12 +582,15 @@ impl DefiLlamaService {
                 client,
                 base_url,
                 stablecoins_base_url,
+                yields_base_url,
                 downloads: Downloads::new(UPSTREAM_CONCURRENCY, config.request_timeout),
                 config,
                 recent_requests: parking_lot::Mutex::new(VecDeque::new()),
                 index: Arc::default(),
                 protocols: parking_lot::Mutex::new(HashMap::new()),
                 chains: chains::Slots::default(),
+                yields: yields::Slots::default(),
+                hyperliquid_revenue: Arc::default(),
             }),
         })
     }
@@ -587,7 +611,7 @@ impl DefiLlamaService {
         }
     }
 
-    async fn index(&self) -> Result<Snapshot<ProtocolIndex>, DefiLlamaError> {
+    pub(crate) async fn index(&self) -> Result<Snapshot<ProtocolIndex>, DefiLlamaError> {
         self.ensure_on()?;
         let inner = &self.inner;
         let policy = self.policy(inner.config.protocols_ttl);
@@ -602,7 +626,10 @@ impl DefiLlamaService {
         .await
     }
 
-    async fn protocol(&self, raw_slug: &str) -> Result<Snapshot<ProtocolTvl>, DefiLlamaError> {
+    pub(crate) async fn protocol(
+        &self,
+        raw_slug: &str,
+    ) -> Result<Snapshot<ProtocolTvl>, DefiLlamaError> {
         let slug = raw_slug.trim().to_lowercase();
         if slug.is_empty() {
             return Err(DefiLlamaError::Validation("protocol slug is empty".into()));
@@ -622,6 +649,31 @@ impl DefiLlamaService {
                 }
                 ensure_success(status)?;
                 parse(body, move |upstream| project_protocol(slug, upstream)).await
+            }
+        })
+        .await
+    }
+
+    /// One upstream reply that a route puts together with others.
+    async fn part<U, T>(
+        &self,
+        slot: &Arc<Slot<T>>,
+        ttl: Duration,
+        name: &'static str,
+        (host, path, query): (Host, &'static [&'static str], &'static [(&str, &str)]),
+        project: fn(U) -> Result<T, DefiLlamaError>,
+    ) -> Result<Snapshot<T>, DefiLlamaError>
+    where
+        U: DeserializeOwned + 'static,
+        T: Send + Sync + 'static,
+    {
+        let policy = self.policy(ttl);
+        proxy_cache::read(slot, &self.inner.downloads, policy, name, || {
+            let service = self.clone();
+            async move {
+                let (status, body) = service.get(host, path, query).await?;
+                ensure_success(status)?;
+                parse(body, project).await?
             }
         })
         .await
@@ -688,6 +740,7 @@ impl DefiLlamaService {
         let mut url = match host {
             Host::Api => &self.inner.base_url,
             Host::Stablecoins => &self.inner.stablecoins_base_url,
+            Host::Yields => &self.inner.yields_base_url,
         }
         .clone();
         url.path_segments_mut()
@@ -743,6 +796,11 @@ fn ensure_success(status: StatusCode) -> Result<(), DefiLlamaError> {
             format!("HTTP {}", status.as_u16())
         },
     ))
+}
+
+/// Refuses a reply that would be cached as nothing.
+fn empty(what: &str) -> DefiLlamaError {
+    DefiLlamaError::UpstreamData(format!("no usable row in {what}"))
 }
 
 /// Parses and projects off the async workers: a large protocol is tens of
@@ -919,5 +977,6 @@ pub fn router(service: DefiLlamaService) -> Router {
         .route("/v1/defillama/protocols", get(list_protocols))
         .route("/v1/defillama/protocol/:slug", get(get_protocol))
         .route("/v1/defillama/chains", get(chains::list_chains))
+        .route("/v1/defillama/yields", get(yields::list_yields))
         .with_state(service)
 }

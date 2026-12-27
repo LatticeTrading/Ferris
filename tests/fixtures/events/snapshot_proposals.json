@@ -1,0 +1,36 @@
+{
+  "data": {
+    "proposals": [
+      {
+        "id": "0x1e255e7a628a58fc0c46b914eb0efde9fd9384abcb9689d1426c28c0fb90c1e4",
+        "title": "[SEP 57] Add Webacy to the Safenet Aegis Sentinel set",
+        "created": 1798010351,
+        "start": 1798096751,
+        "end": 1799133551,
+        "space": {
+          "id": "safe.eth"
+        }
+      },
+      {
+        "id": "0xe894b5f35717a8486f0368d232af711b1dbe266de192e3b246794182217fd3e5",
+        "title": "Do you support Starknet L1's approach to consensus and finality?",
+        "created": 1797946522,
+        "start": 1797953722,
+        "end": 1798558522,
+        "space": {
+          "id": "starknet.eth"
+        }
+      },
+      {
+        "id": "0x246c963a8ae8d0a53703e4c8416a700f763c924411e14c2b44d5ff5c54bbe255",
+        "title": "[ARFC] Onboard USAT to the Aave App and Update Stable Vault Allocation",
+        "created": 1797954989,
+        "start": 1798041389,
+        "end": 1798300589,
+        "space": {
+          "id": "aavedao.eth"
+        }
+      }
+    ]
+  }
+}

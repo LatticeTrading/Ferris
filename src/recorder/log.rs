@@ -113,6 +113,31 @@ pub(super) fn read(path: &Path, from: u64, mut each: impl FnMut(Record)) -> io::
     }
 }
 
+/// Ends a log at byte `at` and returns how much was behind it. That is kept in
+/// a file of its own: damage inside a log can look like a torn end.
+pub(super) fn cut(path: &Path, at: u64) -> io::Result<u64> {
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let bytes = file.metadata()?.len() - at;
+    file.seek(SeekFrom::Start(at))?;
+    let mut kept = path.as_os_str().to_owned();
+    kept.push(".torn");
+    let copied = File::options()
+        .create(true)
+        .append(true)
+        .open(&kept)
+        .and_then(|mut kept| {
+            io::copy(&mut file, &mut kept)?;
+            kept.sync_all()
+        });
+    // A full disk must not keep the recorder from starting.
+    if let Err(error) = copied {
+        tracing::error!(%error, path = %path.display(), bytes, "the end of a log is lost");
+    }
+    file.set_len(at)?;
+    file.sync_all()?;
+    Ok(bytes)
+}
+
 pub(super) struct Log {
     file: File,
     /// End of the last record known to be on disk.

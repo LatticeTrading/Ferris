@@ -1,0 +1,34 @@
+{
+ "data": [
+  {
+   "record_date": "2026-12-23",
+   "account_type": "Treasury General Account (TGA) Closing Balance",
+   "open_today_bal": "872525",
+   "close_today_bal": "null"
+  },
+  {
+   "record_date": "2026-12-22",
+   "account_type": "Treasury General Account (TGA) Closing Balance",
+   "open_today_bal": "905768",
+   "close_today_bal": "null"
+  },
+  {
+   "record_date": "2022-04-18",
+   "account_type": "Treasury General Account (TGA) Closing Balance",
+   "open_today_bal": "841253",
+   "close_today_bal": "null"
+  },
+  {
+   "record_date": "2021-09-30",
+   "account_type": "Federal Reserve Account",
+   "open_today_bal": "173745",
+   "close_today_bal": "215160"
+  },
+  {
+   "record_date": "2005-10-03",
+   "account_type": "Federal Reserve Account",
+   "open_today_bal": "4381",
+   "close_today_bal": "5448"
+  }
+ ]
+}
