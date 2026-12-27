@@ -214,6 +214,9 @@ async fn info_handler(
         let metas = exchanges.map(|(_, meta, _)| meta).collect();
         return (StatusCode::OK, Json(metas));
     }
+    if request["type"] == "perpCategories" {
+        return (StatusCode::OK, Json(json!([["xyz:BTC", "crypto"]])));
+    }
     let (count, slot) = match request["type"].as_str() {
         Some("metaAndAssetCtxs") => (&state.primary_count, &state.primary),
         Some("spotMetaAndAssetCtxs") | Some("spotMeta") => (&state.spot_count, &state.spot),

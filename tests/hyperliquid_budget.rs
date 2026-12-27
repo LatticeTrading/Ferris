@@ -43,6 +43,7 @@ async fn info(
         "spotMeta" => spot,
         "spotMetaAndAssetCtxs" => json!([spot, []]),
         "perpDexs" => json!([null, {"name": "xyz"}, {"name": "abc"}]),
+        "perpCategories" => json!([["xyz:TSLA", "stock"]]),
         "metaAndAssetCtxs" => match request["dex"].as_str() {
             Some("xyz") => exchange("xyz:TSLA"),
             Some("abc") => exchange("abc:GOLD"),
@@ -118,10 +119,15 @@ async fn ccxt_calls_are_counted_and_a_429_stops_background_work() {
         .await
         .unwrap();
     assert_eq!(spent("metaAndAssetCtxs"), of(3, 60), "one per exchange");
-    for kind in ["spotMeta", "perpDexs", "spotMetaAndAssetCtxs"] {
+    for kind in [
+        "spotMeta",
+        "perpDexs",
+        "spotMetaAndAssetCtxs",
+        "perpCategories",
+    ] {
         assert_eq!(spent(kind), of(1, 20), "{kind}");
     }
-    assert_eq!(budget().last_minute(), 120);
+    assert_eq!(budget().last_minute(), 140);
 
     let book = || FetchOrderBookParams {
         symbol: "BTC".into(),

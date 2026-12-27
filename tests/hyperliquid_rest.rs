@@ -29,7 +29,7 @@ use axum::{
 use ferris_market_data_backend::{
     config::Config,
     exchanges::{
-        ccxt::{CcxtExchange, CcxtService, Venue},
+        ccxt::{CatalogScope, CcxtExchange, CcxtService, Venue},
         registry::ExchangeRegistry,
     },
     models::UnifiedMarketType,
@@ -222,6 +222,13 @@ async fn info(State(mock): State<Mock>, Json(request): Json<Value>) -> Response 
         "spotMetaAndAssetCtxs" => json!([spot_meta(), [ctx("0.1"), ctx("0.2")]]),
         "perpDexs" if mock.one_deployer => json!([null, {"name": "xyz"}]),
         "perpDexs" => perp_dexs(),
+        "perpCategories" => json!([
+            ["abc:BTC", "crypto"],
+            ["xyz:BTC", "Commodities"],
+            ["d0:AAA", "stock"],
+            ["d1:AAA", "FX"],
+            ["d2:AAA", "something new"]
+        ]),
         "metaAndAssetCtxs" => match request["dex"].as_str() {
             None if mock.listed.load(Ordering::Relaxed) => {
                 let mut meta = primary_meta();
@@ -544,6 +551,79 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
             "{dex} metadata, whatever the product"
         );
     }
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn builder_markets_take_their_class_from_one_request_kept_across_reloads() {
+    let h = Harness::start().await;
+    let body = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+    let markets = body["markets"].as_array().unwrap();
+    for (native, class) in [
+        ("BTC", json!("crypto")),
+        ("@0", Value::Null),
+        ("abc:BTC", json!("crypto")),
+        ("xyz:BTC", json!("commodity")),
+        ("d0:AAA", json!("stock")),
+        ("d1:AAA", json!("fx")),
+        ("d2:AAA", Value::Null),
+        ("d3:AAA", Value::Null),
+    ] {
+        let row = find(markets, native).as_object().unwrap();
+        assert_eq!(row.get("assetClass"), Some(&class), "{native}");
+    }
+
+    let loaded = h
+        .service
+        .catalog(Venue::Hyperliquid, CatalogScope::Default)
+        .await
+        .unwrap();
+    h.service.refresh_catalog(&loaded).await.unwrap();
+    assert_eq!(h.calls("perpDexs").await.len(), 2);
+    assert_eq!(h.calls("perpCategories").await.len(), 1);
+    let body = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+    let markets = body["markets"].as_array().unwrap();
+    assert_eq!(find(markets, "d0:AAA")["assetClass"], "stock");
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catalog_loads_without_classes_and_keeps_them_when_the_categories_fail() {
+    let mock = Mock {
+        one_deployer: true,
+        ..Mock::default()
+    };
+    *mock.fault.lock().await = Some(("perpCategories", Fault::Refuse));
+    // Every load asks for the categories again.
+    let h = Harness::start_with(mock, 1).await;
+    let class = |body: &Value, native| {
+        find(body["markets"].as_array().unwrap(), native)
+            .as_object()
+            .unwrap()
+            .get("assetClass")
+            .cloned()
+    };
+    let load = || async {
+        let loaded = h
+            .service
+            .catalog(Venue::Hyperliquid, CatalogScope::Default)
+            .await
+            .unwrap();
+        let loaded = h.service.refresh_catalog(&loaded).await.unwrap();
+        let rows: Vec<_> = loaded.catalog.entries().iter().map(|e| &e.market).collect();
+        json!({ "markets": rows })
+    };
+    let body = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+    assert_eq!(class(&body, "BTC"), Some(json!("crypto")));
+    assert_eq!(class(&body, "xyz:BTC"), Some(Value::Null));
+
+    *h.mock.fault.lock().await = None;
+    assert_eq!(class(&load().await, "xyz:BTC"), Some(json!("commodity")));
+
+    *h.mock.fault.lock().await = Some(("perpCategories", Fault::Refuse));
+    let asked = h.calls("perpCategories").await.len();
+    assert_eq!(class(&load().await, "xyz:BTC"), Some(json!("commodity")));
+    assert!(h.calls("perpCategories").await.len() > asked);
     h.stop().await;
 }
 

@@ -21,6 +21,8 @@ use ferris_market_data_backend::{
     hyperliquid::{self, budget::Limits},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
+    recorder::{self, Recorder, RecorderConfig},
+    us_close,
     web::{self, AppState},
 };
 use tokio::signal;
@@ -48,6 +50,21 @@ const PREFLIGHT_MAX_AGE: Duration = Duration::from_secs(7_200);
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
+
+    let recorder_config = RecorderConfig::from_env().context("invalid recorder settings")?;
+    let mut arguments = std::env::args_os().skip(1);
+    if let Some(argument) = arguments.next() {
+        let backups = arguments
+            .next()
+            .filter(|_| argument == "--restore" && arguments.next().is_none())
+            .context("the only argument is --restore <folder>, with RECORDER_PATH set")?;
+        let folder = recorder_config
+            .path
+            .context("--restore needs RECORDER_PATH, the folder to restore into")?;
+        let days = recorder::restore(&folder, std::path::Path::new(&backups))?;
+        info!(days, path = %folder.display(), "restored the recorder's database");
+        return Ok(());
+    }
 
     let config = Config::from_env().context("failed to load configuration")?;
     let addr: SocketAddr = format!("{}:{}", config.host, config.port)
@@ -85,6 +102,8 @@ async fn main() -> anyhow::Result<()> {
         .with_native(perpl)
         .with_native(txflow);
 
+    let recorder = Recorder::start(recorder_config).await;
+    let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let state = AppState::new(Arc::new(registry), realtime);
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
@@ -107,6 +126,8 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(us_close::router(recorder.clone(), exchanges.clone()))
+        .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
         // compresses towards browsers, but the way to it, and clients that go
         // around it, get what leaves here. Under 1 KB gzip saves no round trip.
@@ -149,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
     // Cancel acquisition before awaiting Axum's in-flight HTTP drain. Upgraded
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
+    recorder.stop().await;
     state
         .shutdown_realtime()
         .await

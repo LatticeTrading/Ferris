@@ -23,6 +23,7 @@ fn received() -> Result<Received, ExchangeError> {
     Ok(Received {
         provider: Provider::new(Venue::Lighter, SCOPE, &provider_config(Venue::Lighter)),
         catalog: Catalog::from_markets(Venue::Lighter, vec![market], 4).unwrap(),
+        categories: None,
         at: Instant::now(),
         timestamp: 1_000,
     })

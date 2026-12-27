@@ -26,6 +26,12 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }
 futures-util = "0.3.32"
 mimalloc = { version = "0.1.52", default-features = false }
+rusqlite = { version = "0.40", features = ["bundled"] }
+zstd = "0.14.6"
+parquet = { version = "60.3.0", default-features = false, features = ["zstd"] }
+lz4_flex = "1"
+chrono-tz = "0.10"
+quick-xml = "0.43"
 
 [dev-dependencies]
 tokio = { version = "1.47.1", features = ["test-util"] }

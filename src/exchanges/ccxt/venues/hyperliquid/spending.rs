@@ -9,13 +9,8 @@ use ccxt::{types::Market, value::get_value_k, Value};
 
 use crate::hyperliquid::budget::{budget, weight, Spent};
 
-/// Requests stock can make for one call, by `type`.
-const KINDS: [&str; 4] = [
-    "l2Book",
-    "candleSnapshot",
-    "recentTrades",
-    "spotMetaAndAssetCtxs",
-];
+/// The requests Ferris makes by their `type`.
+const KINDS: [&str; 3] = ["recentTrades", "perpCategories", "spotMetaAndAssetCtxs"];
 
 pub(in crate::exchanges::ccxt) struct Call {
     kind: &'static str,
@@ -32,7 +27,7 @@ impl Call {
             "public_post_info" => {
                 let kind = get_value_k(args.first()?, "type");
                 let known = |known: &&&str| kind.as_str() == Some(**known);
-                (*KINDS.iter().find(known)?, None)
+                (KINDS.iter().find(known).copied().unwrap_or("other"), None)
             }
             _ => return None,
         };

@@ -13,11 +13,12 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
 };
 
 use super::scope_error;
 
+pub(in crate::exchanges::ccxt) mod categories;
 mod l2;
 pub(in crate::exchanges::ccxt) mod live;
 pub(in crate::exchanges::ccxt) mod rest;
@@ -159,6 +160,15 @@ pub(in crate::exchanges::ccxt) fn native_coin(
         .and_then(JsonValue::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| ExchangeError::UpstreamData("Hyperliquid market has no stock id".into()))
+}
+
+/// The exchange's own perpetuals are coins. Its metadata says nothing of
+/// builder markets, which [`categories`] file, nor of spot tokens.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    (market.swap && json_string(info, "dex").is_none()).then_some(AssetClass::Crypto)
 }
 
 pub(in crate::exchanges::ccxt) fn raw_symbol(market: &Market, info: &JsonValue) -> String {

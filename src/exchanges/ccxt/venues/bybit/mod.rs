@@ -15,7 +15,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -87,6 +87,21 @@ pub(in crate::exchanges::ccxt) fn category(market: &Market) -> Option<String> {
         }
         .to_string(),
     )
+}
+
+/// `symbolType`. It is empty for most coins; `innovation` and `adventure` are
+/// risk zones for coins. Options do not carry it.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    match info.get("symbolType")?.as_str()? {
+        "" | "innovation" | "adventure" => Some(AssetClass::Crypto),
+        "stock" | "ETF" | "xstocks" => Some(AssetClass::Stock),
+        "commodity" => Some(AssetClass::Commodity),
+        "forex" => Some(AssetClass::Fx),
+        _ => None,
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn aliases(
