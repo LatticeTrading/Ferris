@@ -18,6 +18,7 @@ use ferris_market_data_backend::{
     },
     fear_greed::{self, FearGreedService},
     hyperliquid::{self, budget::Limits},
+    impact,
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
@@ -125,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
+        .merge(impact::router(registry))
         .merge(defillama::router(defillama))
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))

@@ -17,14 +17,15 @@ use crate::{
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
-        ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
-        FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, FundingKind,
-        FundingRateUnit, FundingValue, MarketCatalog, MarketIdentity, MarketScope,
-        MarketStatsAllMarketsCapability, MarketStatsCapabilities, MarketStatsField,
-        MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow, MarketStatsScope,
-        MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities, MarketStatsValue,
-        MarketStatsWsCapability, OpenInterestValue, PriceValue, RealtimeCapabilities,
-        RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
+        ExchangeDataCapabilities, FeatureCapability, Fees, FetchMarketStatsParams,
+        FetchMarketsParams, FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams,
+        FetchTradesParams, FundingKind, FundingRateUnit, FundingValue, MarketCatalog,
+        MarketIdentity, MarketScope, MarketStatsAllMarketsCapability, MarketStatsCapabilities,
+        MarketStatsField, MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow,
+        MarketStatsScope, MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities,
+        MarketStatsValue, MarketStatsWsCapability, OpenInterestValue, PriceValue,
+        RealtimeCapabilities, RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo,
+        UnifiedMarketType,
     },
     realtime::{native::SharedHub, RealtimeUpdate},
 };
@@ -618,7 +619,8 @@ fn resolve_in(catalog: &Catalog, input: &str) -> Result<Arc<Market>, ExchangeErr
     }
 }
 
-fn unified(m: &Market, with_native: bool) -> Result<UnifiedMarket, ExchangeError> {
+/// `listed`: for the catalog, with what statistics rows omit.
+fn unified(m: &Market, listed: bool) -> Result<UnifiedMarket, ExchangeError> {
     let id = m.id.to_string();
     Ok(UnifiedMarket {
         exchange: "txflow".into(),
@@ -627,6 +629,8 @@ fn unified(m: &Market, with_native: bool) -> Result<UnifiedMarket, ExchangeError
         quote: m.quote.clone(),
         market_type: UnifiedMarketType::Perp,
         expiry: None,
+        // Its documentation names one basic tier; the API has no rates.
+        fees: listed.then_some(Fees::bps(4.5, 1.5)),
         asset_class: None,
         // D5: halted-but-listed stays active; only delisting deactivates.
         active: !m.delisted,
@@ -638,7 +642,7 @@ fn unified(m: &Market, with_native: bool) -> Result<UnifiedMarket, ExchangeError
             category: m.category.map(Into::into),
             raw_symbol: Some(m.name.clone()),
             exchange_symbol: Some(id.clone()),
-            native: with_native.then(|| {
+            native: listed.then(|| {
                 json!({
                     "perpMeta": m.raw,
                     "haltTrading": m.halted,
@@ -1255,6 +1259,8 @@ pub(crate) mod tests {
             "unknown currencyType is rejected"
         );
         let pepe = &c.by_id[&40];
+        assert_eq!(unified(pepe, true).unwrap().fees, Some(Fees::bps(4.5, 1.5)));
+        assert_eq!(unified(pepe, false).unwrap().fees, None);
         assert_eq!(pepe.step, Decimal::from(100_000));
         assert_eq!(pepe.tick.to_string(), "0.0000001");
         assert_eq!(c.by_id[&35].step, Decimal::from(100));

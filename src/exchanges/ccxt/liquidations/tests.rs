@@ -199,7 +199,7 @@ fn extended_flagged_prints_use_the_print_price_and_a_base_notional() {
 }
 
 #[test]
-fn stock_rows_follow_native_semantics_and_never_convert_an_unverified_contract() {
+fn stock_rows_follow_native_semantics_and_contracts_stay_contracts() {
     // Bybit `S` is the position side and `p` the bankruptcy price.
     let stock =
         |info: Value| ccxt::Value::from_json(&json!({"info": info, "symbol": "x", "contracts": 1}));
@@ -223,8 +223,8 @@ fn stock_rows_follow_native_semantics_and_never_convert_an_unverified_contract()
     assert_eq!((row.amount, row.amount_unit), (6900.0, AmountUnit::Base));
     assert_eq!(row.notional, Some(6900.0 * 0.003594));
 
-    // Inverse sizes are contracts whose face value is not verified: the count
-    // is published as contracts and no notional is derived from it.
+    // Inverse sizes are contracts of a dollar each: the count is published as
+    // contracts, and is the notional.
     let inverse = market(Venue::Bybit, "BTCUSD", "BTC/USD:BTC", "BTC", "USD", true);
     let row = from_stock(
         Venue::Bybit,
@@ -234,7 +234,8 @@ fn stock_rows_follow_native_semantics_and_never_convert_an_unverified_contract()
     .unwrap();
     assert_eq!(row.amount_unit, AmountUnit::Contracts);
     assert_eq!(row.amount_currency, None);
-    assert_eq!((row.notional, row.notional_currency), (None, None));
+    assert_eq!(row.notional, Some(1_500.0));
+    assert_eq!(row.notional_currency.as_deref(), Some("USD"));
     assert_eq!(row.position_side.as_deref(), Some("short"));
 
     // Malformed, unfilled or unknown-side rows are skipped, never zero-filled.

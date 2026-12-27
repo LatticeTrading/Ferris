@@ -483,4 +483,119 @@ fn apex_native_ids_and_prelaunch_policy_do_not_invent_contract_multipliers() {
     }
 }
 
+/// Name, venue, changes to its fixture, and taker and maker in basis points.
+type FeeCase = (&'static str, Venue, fn(&mut JsonValue), Option<(f64, f64)>);
+
+#[test]
+fn fees_are_stocks_except_where_the_exchange_says_otherwise() {
+    fn spot(raw: &mut JsonValue) {
+        raw["type"] = json!("spot");
+        raw["spot"] = json!(true);
+        raw["swap"] = json!(false);
+        raw["contract"] = json!(false);
+        raw["info"]["index"] = json!(42);
+    }
+    fn builder(raw: &mut JsonValue, scale: JsonValue, growth: JsonValue) {
+        raw["info"]["dex"] = json!("xyz");
+        raw["info"]["collateralTokenName"] = json!("USDC");
+        raw["info"]["deployerFeeScale"] = scale;
+        raw["info"]["growthMode"] = growth;
+        (raw["taker"], raw["maker"]) = (json!(0.00045), json!(0.00015));
+    }
+    let cases: Vec<FeeCase> = vec![
+        ("stock's own", Venue::Binance, |_| {}, Some((6.0, 1.0))),
+        (
+            "free is not unknown",
+            Venue::Lighter,
+            |raw| (raw["taker"], raw["maker"]) = (json!(0), json!(0)),
+            Some((0.0, 0.0)),
+        ),
+        (
+            "unknown is not free",
+            Venue::Kucoin,
+            |raw| (raw["taker"], raw["maker"]) = (json!(null), json!(null)),
+            None,
+        ),
+        ("apex", Venue::Apex, |_| {}, Some((5.0, 2.0))),
+        ("bybit", Venue::Bybit, |_| {}, Some((5.5, 2.0))),
+        (
+            "bybit innovation",
+            Venue::Bybit,
+            |raw| raw["info"]["symbolType"] = json!("innovation"),
+            Some((11.0, 4.0)),
+        ),
+        (
+            "bybit before listing",
+            Venue::Bybit,
+            |raw| raw["info"]["isPreListing"] = json!(true),
+            Some((10.0, 4.0)),
+        ),
+        ("bybit spot", Venue::Bybit, spot, Some((6.0, 1.0))),
+        (
+            "bybit option",
+            Venue::Bybit,
+            |raw| {
+                raw["type"] = json!("option");
+                raw["option"] = json!(true);
+                raw["swap"] = json!(false);
+            },
+            None,
+        ),
+        ("aster", Venue::Aster, |_| {}, Some((4.0, 0.0))),
+        (
+            "aster group B",
+            Venue::Aster,
+            |raw| raw["id"] = json!("OUSDT"),
+            Some((10.0, 0.0)),
+        ),
+        (
+            "aster stock",
+            Venue::Aster,
+            |raw| raw["info"]["underlyingSubType"] = json!(["pre-launch", "STOCK"]),
+            Some((1.25, 0.0)),
+        ),
+        (
+            "aster coin",
+            Venue::Aster,
+            |raw| raw["info"]["underlyingSubType"] = json!(["Top"]),
+            Some((4.0, 0.0)),
+        ),
+        ("aster spot", Venue::Aster, spot, None),
+        ("hyperliquid", Venue::Hyperliquid, |_| {}, Some((6.0, 1.0))),
+        (
+            "builder in growth mode",
+            Venue::Hyperliquid,
+            |raw| builder(raw, json!("1.0"), json!("enabled")),
+            Some((0.9, 0.3)),
+        ),
+        (
+            "builder",
+            Venue::Hyperliquid,
+            |raw| builder(raw, json!("1.5"), json!(null)),
+            Some((13.5, 4.5)),
+        ),
+        (
+            "builder that takes less",
+            Venue::Hyperliquid,
+            |raw| builder(raw, json!("0.5"), json!(null)),
+            Some((6.75, 2.25)),
+        ),
+        (
+            "builder of an unknown scale",
+            Venue::Hyperliquid,
+            |raw| builder(raw, json!(null), json!("enabled")),
+            None,
+        ),
+    ];
+    for (name, venue, change, expected) in cases {
+        let mut raw = fixture(venue);
+        (raw["taker"], raw["maker"]) = (json!(0.0006), json!(0.0001));
+        change(&mut raw);
+        let (entry, _) = convert_market(venue, &market(raw), TICK_SIZE).unwrap();
+        let fees = entry.market.fees.unwrap();
+        assert_eq!(fees.taker_bps.zip(fees.maker_bps), expected, "{name}");
+        assert_eq!(fees.taker_bps.is_some(), fees.maker_bps.is_some());
+    }
+}
+
 mod policy;
