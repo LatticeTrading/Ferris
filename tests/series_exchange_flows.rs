@@ -106,8 +106,9 @@ async fn ether_has_its_mvrv_from_here_and_bitcoin_does_not() {
         [(THE_24TH + 2 * DAY, 0.830_292_798_310_617_9)]
     );
     assert_eq!(body["baseline"], 1.0);
-    let flows = harness.ids("?asset=BTC").await;
-    assert!(!flows.contains(&"asset.btc.mvrv".to_string()));
+    let listed = harness.body("/v1/series?asset=BTC&search=mvrv").await;
+    let rows = listed["series"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["source"]["id"] != "coinmetrics"));
 }
 
 #[tokio::test]

@@ -422,7 +422,7 @@ impl SeriesService {
             source: registered.source,
             turn: registered.turn.clone(),
             is_computed,
-            inputs: Mutex::default(),
+            inputs: Arc::default(),
         };
         let loaded = registered.provider.load(dataset, &ctx).await;
         if matches!(loaded, Err(SeriesError::NotFound(_))) {
@@ -441,7 +441,7 @@ impl SeriesService {
             points.parts.sort_by(|a, b| b.value.total_cmp(&a.value));
         }
         self.note_blank(provider, dataset, &series);
-        let inputs: Inputs = ctx.inputs.into_inner();
+        let inputs: Inputs = std::mem::take(&mut *ctx.inputs.lock());
         Ok(Dataset {
             series,
             fetched_at: fetched_at.or(inputs.fetched_at),
