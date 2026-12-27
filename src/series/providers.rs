@@ -9,6 +9,7 @@ mod coinmetrics;
 mod defillama;
 mod derived;
 mod ethbeat;
+mod explore21;
 mod fear_greed;
 mod federalreserve;
 mod fiscaldata;
@@ -17,6 +18,7 @@ mod hyperliquid;
 mod mempool;
 mod newyorkfed;
 mod recorder;
+mod sec_treasuries;
 mod treasury;
 mod wikimedia;
 
@@ -30,6 +32,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(hacker_news::HackerNews::new(deps)?),
         Box::new(ethbeat::Ethbeat::new(deps)?),
         Box::new(coinmetrics::CoinMetrics::new(deps)?),
+        Box::new(explore21::Explore21::new(deps)?),
         Box::new(recorder::Recorded::new(deps)),
         Box::new(mempool::Mempool::new(deps)),
         Box::new(hyperliquid::Hyperliquid::new(deps)),
@@ -39,5 +42,6 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(federalreserve::FederalReserve::new(deps)?),
         Box::new(derived::Derived),
         Box::new(cftc::Cftc::new(deps)?),
+        Box::new(sec_treasuries::SecTreasuries::new(deps)?),
     ])
 }

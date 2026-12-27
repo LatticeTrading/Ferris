@@ -135,6 +135,7 @@ fn earnings(path: &str) -> Option<Value> {
         "/overview/fees?dataType=dailyFees" => overview(&["hyperliquid-perps"]),
         "/overview/fees?dataType=dailyRevenue" => overview(&["hyperliquid-perps"]),
         "/overview/fees?dataType=dailyHoldersRevenue" => overview(&[]),
+        "/overview/dexs?dataType=dailyVolume" => overview(&["hyperliquid-perps"]),
         "/summary/fees/hyperliquid?dataType=dailyFees" => by_day(10.0),
         "/summary/fees/hyperliquid?dataType=dailyRevenue" => by_day(4.0),
         "/coins/hyperliquid/market_chart?vs_currency=usd&days=365&interval=daily" => json!({
@@ -234,6 +235,203 @@ async fn a_coin_has_what_its_protocol_earns_and_the_multiple_paid_for_it() {
     );
     let found = harness.ids("?search=aave&group=protocols").await;
     assert_eq!(found.last().unwrap(), "protocol.aave-v3.tvl");
+}
+
+fn open_interest(path: &str) -> Option<Value> {
+    let named = |slug: &str, name: &str| json!({"slug": slug, "name": name, "displayName": name});
+    Some(match path {
+        "/v2/metrics/open-interest" => json!({"protocols": [
+            named("gmx-evm", "GMX EVM"), named("gmx-solana", "GMX Solana"),
+            named("hyperliquid-perps", "Hyperliquid Perps"), named("rabbitx", "RabbitX"),
+        ]}),
+        "/overview/open-interest?excludeTotalDataChart=true" => json!({
+            "totalDataChart": [],
+            "totalDataChartBreakdown": [
+                [ago(4), {"GMX EVM": 100.0, "RabbitX": 100.0}],
+                // Options are on no list of perpetuals; a 0 is no figure.
+                [ago(3), {"GMX EVM": 60.0, "Hyperliquid Perps": 300.0, "GMX Solana": 40.0,
+                          "Derive V3 Options": 9e9, "RabbitX": 0}],
+                [ago(2), {"GMX EVM": 0, "Hyperliquid Perps": 300.0, "GMX Solana": 100.0}],
+                [ago(1), {"GMX EVM": 50.0, "Hyperliquid Perps": 600.0, "GMX Solana": 150.0}],
+                // Hyperliquid has not reported yet.
+                [ago(0), {"GMX EVM": 50.0, "GMX Solana": 150.0}],
+            ],
+        }),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn a_venues_share_is_of_the_perpetuals_that_were_open() {
+    let (upstream, harness) = start(open_interest).await;
+    let hype = harness.ids("?asset=HYPE&group=perp%20dexs").await;
+    assert_eq!(hype, ["asset.hype.perp-dex-share"]);
+    // The largest of when this was written, until there is a reply.
+    let listed = harness.ids("?group=perp%20dexs&limit=1000").await;
+    assert!(listed.contains(&"perp-dex.aster-perps.open-interest".into()));
+    assert!(upstream.calls().is_empty());
+
+    let body = harness.body("/v1/series/asset.hype.perp-dex-share").await;
+    assert_eq!(days(&body), [(3, 0.75), (2, 0.75), (1, 0.75)]);
+    assert_eq!(body["name"], "Hyperliquid, share of perp DEX open interest");
+    assert_eq!(
+        (&body["unit"], &body["partial"]),
+        (&json!("percent"), &json!(false))
+    );
+    assert_eq!(
+        body["parts"],
+        json!([{"name": "Hyperliquid Perps", "value": 0.75}, {"name": "GMX Solana", "value": 0.1875},
+               {"name": "GMX EVM", "value": 0.0625}])
+    );
+    // GMX has two venues, and only the one that reported counts.
+    let body = harness.body("/v1/series/asset.gmx.perp-dex-share").await;
+    assert_eq!(days(&body), [(4, 0.5), (3, 0.25), (2, 0.25), (1, 0.25)]);
+    let body = harness.body("/v1/series/perp-dex.open-interest").await;
+    assert_eq!(
+        days(&body),
+        [(4, 200.0), (3, 400.0), (2, 400.0), (1, 800.0)]
+    );
+    assert_eq!(
+        body["parts"][0],
+        json!({"name": "Hyperliquid Perps", "value": 600.0})
+    );
+    let body = harness
+        .body("/v1/series/perp-dex.rabbitx.open-interest")
+        .await;
+    assert_eq!(
+        (days(&body), &body["name"]),
+        (vec![(4, 100.0)], &json!("RabbitX open interest"))
+    );
+    let options = "/v1/series/perp-dex.derive-v3-options.open-interest";
+    assert_eq!(harness.get(options).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(upstream.calls().len(), 2);
+}
+
+fn activity(path: &str) -> Option<Value> {
+    let protocol = |name: &str, category: &str, doublecounted: bool| {
+        json!({"name": name, "displayName": name, "category": category,
+               "doublecounted": doublecounted})
+    };
+    let protocols = json!([
+        protocol("pump.fun", "Launchpad", false),
+        protocol("Flap \"sh\"", "Launchpad", false),
+        protocol("Bags", "Launchpad", true),
+        protocol("Uniswap V4", "Dexs", false),
+        protocol("Curve DEX", "Dexs", false),
+        protocol("EulerSwap", "Dexs", true),
+        protocol("Polymarket", "Prediction Market", false),
+    ]);
+    Some(match path {
+        "/overview/dexs?excludeTotalDataChart=true" => json!({
+            "totalDataChart": [],
+            "totalDataChartBreakdown": [
+                [ago(4), {"Curve DEX": 30, "Polymarket": 5e9}],
+                [ago(3), {"Curve DEX": 30, "Uniswap V4": 70, "pump.fun": 90, "Flap \"sh\"": 10,
+                          "Bags": 7, "EulerSwap": 7}],
+                [ago(2), {"Curve DEX": 0.5, "Uniswap V4": 99.5, "pump.fun": 80, "Flap \"sh\"": 20}],
+                // pump.fun is a day behind. That Curve is, makes no difference.
+                [ago(1), {"Uniswap V4": 120, "Flap \"sh\"": 20}],
+                [ago(0), {"Uniswap V4": 3, "Flap \"sh\"": 2}],
+            ],
+            "total24h": 1, "protocols": protocols,
+        }),
+        "/overview/fees?excludeTotalDataChart=true" => json!({
+            "totalDataChartBreakdown": [
+                [ago(1), {"pump.fun": 2, "Flap \"sh\"": null, "Uniswap V4": 9}],
+            ],
+            "protocols": protocols,
+        }),
+        "/protocols" => json!([{"slug": "pump.fun", "name": "pump.fun", "tvl": null}]),
+        "/summary/dexs/pump.fun?dataType=dailyVolume" => json!({
+            "name": "pump.fun", "totalDataChart": [[ago(2), 80]],
+        }),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn launchpads_and_dexs_are_added_up_to_the_last_complete_day() {
+    let (upstream, harness) = start(activity).await;
+    let listed = harness.ids("?group=dexs%20and%20launchpads").await;
+    assert_eq!(listed, ["dex.volume", "launchpad.volume", "launchpad.fees"]);
+
+    let body = harness.body("/v1/series/launchpad.volume").await;
+    assert_eq!(days(&body), [(3, 100.0), (2, 100.0)]);
+    assert_eq!(
+        body["parts"],
+        json!([{"name": "pump.fun", "value": 80.0}, {"name": "Flap \"sh\"", "value": 20.0}])
+    );
+    assert_eq!(
+        (&body["shape"], &body["partial"]),
+        (&json!("flow"), &json!(false))
+    );
+    let body = harness.body("/v1/series/dex.volume").await;
+    assert_eq!(days(&body), [(4, 30.0), (3, 100.0), (2, 100.0), (1, 120.0)]);
+    assert_eq!(upstream.calls().len(), 1);
+    let body = harness.body("/v1/series/launchpad.fees").await;
+    assert_eq!(days(&body), [(1, 2.0)]);
+    let body = harness.body("/v1/series/protocol.pump.fun.volume").await;
+    assert_eq!(
+        (days(&body), &body["name"]),
+        (vec![(2, 80.0)], &json!("pump.fun volume"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "calls DefiLlama"]
+async fn live_activity() {
+    let mut setup = Setup::new();
+    setup.defillama = Default::default();
+    let harness = setup.start().await;
+    for id in [
+        "launchpad.fees",
+        "launchpad.volume",
+        "dex.volume",
+        "protocol.flap-sh.volume",
+        "protocol.pump.fun.fees",
+    ] {
+        let started = std::time::Instant::now();
+        let body = harness.body(&format!("/v1/series/{id}")).await;
+        let december = points(&body).into_iter();
+        let december = december.filter(|point| point.0 >= 1_796_083_200_000);
+        let december: Vec<f64> = december.map(|point| point.1).collect();
+        println!(
+            "{id}: {:?}, December 2026 {} over {} days, last {:?}, {}",
+            started.elapsed(),
+            december.iter().sum::<f64>() / december.len() as f64,
+            december.len(),
+            points(&body).last(),
+            body["parts"]
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "calls DefiLlama"]
+async fn live_shares() {
+    let mut setup = Setup::new();
+    setup.defillama = Default::default();
+    let harness = setup.start().await;
+    for id in [
+        "asset.hype.perp-dex-share",
+        "asset.edge.perp-dex-share",
+        "perp-dex.open-interest",
+    ] {
+        let body = harness.body(&format!("/v1/series/{id}")).await;
+        // June 2025.
+        let june = points(&body);
+        let june = june
+            .iter()
+            .filter(|(ms, _)| (1_748_736_000_000..1_751_328_000_000).contains(ms));
+        let june: Vec<f64> = june.map(|point| point.1).collect();
+        let mean = june.iter().sum::<f64>() / june.len() as f64;
+        println!(
+            "{id}: June 2025 {mean} (most {:?}), last {:?}, {}",
+            june.iter().copied().fold(0.0, f64::max),
+            points(&body).last(),
+            body["parts"]
+        );
+    }
 }
 
 #[tokio::test]

@@ -1,0 +1,36 @@
+{
+  "code": "200000",
+  "data": {
+    "totalNum": 13,
+    "items": [
+      {
+        "annId": 368872,
+        "annTitle": "Power Protocol (POWER) Listed on KuCoin",
+        "annType": [
+          "latest-announcements",
+          "new-listings"
+        ],
+        "annDesc": "Trading: 10:00 on December 18, 2026 (UTC)",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-power-protocol-power-listed-on-kucoin?lang=en_US",
+        "cTime": 1797567540000
+      },
+      {
+        "annId": 368316,
+        "annTitle": "KuCoin Futures Will Launch the COIN-Margined BTC Quarterly 0326 Delivery Contract",
+        "annType": [
+          "latest-announcements",
+          "new-listings",
+          "futures-announcements"
+        ],
+        "annDesc": "KuCoin Futures Will Launch the COIN-Margined BTC Quarterly 0326 Delivery Contract",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-kucoin-futures-will-launch-the-coin-margined-btc-quarterly-0326-delivery-contract?lang=en_US",
+        "cTime": 1797499620000
+      }
+    ],
+    "currentPage": 1,
+    "pageSize": 50,
+    "totalPage": 1
+  }
+}

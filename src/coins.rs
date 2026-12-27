@@ -11,7 +11,7 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{AssetClass, UnifiedMarketType};
 
@@ -85,7 +85,7 @@ pub struct Llama {
     #[serde(default)]
     pub without: Vec<String>,
     /// The coin's venues in `/overview/open-interest`, by their slugs in
-    /// `/v2/metrics/open-interest`.
+    /// `/v2/metrics/open-interest`, with those that came before.
     #[serde(default)]
     pub perp_dexes: Vec<String>,
 }
@@ -102,6 +102,8 @@ pub struct ExchangeVolume {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EthosAccount {
     pub role: EthosRole,
+    /// The role in words, such as `Co-founder`. Not for a project.
+    pub role_name: Option<String>,
     /// The name of the project or the person.
     pub name: String,
     /// Numeric X id, which survives a rename.
@@ -110,7 +112,7 @@ pub struct EthosAccount {
     pub checked_on: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EthosRole {
     Project,
@@ -671,10 +673,12 @@ mod tests {
                     .iter()
                     .all(|one| known.contains(&one.as_str())));
             }
+            assert!(line.ethos.len() <= 5, "{name} costs five requests at most");
             for (index, account) in line.ethos.iter().enumerate() {
                 assert!(account.x_id.bytes().all(|b| b.is_ascii_digit()), "{name}");
                 assert_eq!(accounts.insert(&account.x_id, name), None, "{name}");
                 assert_eq!(account.role == EthosRole::Project, index == 0, "{name}");
+                assert_eq!(account.role_name.is_none(), index == 0, "{name}");
             }
         }
     }

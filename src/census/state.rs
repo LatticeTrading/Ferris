@@ -101,7 +101,7 @@ pub(super) struct Market {
     /// One side, in dollars.
     pub open_interest: f64,
     /// Longs and shorts, where they are not equal.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sides: Option<(f64, f64)>,
 }
 

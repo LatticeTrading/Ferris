@@ -1,0 +1,296 @@
+[
+ {
+  "id": "aiModelHeadToHead",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "{shortNameA}",
+     "{shortNameB}"
+    ]
+   }
+  },
+  "name": "{shortNameA} v {shortNameB}: {leaderboard} on {dateTime}"
+ },
+ {
+  "id": "awardCandidate",
+  "role": {
+   "questionOutcome": {
+    "parent": "awardWinner"
+   }
+  },
+  "name": "{candidate}"
+ },
+ {
+  "id": "awardEntryWins",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{displayName} wins {period} {award}?"
+ },
+ {
+  "id": "awardOther",
+  "role": {
+   "questionOutcome": {
+    "parent": "awardWinner"
+   }
+  },
+  "name": "Other"
+ },
+ {
+  "id": "awardWinner",
+  "role": "question",
+  "name": "{period} {award} winner"
+ },
+ {
+  "id": "binaryPrice",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{perp} above {threshold} at {time}?"
+ },
+ {
+  "id": "binaryPriceExternal",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{shortName} above {threshold} on {time}?"
+ },
+ {
+  "id": "companyIpoConfirmed",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{company} IPO confirmed by {dateTime}"
+ },
+ {
+  "id": "companyIpoFirstDayMarketCap",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{company} first-day market cap above ${marketCapThresholdB}B?"
+ },
+ {
+  "id": "companyNextExecutive",
+  "role": "question",
+  "name": "Next {company} {role}"
+ },
+ {
+  "id": "companyNextExecutiveOther",
+  "role": {
+   "questionOutcome": {
+    "parent": "companyNextExecutive"
+   }
+  },
+  "name": "Other"
+ },
+ {
+  "id": "companyNextExecutivePerson",
+  "role": {
+   "questionOutcome": {
+    "parent": "companyNextExecutive"
+   }
+  },
+  "name": "{person}"
+ },
+ {
+  "id": "policyRateBucket",
+  "role": {
+   "questionOutcome": {
+    "parent": "policyRateLadder"
+   }
+  },
+  "name": "{bucketLabel}"
+ },
+ {
+  "id": "policyRateDecision",
+  "role": "question",
+  "name": "{institution} {decisionLabel} rate decision"
+ },
+ {
+  "id": "policyRateDecrease",
+  "role": {
+   "questionOutcome": {
+    "parent": "policyRateDecision"
+   }
+  },
+  "name": "Decrease"
+ },
+ {
+  "id": "policyRateIncrease",
+  "role": {
+   "questionOutcome": {
+    "parent": "policyRateDecision"
+   }
+  },
+  "name": "Increase"
+ },
+ {
+  "id": "policyRateLadder",
+  "role": "question",
+  "name": "{institution} {decisionLabel} rate decision"
+ },
+ {
+  "id": "policyRateNoChange",
+  "role": {
+   "questionOutcome": {
+    "parent": "policyRateDecision"
+   }
+  },
+  "name": "No change"
+ },
+ {
+  "id": "priceTouch",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{perp} touches {target} by {time}"
+ },
+ {
+  "id": "scalarPrice",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Long",
+     "Short"
+    ]
+   }
+  },
+  "name": "{perp} from {low} to {high} at {time}"
+ },
+ {
+  "id": "sportsContestDraw2",
+  "role": {
+   "questionOutcome": {
+    "parent": "sportsContestResult"
+   }
+  },
+  "name": "Draw"
+ },
+ {
+  "id": "sportsContestParticipant2",
+  "role": {
+   "questionOutcome": {
+    "parent": "sportsContestResult"
+   }
+  },
+  "name": "{participant}"
+ },
+ {
+  "id": "sportsContestResult",
+  "role": "question",
+  "name": "{competition} {stage}: {participantA} v {participantB}"
+ },
+ {
+  "id": "sportsContestWinner",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "{shortNameA}",
+     "{shortNameB}"
+    ]
+   }
+  },
+  "name": "{competition} {stage}: {participantA} v {participantB}"
+ },
+ {
+  "id": "sportsOverUnderMarket",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Over",
+     "Under"
+    ]
+   }
+  },
+  "name": "{event}: {measure} over/under {line}"
+ },
+ {
+  "id": "sportsScalarMarket",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Over",
+     "Under"
+    ]
+   }
+  },
+  "name": "{event}: {measure} from {low} to {high}"
+ },
+ {
+  "id": "sportsSpread",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Yes",
+     "No"
+    ]
+   }
+  },
+  "name": "{participantA} v {participantB}: {shortNameA} {spread}"
+ },
+ {
+  "id": "sportsTotal",
+  "role": {
+   "standaloneOutcome": {
+    "sideNames": [
+     "Over",
+     "Under"
+    ]
+   }
+  },
+  "name": "{participantA} v {participantB}: total {line}"
+ },
+ {
+  "id": "sportsTournamentNoWinner2",
+  "role": {
+   "questionOutcome": {
+    "parent": "sportsTournamentWinner"
+   }
+  },
+  "name": "No winner"
+ },
+ {
+  "id": "sportsTournamentParticipant",
+  "role": {
+   "questionOutcome": {
+    "parent": "sportsTournamentWinner"
+   }
+  },
+  "name": "{participant}"
+ },
+ {
+  "id": "sportsTournamentWinner",
+  "role": "question",
+  "name": "{season} {competition} winner"
+ }
+]
