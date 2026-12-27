@@ -1,6 +1,8 @@
 //! What each exchange keeps of its past, and how it is asked: one small
 //! function each. Every open interest leaves here counted on one side, in the
-//! unit the live figure is stored in.
+//! unit the live figure is stored in, at the moment it was true. A row's time
+//! is that moment on all but Extended: compared with a recording of each
+//! minute, 2026-12-27.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -593,6 +595,10 @@ async fn kucoin(
         .collect())
 }
 
+/// A row's time is the start of its hour, and its open interest that of the
+/// hour's end: the running hour's row moves with the live figure. So a value
+/// belongs an hour later, and the running hour has none yet.
+///
 /// Adds longs and shorts, as its live figure does. Its value ÷ amount is no
 /// price of that hour: it repeats for hours while the mark price moves.
 async fn extended(
@@ -619,8 +625,8 @@ async fn extended(
         .query(&[("interval", "PT1H")])
         .query(&[
             ("limit", 1_000),
-            ("startTime", span.from),
-            ("endTime", span.until - 1),
+            ("startTime", span.from - HOUR),
+            ("endTime", span.until - 1 - HOUR),
         ]);
     let body: Body = http
         .ask(request, |body: &Body| match body.status.as_str() {
@@ -632,10 +638,11 @@ async fn extended(
         .data
         .iter()
         .map(|row| Sample {
-            time: row.t,
+            time: row.t + HOUR,
             open_interest: number(&row.both_sides).map(|both| both / 2.0),
             ..Sample::default()
         })
+        .filter(|sample| sample.time < span.until)
         .collect())
 }
 
