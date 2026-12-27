@@ -11,6 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::{
+    coins,
     defillama::{DefiLlamaError, DefiLlamaService},
     series::{
         Context, Deps, Loaded, Part, Points, Provider, Rate, Refresh, SeriesError, SeriesInfo,
@@ -18,17 +19,30 @@ use crate::{
     },
 };
 
+mod fees;
+mod open_interest;
+mod search;
 mod stablecoins;
 
-pub struct DefiLlama(DefiLlamaService);
+const GROUP: &str = "Protocols";
+
+pub struct DefiLlama {
+    service: DefiLlamaService,
+    lists: search::Lists,
+    venues: open_interest::Venues,
+}
 
 impl DefiLlama {
     pub fn new(deps: &Deps) -> Self {
-        Self(deps.defillama.clone())
+        Self {
+            service: deps.defillama.clone(),
+            lists: search::Lists::default(),
+            venues: open_interest::Venues::default(),
+        }
     }
 
     async fn tvl(&self, slug: &str) -> Result<Loaded, SeriesError> {
-        let protocol = self.0.protocol(slug).await?;
+        let protocol = self.service.protocol(slug).await?;
         let data = &protocol.data;
         let history = data.history.iter().map(|(time, usd)| (*time as i64, *usd));
         let points = Points {
@@ -63,7 +77,7 @@ fn tvl(slug: &str, name: &str) -> SeriesInfo {
         ..SeriesInfo::of_market(
             format!("protocol.{slug}.tvl"),
             tvl_name(name),
-            "Protocols",
+            GROUP,
             Unit::Usd,
         )
     }
@@ -82,41 +96,43 @@ impl Provider for DefiLlama {
     }
 
     fn series(&self) -> Vec<SeriesInfo> {
-        stablecoins::series()
+        let mut rows = stablecoins::series();
+        rows.extend(fees::series());
+        rows.extend(self.venues.series());
+        rows
     }
 
-    /// By name, slug or token, largest value locked first.
     async fn search(&self, words: &[&str]) -> Result<Vec<SeriesInfo>, SeriesError> {
-        let list = self.0.index().await?;
-        let finds = |series: &SeriesInfo, symbol: Option<&str>| {
-            let texts = [
-                series.name.to_lowercase(),
-                series.id.clone(),
-                symbol.unwrap_or_default().to_lowercase(),
-            ];
-            words
-                .iter()
-                .all(|word| texts.iter().any(|text| text.contains(word)))
-        };
-        let with_tvl = list.data.rows.iter().filter(|row| row.tvl.is_some());
-        let found = with_tvl.filter_map(|row| {
-            let series = tvl(&row.slug, &row.name);
-            finds(&series, row.symbol.as_deref()).then_some(series)
-        });
-        Ok(found.collect())
+        self.lists.find(&self.service, words).await
     }
 
     async fn find(&self, id: &str) -> Result<Option<SeriesInfo>, SeriesError> {
+        if let Some(venue) = open_interest::find(id) {
+            return Ok(Some(venue));
+        }
         let named = id.strip_prefix("protocol.");
-        let Some((slug, "tvl")) = named.and_then(|named| named.rsplit_once('.')) else {
+        let Some((slug, what)) = named.and_then(|named| named.rsplit_once('.')) else {
             return Ok(None);
         };
-        let list = self.0.index().await?;
+        let measure = fees::measure(what);
+        if what != "tvl" && measure.is_none() {
+            return Ok(None);
+        }
+        let list = self.service.index().await?;
+        // A chain is on no list of protocols, but some coin's fees are its.
+        let is_chain = |coin: &coins::Coin| {
+            let fees = coin.llama.as_ref().and_then(|llama| llama.fees.as_deref());
+            fees == Some(slug)
+        };
+        let is_known = list.data.slugs.contains(slug)
+            || (measure.is_some() && coins::all().iter().any(is_chain));
         // A parent such as `aave` has no row. Its reply names it.
         let row = list.data.rows.iter().find(|row| row.slug == slug);
         let name = row.map_or(slug, |row| &row.name);
-        let is_known = list.data.slugs.contains(slug);
-        Ok(is_known.then(|| tvl(slug, name)))
+        Ok(is_known.then(|| match measure {
+            Some(measure) => measure.of_protocol(slug, name),
+            None => tvl(slug, name),
+        }))
     }
 
     fn refresh(&self, dataset: &str) -> Refresh {
@@ -127,11 +143,16 @@ impl Provider for DefiLlama {
         }
     }
 
-    async fn load(&self, dataset: &str, _: &Context) -> Result<Loaded, SeriesError> {
+    async fn load(&self, dataset: &str, ctx: &Context) -> Result<Loaded, SeriesError> {
         match dataset.split_once('/') {
+            _ if dataset == open_interest::DATASET => self.venues.load(&self.service, ctx).await,
             Some(("tvl", slug)) => self.tvl(slug).await,
-            Some(("stablecoins", which)) => stablecoins::load(&self.0, which).await,
-            _ => Err(SeriesError::NotFound(dataset.into())),
+            Some(("stablecoins", which)) => stablecoins::load(&self.service, which).await,
+            Some((what, slug)) => match fees::measure(what) {
+                Some(measure) => fees::load(&self.service, measure, slug).await,
+                None => Err(SeriesError::NotFound(dataset.into())),
+            },
+            None => Err(SeriesError::NotFound(dataset.into())),
         }
     }
 }

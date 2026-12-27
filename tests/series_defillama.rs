@@ -98,6 +98,265 @@ async fn stablecoins_count_dollars_only() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// Hyperliquid's fees and revenue over 40 days, 10 and 4 dollars a day, and
+/// its market cap.
+fn earnings(path: &str) -> Option<Value> {
+    let by_day = |usd: f64| {
+        let days = (0..=40).rev();
+        json!({
+            "name": "Hyperliquid",
+            // Today has begun.
+            "totalDataChart": days.clone()
+                .map(|day| json!([ago(day), if day == 0 { 0.5 } else { usd }]))
+                .collect::<Vec<_>>(),
+            "totalDataChartBreakdown": days
+                .map(|day| json!([ago(day), {"Hyperliquid L1": {
+                    "Hyperliquid Perps": usd - 1.0, "Hyperliquid Spot": 1.0, "Hyperliquid HLP": 0,
+                }}]))
+                .collect::<Vec<_>>(),
+        })
+    };
+    let overview = |slugs: &[&str]| {
+        let rows = slugs
+            .iter()
+            .map(|slug| json!({"slug": slug, "totalAllTime": 5}));
+        let idle = json!({"slug": "aave-v3", "totalAllTime": 0});
+        json!({"protocols": rows.chain([idle]).collect::<Vec<_>>()})
+    };
+    let no_charts = "&excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true";
+    Some(match path.strip_suffix(no_charts).unwrap_or(path) {
+        "/protocols" => json!([
+            {"slug": "hyperliquid-bridge", "name": "Hyperliquid Bridge", "tvl": 5e9,
+             "symbol": "HYPE", "parentProtocolSlug": "hyperliquid"},
+            {"slug": "aave-v3", "name": "Aave V3", "tvl": 1e9, "symbol": "AAVE"},
+            {"slug": "hyperliquid-perps", "name": "Hyperliquid Perps", "tvl": null,
+             "symbol": "HYPE", "parentProtocolSlug": "hyperliquid"},
+        ]),
+        "/overview/fees?dataType=dailyFees" => overview(&["hyperliquid-perps"]),
+        "/overview/fees?dataType=dailyRevenue" => overview(&["hyperliquid-perps"]),
+        "/overview/fees?dataType=dailyHoldersRevenue" => overview(&[]),
+        "/summary/fees/hyperliquid?dataType=dailyFees" => by_day(10.0),
+        "/summary/fees/hyperliquid?dataType=dailyRevenue" => by_day(4.0),
+        "/coins/hyperliquid/market_chart?vs_currency=usd&days=365&interval=daily" => json!({
+            "prices": [],
+            "market_caps": [[ago(20) * 1000, 9e3], [ago(2) * 1000, 0], [ago(1) * 1000, 14_600.0],
+                            [ago(0) * 1000, 29_200.0], [ago(0) * 1000 + 5, 14_600.0]],
+        }),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn a_coin_has_what_its_protocol_earns_and_the_multiple_paid_for_it() {
+    let upstream = Upstream::start(|path| Some(earnings(path)?.to_string())).await;
+    let mut setup = Setup::new();
+    setup.defillama.base_url = upstream.base.clone();
+    setup.set("COINGECKO_BASE_URL", &upstream.base);
+    let harness = setup.start().await;
+
+    let of = |coin: &str| format!("?asset={coin}");
+    let hype = harness.ids(&of("HYPE")).await;
+    for measure in [
+        "fees",
+        "revenue",
+        "holders-revenue",
+        "market-cap",
+        "cap-to-fees",
+        "cap-to-revenue",
+    ] {
+        assert!(hype.contains(&format!("asset.hype.{measure}")), "{measure}");
+    }
+    // Fees that are all burned or paid to miners are no revenue.
+    let btc = harness.ids(&of("BTC")).await;
+    assert!(btc.contains(&"asset.btc.cap-to-fees".into()));
+    assert!(!btc.iter().any(|id| id.contains("revenue")), "{btc:?}");
+    // No fees at DefiLlama.
+    let tia = harness.ids(&of("TIA")).await;
+    assert_eq!(tia, ["asset.tia.market-cap"]);
+    assert!(upstream.calls().is_empty());
+
+    let body = harness.body("/v1/series/asset.hype.revenue").await;
+    let history = days(&body);
+    assert_eq!((history.len(), history[39]), (40, (1, 4.0)));
+    assert_eq!(body["name"], "Hyperliquid revenue");
+    assert_eq!(
+        (&body["shape"], &body["partial"]),
+        (&json!("flow"), &json!(false))
+    );
+    assert_eq!(
+        body["parts"],
+        json!([{"name": "Hyperliquid Perps", "value": 3.0}, {"name": "Hyperliquid Spot", "value": 1.0}])
+    );
+    let asked = upstream.calls().len();
+    let same = harness
+        .body("/v1/series/protocol.hyperliquid.revenue")
+        .await;
+    assert_eq!(
+        (&same["history"], &same["asset"]),
+        (&body["history"], &Value::Null)
+    );
+    // One reply for both ids; the list only says that there is such a slug.
+    assert_eq!(upstream.calls()[asked..], ["/protocols"]);
+
+    // 4 dollars a day are 1,460 a year. No multiple of the day 20 days ago:
+    // there are only 20 days before it. A cap of 0 is not known.
+    let body = harness.body("/v1/series/asset.hype.cap-to-revenue").await;
+    assert_eq!(days(&body), [(1, 10.0), (0, 10.0)]);
+    assert_eq!(
+        body["credit"],
+        "Data provided by CoinGecko; Data: DefiLlama"
+    );
+    assert_eq!(
+        (&body["unit"], &body["partial"]),
+        (&json!("ratio"), &json!(true))
+    );
+    let body = harness.body("/v1/series/asset.hype.market-cap").await;
+    assert_eq!(days(&body), [(20, 9e3), (1, 14_600.0), (0, 14_600.0)]);
+
+    // The source has none of this one: gone from the list with its first miss.
+    let missing = "/v1/series/asset.hype.holders-revenue";
+    assert_eq!(harness.get(missing).await.0, StatusCode::NOT_FOUND);
+    assert!(!harness
+        .ids(&of("HYPE"))
+        .await
+        .contains(&"asset.hype.holders-revenue".into()));
+
+    let found = harness
+        .ids("?search=hyperliquid%20revenue&group=protocols")
+        .await;
+    assert_eq!(
+        found,
+        [
+            "asset.hype.revenue",
+            "protocol.hyperliquid.revenue",
+            "protocol.hyperliquid-perps.revenue"
+        ]
+    );
+    let found = harness.ids("?search=aave&group=protocols").await;
+    assert_eq!(found.last().unwrap(), "protocol.aave-v3.tvl");
+}
+
+fn open_interest(path: &str) -> Option<Value> {
+    let named = |slug: &str, name: &str| json!({"slug": slug, "name": name, "displayName": name});
+    Some(match path {
+        "/v2/metrics/open-interest" => json!({"protocols": [
+            named("gmx-evm", "GMX EVM"), named("gmx-solana", "GMX Solana"),
+            named("hyperliquid-perps", "Hyperliquid Perps"), named("rabbitx", "RabbitX"),
+        ]}),
+        "/overview/open-interest?excludeTotalDataChart=true" => json!({
+            "totalDataChart": [],
+            "totalDataChartBreakdown": [
+                [ago(4), {"GMX EVM": 100.0, "RabbitX": 100.0}],
+                // Options are on no list of perpetuals; a 0 is no figure.
+                [ago(3), {"GMX EVM": 60.0, "Hyperliquid Perps": 300.0, "GMX Solana": 40.0,
+                          "Derive V3 Options": 9e9, "RabbitX": 0}],
+                [ago(2), {"GMX EVM": 0, "Hyperliquid Perps": 300.0, "GMX Solana": 100.0}],
+                [ago(1), {"GMX EVM": 50.0, "Hyperliquid Perps": 600.0, "GMX Solana": 150.0}],
+                // Hyperliquid has not reported yet.
+                [ago(0), {"GMX EVM": 50.0, "GMX Solana": 150.0}],
+            ],
+        }),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn a_venues_share_is_of_the_perpetuals_that_were_open() {
+    let (upstream, harness) = start(open_interest).await;
+    let hype = harness.ids("?asset=HYPE&group=perp%20dexs").await;
+    assert_eq!(hype, ["asset.hype.perp-dex-share"]);
+    // The largest of when this was written, until there is a reply.
+    let listed = harness.ids("?group=perp%20dexs&limit=1000").await;
+    assert!(listed.contains(&"perp-dex.aster-perps.open-interest".into()));
+    assert!(upstream.calls().is_empty());
+
+    let body = harness.body("/v1/series/asset.hype.perp-dex-share").await;
+    assert_eq!(days(&body), [(3, 0.75), (2, 0.75), (1, 0.75)]);
+    assert_eq!(body["name"], "Hyperliquid, share of perp DEX open interest");
+    assert_eq!(
+        (&body["unit"], &body["partial"]),
+        (&json!("percent"), &json!(false))
+    );
+    assert_eq!(
+        body["parts"],
+        json!([{"name": "Hyperliquid Perps", "value": 0.75}, {"name": "GMX Solana", "value": 0.1875},
+               {"name": "GMX EVM", "value": 0.0625}])
+    );
+    // GMX has two venues, and only the one that reported counts.
+    let body = harness.body("/v1/series/asset.gmx.perp-dex-share").await;
+    assert_eq!(days(&body), [(4, 0.5), (3, 0.25), (2, 0.25), (1, 0.25)]);
+    let body = harness.body("/v1/series/perp-dex.open-interest").await;
+    assert_eq!(
+        days(&body),
+        [(4, 200.0), (3, 400.0), (2, 400.0), (1, 800.0)]
+    );
+    assert_eq!(
+        body["parts"][0],
+        json!({"name": "Hyperliquid Perps", "value": 600.0})
+    );
+    let body = harness
+        .body("/v1/series/perp-dex.rabbitx.open-interest")
+        .await;
+    assert_eq!(
+        (days(&body), &body["name"]),
+        (vec![(4, 100.0)], &json!("RabbitX open interest"))
+    );
+    let options = "/v1/series/perp-dex.derive-v3-options.open-interest";
+    assert_eq!(harness.get(options).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(upstream.calls().len(), 2);
+}
+
+#[tokio::test]
+#[ignore = "calls DefiLlama"]
+async fn live_shares() {
+    let mut setup = Setup::new();
+    setup.defillama = Default::default();
+    let harness = setup.start().await;
+    for id in [
+        "asset.hype.perp-dex-share",
+        "asset.edge.perp-dex-share",
+        "perp-dex.open-interest",
+    ] {
+        let body = harness.body(&format!("/v1/series/{id}")).await;
+        // June 2025.
+        let june = points(&body);
+        let june = june
+            .iter()
+            .filter(|(ms, _)| (1_748_736_000_000..1_751_328_000_000).contains(ms));
+        let june: Vec<f64> = june.map(|point| point.1).collect();
+        let mean = june.iter().sum::<f64>() / june.len() as f64;
+        println!(
+            "{id}: June 2025 {mean} (most {:?}), last {:?}, {}",
+            june.iter().copied().fold(0.0, f64::max),
+            points(&body).last(),
+            body["parts"]
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "calls DefiLlama and CoinGecko"]
+async fn live_multiple() {
+    let mut setup = Setup::new();
+    setup.defillama = Default::default();
+    setup.config.settings.remove("COINGECKO_BASE_URL");
+    let harness = setup.start().await;
+    let body = harness.body("/v1/series/asset.hype.cap-to-revenue").await;
+    let history = points(&body);
+    println!(
+        "{} points, last {:?}, {}",
+        history.len(),
+        history.last(),
+        body["credit"]
+    );
+    assert!(history.len() > 300);
+    for query in ["?search=pump.fun", "?search=aave&group=Protocols&limit=12"] {
+        println!("{:?}", harness.ids(query).await);
+    }
+    let body = harness.body("/v1/series/asset.aave.fees").await;
+    println!("{:?} {}", points(&body).last(), body["parts"]);
+}
+
 #[tokio::test]
 #[ignore = "calls DefiLlama"]
 async fn live_stablecoins() {

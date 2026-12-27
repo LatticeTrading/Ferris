@@ -4,6 +4,7 @@
 use super::{Deps, Provider, SeriesError};
 
 mod cftc;
+mod coingecko;
 mod coinmetrics;
 mod defillama;
 mod derived;
@@ -16,6 +17,7 @@ mod hyperliquid;
 mod mempool;
 mod newyorkfed;
 mod recorder;
+mod sec_treasuries;
 mod treasury;
 mod wikimedia;
 
@@ -24,6 +26,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
     Ok(vec![
         Box::new(fear_greed::FearGreed::new(deps)),
         Box::new(defillama::DefiLlama::new(deps)),
+        Box::new(coingecko::CoinGecko::new(deps)?),
         Box::new(wikimedia::Wikimedia::new(deps)?),
         Box::new(hacker_news::HackerNews::new(deps)?),
         Box::new(ethbeat::Ethbeat::new(deps)?),
@@ -37,5 +40,6 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(federalreserve::FederalReserve::new(deps)?),
         Box::new(derived::Derived),
         Box::new(cftc::Cftc::new(deps)?),
+        Box::new(sec_treasuries::SecTreasuries::new(deps)?),
     ])
 }
