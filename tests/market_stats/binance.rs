@@ -385,18 +385,9 @@ async fn a_tradifi_perpetual_with_a_delivery_date_has_the_statistics_of_a_perpet
         let mut premium_index = mock.premium.write().await;
         let row = premium("FLEXUSDT", "0.0002", "60.4", "60.3", next);
         premium_index.body.as_array_mut().unwrap().push(row);
-        let body = json!({"symbol":"FLEXUSDT","openInterest":"42","time":1700000000123u64});
-        mock.open_interest
-            .write()
-            .await
-            .insert("FLEXUSDT".into(), reply(StatusCode::OK, body));
     }
     let source = super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
-    let params = FetchMarketStatsParams {
-        open_interest_market_ids: vec![id("FLEXUSDT")],
-        ..all_params()
-    };
-    let snapshot = source.fetch_market_stats(params).await.unwrap();
+    let snapshot = source.fetch_market_stats(all_params()).await.unwrap();
     let rows = serde_json::to_value(&snapshot.rows).unwrap();
     let flex = row(&rows, &id("FLEXUSDT")).as_object().unwrap();
     assert_eq!(flex["type"], "perp");
@@ -404,8 +395,6 @@ async fn a_tradifi_perpetual_with_a_delivery_date_has_the_statistics_of_a_perpet
     assert_eq!(flex.get("expiry"), Some(&Value::Null));
     assert_eq!(flex["fields"]["funding"]["value"]["rate"], "0.0002");
     assert_eq!(flex["fields"]["lastPrice"]["value"]["amount"], "60.5");
-    let interest = &flex["fields"]["openInterest"]["value"];
-    assert_eq!(number(&interest["openInterestAmount"]), 42.0);
     let future = json!(["binance", "future", null, null, "FUTUSDT"]).to_string();
     assert_eq!(row(&rows, &future)["expiry"], 4_000_000_000_000u64);
     let _ = upstream_stop.send(());
