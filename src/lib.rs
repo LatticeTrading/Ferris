@@ -1,6 +1,7 @@
 pub mod coins;
 pub mod config;
 pub mod defillama;
+pub mod dex_pools;
 pub mod errors;
 pub mod ethos;
 pub mod events;
@@ -8,6 +9,7 @@ pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;
 pub mod impact;
+pub mod liquidation_history;
 pub mod market_history;
 pub mod market_stats;
 pub mod mempool_space;
