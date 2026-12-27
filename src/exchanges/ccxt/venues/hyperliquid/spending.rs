@@ -1,6 +1,7 @@
 //! Counts what stock CCXT asks of Hyperliquid in the process's [`budget`]. Every
 //! call goes through `Provider`, which begins an entry before it and ends it with
-//! the result. Somebody waits for all of them, so none is refused here.
+//! the result. None is refused here: a viewer waits for it, or background work has
+//! asked before.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -36,7 +37,7 @@ impl Call {
             _ => return None,
         };
         let rows = rows.and_then(|rows| usize::try_from(rows).ok());
-        let spent = budget().viewer(kind, weight(kind, rows.unwrap_or(0)));
+        let spent = budget().ccxt(kind, weight(kind, rows.unwrap_or(0)));
         Some(Self { kind, spent })
     }
 

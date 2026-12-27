@@ -1,6 +1,8 @@
 //! The newest values of every Hyperliquid perpetual, of the main exchange and
 //! all builder exchanges, from one socket on `allDexsAssetCtxs`. Hyperliquid
-//! sends all of them in one message every few seconds, for no request weight.
+//! sends all of them in one message, for no request weight: at once when asked,
+//! then every 30 seconds (measured on 2026-12-27, with the second message
+//! anywhere within the first 30).
 //!
 //! The message has positions, not names. `allPerpMetas` has the names: within
 //! one exchange, position `i` is `universe[i]`. The exchanges come in another
@@ -14,7 +16,7 @@
 //! ```ignore
 //! if let Some(newest) = contexts.latest() {
 //!     // Check the age: `latest` also keeps the last values of a closed socket.
-//!     if newest.received_at.elapsed() < Duration::from_secs(45) {
+//!     if newest.received_at.elapsed() < Duration::from_secs(60) {
 //!         let mark = newest.get("xyz:GOLD").and_then(Context::mark_price);
 //!     }
 //! }
@@ -51,9 +53,12 @@ use super::budget::{weight, Budget};
 
 const CHANNEL: &str = "allDexsAssetCtxs";
 const NAMES: &str = "allPerpMetas";
-/// Messages come five to ten seconds apart. A connection without one for this
-/// long is replaced, even if it still answers pings.
-pub(crate) const SILENCE: Duration = Duration::from_secs(30);
+/// Messages come 30 seconds apart. A connection without one for this long is
+/// replaced, even if it still answers pings.
+const SILENCE: Duration = Duration::from_secs(45);
+/// Values older than this mean an outage that replacing the connection did not
+/// end. Statistics expire by themselves after 90 seconds.
+pub(crate) const OUTAGE: Duration = Duration::from_secs(75);
 const PING_EVERY: Duration = Duration::from_secs(15);
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Pause before the names are asked for again when they could not be read or

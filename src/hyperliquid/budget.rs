@@ -9,7 +9,9 @@
 //!   background work is waiting.
 //!
 //! Whoever gets a 429 reports it with [`Budget::rate_limited`]. Calls through
-//! CCXT are counted and reported where they start (`venues/hyperliquid/spending.rs`).
+//! CCXT are counted and reported where they start (`venues/hyperliquid/spending.rs`),
+//! so background work that sends its request through CCXT (`fetch_ohlcv`) hands
+//! its entry over with [`Spent::for_ccxt`], or it would be counted twice.
 //!
 //! ```ignore
 //! match budget().ask("census", weight("clearinghouseState", 0)) {
@@ -154,6 +156,9 @@ struct State {
     next_id: u64,
     /// By kind of request since the start.
     totals: BTreeMap<&'static str, Spending>,
+    /// Entries of background work that wait for the CCXT call they are for, by
+    /// the kind of its request.
+    handed_over: Vec<(&'static str, u64)>,
     reported_at: Instant,
     pause: Duration,
     paused_until: Option<Instant>,
@@ -187,6 +192,12 @@ pub struct Spent {
 }
 
 impl Spent {
+    /// The request goes through CCXT: its next call of `request` ("candleSnapshot")
+    /// takes this entry instead of making one. Call it right before.
+    pub fn for_ccxt(self, request: &'static str) {
+        self.state.lock().handed_over.push((request, self.id));
+    }
+
     pub fn correct(&self, weight: u32) {
         self.change(|entry| entry.weight = weight);
     }
@@ -233,6 +244,7 @@ impl Budget {
                 recent: VecDeque::new(),
                 next_id: 0,
                 totals: BTreeMap::new(),
+                handed_over: Vec::new(),
                 reported_at: Instant::now(),
                 pause: FIRST_PAUSE,
                 paused_until: None,
@@ -253,6 +265,21 @@ impl Budget {
     /// Count a request a viewer waits for. `kind` is its `type`.
     pub fn viewer(&self, kind: &'static str, weight: u32) -> Spent {
         self.viewer_requests(kind, weight, 1)
+    }
+
+    /// Count a CCXT call: for a viewer, or for the background work that handed
+    /// its entry over.
+    pub(crate) fn ccxt(&self, kind: &'static str, weight: u32) -> Spent {
+        let mut state = self.state.lock();
+        state.forget(Instant::now());
+        let waiting = state.handed_over.iter().position(|(of, _)| *of == kind);
+        match waiting {
+            Some(place) => Spent {
+                state: Arc::clone(&self.state),
+                id: state.handed_over.remove(place).1,
+            },
+            None => self.spend(&mut state, kind, weight, 1, false),
+        }
     }
 
     /// Count `requests` alike, of `weight` each.
@@ -412,6 +439,8 @@ impl State {
         {
             self.recent.pop_front();
         }
+        let oldest = self.recent.front().map_or(self.next_id, |entry| entry.id);
+        self.handed_over.retain(|(_, id)| *id >= oldest);
     }
 
     fn sum(&self, counts: impl Fn(&Entry) -> bool) -> u32 {

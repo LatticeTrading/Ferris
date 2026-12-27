@@ -17,7 +17,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    hyperliquid::contexts::{Contexts, Lease, Snapshot, SILENCE},
+    hyperliquid::contexts::{Contexts, Lease, Snapshot, OUTAGE},
     models::UnifiedMarketType,
     realtime::{
         DeliveryState, Publication, RealtimeReceiver, RealtimeSubscription, RealtimeTopic,
@@ -76,7 +76,7 @@ async fn forward(
                 let Some(snapshot) = updates.borrow_and_update().clone() else {
                     continue;
                 };
-                if snapshot.received_at.elapsed() >= SILENCE {
+                if snapshot.received_at.elapsed() >= OUTAGE {
                     continue;
                 }
                 newest = Some(snapshot.received_at);
@@ -96,7 +96,7 @@ async fn forward(
                 }
                 RealtimeUpdate::Error(error)
             }
-            () = async { sleep_until(newest.expect("guarded") + SILENCE).await },
+            () = async { sleep_until(newest.expect("guarded") + OUTAGE).await },
                 if newest.is_some() && !failed =>
             {
                 failed = true;

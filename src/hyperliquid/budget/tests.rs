@@ -109,6 +109,28 @@ async fn a_reply_corrects_what_its_request_cost() {
     assert_eq!(budget.totals()["metaAndAssetCtxs"], spent);
 }
 
+#[tokio::test(start_paused = true)]
+async fn background_work_through_ccxt_is_counted_once() {
+    let budget = budget_of(1_000);
+    let asked = budget.ask_once("closes", weight("candleSnapshot", 365));
+    asked.unwrap().for_ccxt("candleSnapshot");
+    drop(budget.ccxt("l2Book", 2));
+    let call = budget.ccxt("candleSnapshot", 104);
+    assert_eq!(budget.last_minute_of("closes"), 27);
+    call.correct(21);
+    assert_eq!(budget.last_minute_of("closes"), 21);
+    assert_eq!(budget.last_minute(), 23);
+    drop(budget.ccxt("candleSnapshot", 104));
+    assert_eq!(budget.last_minute_of("candleSnapshot"), 104, "a viewer's");
+
+    // One whose call never came does not cover for a viewer later.
+    let asked = budget.ask("closes", 27).unwrap();
+    asked.for_ccxt("candleSnapshot");
+    advance(WINDOW).await;
+    drop(budget.ccxt("candleSnapshot", 22));
+    assert_eq!(budget.last_minute_of("candleSnapshot"), 22);
+}
+
 #[test]
 fn settings_are_checked() {
     let parse = |weight: &str, connections: &str| {
