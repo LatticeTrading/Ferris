@@ -1914,17 +1914,17 @@ The newest values of `ids` (1 to 40, comma-separated), each with the one before 
 Errors: `404 SERIES_NOT_FOUND`, also for a series that has never been anything but zero; `400 VALIDATION_ERROR`; `422 INVALID_EXCHANGE`; `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, also when a source takes longer than 30 seconds (it goes on, ask again); `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`.
 ### Options
 
-Options of [Deribit](https://docs.deribit.com/), [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers) and [Binance](https://developers.binance.com/docs/derivatives/option/market-data) in one shape, over their public HTTP APIs without a key. Nothing is asked before somebody looks. A chain is then kept for 30 seconds, Binance's open interest for 5 minutes, the lists and volatility for an hour. While a venue fails, the last chain is served with `stale: true` for up to 10 minutes, a list or volatility for up to 48 hours. A venue that answers 429 or 418 is not asked for anything here until the time it names, or a minute, has passed.
+Options of [Deribit](https://docs.deribit.com/), [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers) and [Binance](https://developers.binance.com/docs/derivatives/option/market-data) in one shape, over their public HTTP APIs without a key. Nothing is asked before somebody looks. A chain is then kept for 30 seconds, Binance's open interest for 5 minutes, the lists and volatility for an hour. While a venue fails, the last chain is served with `stale: true` for up to 10 minutes, a list or volatility for up to 48 hours. A venue that answers 429 or 418 is not asked for anything here until the time it names, or a minute, has passed; after a 403, Bybit's ban of the address, for at least 10 minutes. No answer waits longer than 5 seconds for a venue's list, or for Binance's index or open interest: it has the last one then, or `null`, and the reading goes on for the next request.
 
 The same on every venue: volatility in percent (58.44), prices in dollars per coin (USDT and USDC count as dollars, `quote` says which), open interest and volume in coins, greeks per coin with gamma for $1, vega for a point of volatility and theta for a day. What a venue does not say, and a quote nobody makes, is `null`.
 
 - **Deribit** sends no greeks and no volatility of bid and ask. Both are computed with Black-76 on its mark volatility and forward, rate 0, a year of 365 days. Its open interest is 8 hours old by its own documentation. `BTC` settles in coins, `BTC_USDC` is a chain of its own.
 - **Bybit** also has options on stocks. They expire when New York closes, the others at 08:00 UTC.
-- **Binance** quotes a contract, which can be 100 XRP or 1,000 DOGE; prices and volume are converted. It has no forward, so that is the median over the five strikes nearest the index of what call and put say.
+- **Binance** quotes a contract, which can be 100 XRP or 1,000 DOGE; prices and volume are converted. Its volume is that of the 24 hours before a contract's last trade: with no trade for 24 hours it is 0 here, and `null` where it reaches back further than 24 hours from now. It has no forward, so that is the median over the five strikes nearest the index of what call and put say.
 
 #### `GET /v1/options`
 
-What each venue has options on. `underlyings` is `null` for a venue whose list could not be read; the others still answer.
+What each venue has options on. `underlyings` is `null` for a venue whose list could not be read, or not within 5 seconds; the others still answer.
 
 #### `GET /v1/options/{venue}/{underlying}`
 
@@ -1970,6 +1970,8 @@ curl 'http://127.0.0.1:8787/v1/options/deribit/BTC?contracts=false'
 - `atmIv` is the volatility at the forward, `call25Iv` and `put25Iv` that of the options with a delta of 0.25 and -0.25, each on a line between the nearest strikes, from options out of the money. `null` where the strikes don't reach. `riskReversal25` is call minus put, `butterfly25` their mean minus `atmIv`, `range1Sd` one standard deviation around the forward.
 - `maxPain` is the listed strike at which all open options of the expiry together pay the least, the lowest if several do; `null` if nothing is open.
 - `contracts` are arrays in the order of `columns`, sorted by expiry, strike, then calls before puts. `bidIv` and `askIv` are `null` where no volatility gives the price, as below what exercising would pay.
+- `volume24h` of an expiry is `null` when that of one of its contracts is not known.
+- `stale` is also true when only Binance's index is an old one.
 - `openInterestAt` is `null` when the open interest could not be read, and so are the figures made from it.
 
 #### `GET /v1/volatility/{coin}`

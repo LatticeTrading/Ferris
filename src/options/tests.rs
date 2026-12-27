@@ -65,6 +65,34 @@ fn bybit_chain(tickers: Value, instruments: Value, coin: &str) -> Chain {
     )
 }
 
+#[test]
+fn binances_volume_is_served_where_all_of_it_is_of_today() {
+    let list = binance::listed(fixture!("binance_info.json"));
+    let marks: Vec<binance::Mark> = fixture!("binance_mark.json");
+    let mut tickers: Vec<Value> = fixture!("binance_ticker.json");
+    let mut volumes = |open: Value| {
+        for ticker in &mut tickers {
+            if ticker["symbol"] == "XRP-270129-1.15-C" {
+                ticker["openTime"] = open.clone();
+            } else {
+                ticker["closeTime"] = json!(NOW - 24 * HOUR);
+            }
+        }
+        let tickers = serde_json::from_value::<Vec<binance::Ticker>>(json!(tickers));
+        let quotes = binance::quotes(&marks, &tickers.unwrap(), &list, NOW);
+        let chain = binance::chain(&quotes["XRP"], None, None, NOW);
+        let of_one = find(&chain, "XRP-270129-1.15-C").volume;
+        (of_one, january(&chain)["volume24h"].as_f64())
+    };
+    // 35.07 contracts of 100 XRP, and none of the others traded today.
+    assert_eq!(
+        volumes(json!(NOW - 23 * HOUR)),
+        (Some(3_507.0), Some(3_507.0))
+    );
+    assert_eq!(volumes(json!(NOW - 24 * HOUR)), (None, None));
+    assert_eq!(volumes(Value::Null), (None, None));
+}
+
 fn binance_quotes() -> HashMap<String, binance::Quotes> {
     let list = binance::listed(fixture!("binance_info.json"));
     let marks: Vec<binance::Mark> = fixture!("binance_mark.json");
@@ -247,10 +275,11 @@ fn binances_contracts_become_coins() {
     close(call.bid, 0.0567, 1e-12);
     close(call.ask, 0.0745, 1e-12);
     close(call.mark, 0.0738, 1e-12);
-    close(call.volume, 32.0, 1e-9);
     // Already in coins, as the greeks are.
     assert_eq!(call.open_interest, Some(215.0));
     close(call.greeks.gamma, 2.21881472, 1e-12);
+    // Traded in the last hours, but the 35.07 contracts reach back 69 hours.
+    assert_eq!(find(&chain, "XRP-270129-1.15-C").volume, None);
     // Its last trade was two days before, and the reply still says 4.54.
     assert_eq!(find(&chain, "XRP-270129-0.95-C").volume, Some(0.0));
 
@@ -258,7 +287,7 @@ fn binances_contracts_become_coins() {
     close(january["forward"].as_f64(), 0.8073, 1e-9);
     assert_eq!(january["atmIv"], 72.57);
     assert_eq!(january["maxPain"], 0.8);
-    assert_eq!(january["volume24h"], 4_792.0);
+    assert_eq!(january["volume24h"], Value::Null);
 }
 
 #[test]

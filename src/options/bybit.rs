@@ -12,7 +12,7 @@ use super::{
     chain::{Chain, Contract, Underlying},
     math::Greeks,
     upstream::{Known, Loose, Slot, Slots, Upstream},
-    Answer, OptionsConfig, OptionsError, Venue,
+    Answer, OptionsConfig, OptionsError, Venue, LIST_MAX_STALE,
 };
 use crate::{
     coins,
@@ -20,7 +20,8 @@ use crate::{
     proxy_cache::{self, now_ms, Downloads, Snapshot},
 };
 
-const TOO_MANY_REQUESTS: i64 = 10_006;
+/// Of the account's limit and of the address's.
+const TOO_MANY_REQUESTS: [i64; 2] = [10_006, 10_018];
 /// The most instruments a page can have.
 const PAGE: &str = "1000";
 const MAX_PAGES: usize = 10;
@@ -196,7 +197,7 @@ impl Bybit {
         let reply: Reply<List<T>> = self.upstream.get(path, query).await?;
         match (reply.code, reply.result) {
             (0, Some(list)) => Ok(list),
-            (TOO_MANY_REQUESTS, _) => Err(self.upstream.refused(None)),
+            (code, _) if TOO_MANY_REQUESTS.contains(&code) => Err(self.upstream.refused(None)),
             (code, _) => Err(self
                 .upstream
                 .unexpected(format!("{} ({code})", reply.message))),
@@ -205,7 +206,7 @@ impl Bybit {
 
     pub async fn underlyings(self: &Arc<Self>) -> Result<Snapshot<Vec<Underlying>>, OptionsError> {
         let policy = self.config.list_policy("Bybit's list of options");
-        proxy_cache::read(&self.list, &self.downloads, policy, "list", || {
+        let read = proxy_cache::read(&self.list, &self.downloads, policy, "list", || {
             let bybit = self.clone();
             async move {
                 let coins: List<BaseCoin> = bybit.get("/v5/market/option-base-coins", &[]).await?;
@@ -215,8 +216,8 @@ impl Bybit {
                 }
                 Ok(list)
             }
-        })
-        .await
+        });
+        self.upstream.soon(&self.list, LIST_MAX_STALE, read).await
     }
 
     /// `None` if Bybit has no such chain.
