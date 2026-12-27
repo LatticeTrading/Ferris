@@ -13,15 +13,17 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 use tokio::sync::watch;
 
 use super::{
-    backup, block, day_of,
+    backup, block,
+    day::Day,
+    day_of,
     figures::{figures, totals, Figures, Instant},
     hour_of,
-    live::{stored_block, Live},
+    live::{stored_block, unpack, Live},
     log::{self, Log, Record, Row},
     market::{described, save, Market, Markets, Unit},
-    read::{read_hour, stored_instant},
+    read::{median, read_hour, stored_instant},
     store::{durably, open_read_only, open_writable, transact, StoreError, DATABASE},
-    Engine, Field, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
+    Engine, Field, Reading, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
 };
 
 /// A day is packed this long after it ended, when its last rounds are in.
@@ -34,6 +36,8 @@ const PACK_MARKETS: usize = 500;
 const PRICE_TOLERANCE: f64 = 0.10;
 /// How long it must be further off to be taken for another asset.
 const PRICE_PATIENCE: i64 = HOUR;
+/// How long it must be back to be taken for the same one again.
+const JOIN_PATIENCE: i64 = 6 * HOUR;
 const LOCK: &str = "recorder.lock";
 
 pub(super) struct Writer {
@@ -48,6 +52,9 @@ pub(super) struct Writer {
     received: Vec<[i64; 5]>,
     /// Since when a market's price has been away from its coin's.
     off_since: HashMap<u32, i64>,
+    /// Since when a market taken for another asset has had the price of the
+    /// coin it was split from.
+    near_since: HashMap<u32, i64>,
     /// The first full hour without hourly values and totals.
     next_hour: i64,
     /// Days whose backup file has to be written, the next one last.
@@ -93,14 +100,40 @@ impl Writer {
             encoder: block::Encoder::new()?,
             received: Vec::new(),
             off_since: HashMap::new(),
+            near_since: HashMap::new(),
             next_hour: last_hour.map_or(0, |hour| hour + 1),
             backups: Vec::new(),
             completed: 0,
             _lock: lock,
         };
+        writer.repair_hours()?;
         writer.replay(now)?;
         writer.queue_backups()?;
         Ok(writer)
+    }
+
+    /// Once: days packed before packing asked for the hours that were fetched
+    /// while they ran. Older days were fetched whole and had it asked for.
+    fn repair_hours(&mut self) -> Result<(), StoreError> {
+        transact(&mut self.conn, |db| {
+            let news = db.execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES ('hours_repaired', 1)",
+                [],
+            )?;
+            if news > 0 {
+                db.execute(
+                    "UPDATE day SET hours_due = 1, backup_due = 1
+                     WHERE day >= (SELECT MIN(first_seen) FROM market) / ?1 AND EXISTS (
+                         SELECT 1 FROM market CROSS JOIN block
+                         ON block.market = market.id AND block.field BETWEEN 0 AND 4
+                            AND block.day = day.day
+                         WHERE block.filled > 0)",
+                    [DAY],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     pub fn database(&mut self) -> &mut Connection {
@@ -111,21 +144,27 @@ impl Writer {
     fn replay(&mut self, now: i64) -> Result<(), StoreError> {
         let mut live = self.live.write();
         live.markets = Markets::load(&self.conn)?;
+        let mut next_id = live.markets.next_id();
         for (day, path) in log::dated_files(&self.folder, "log")? {
-            // Packed already; its backup is still to be written.
+            // Packed already, but its backup is not written, or it went on
+            // after that because the clock had been ahead.
             if is_packed(&self.conn, day)? {
-                continue;
+                let packed = unpacked(&self.conn, &live.markets, day)?;
+                live.days.insert(day, packed);
             }
-            let end = log::read(&path, 0, |record| live.apply(&record))?;
+            let end = log::read(&path, 0, |record| {
+                let ids = record.rows.iter().map(|(id, _)| id + 1);
+                next_id = ids.fold(next_id, u32::max);
+                live.apply(&record);
+            })?;
             if end.torn {
-                let file = File::options().write(true).open(&path)?;
-                let torn = file.metadata()?.len() - end.at;
-                file.set_len(end.at)?;
-                file.sync_all()?;
-                tracing::warn!(path = %path.display(), bytes = torn, "cut off a torn last round");
+                let bytes = log::cut(&path, end.at)?;
+                tracing::warn!(path = %path.display(), bytes, "cut off a torn last round");
             }
             self.logs.insert(day, Log::open(&path)?);
         }
+        // An older database than the logs: their markets keep their numbers.
+        live.markets.reserve(next_id);
         live.load_minutes(&self.conn, now)?;
         Ok(())
     }
@@ -148,7 +187,8 @@ impl Writer {
                 "a round for {slot} cannot be stored at {now}"
             )));
         }
-        let ids = self.identify(round, slot)?;
+        // Markets that could not be saved are left out, not their exchange.
+        let (ids, identified) = self.identify(round, slot);
 
         let mut rows: Vec<Row> = Vec::with_capacity(round.rows.len());
         {
@@ -172,7 +212,14 @@ impl Writer {
                 let mut values = [f32::NAN; 5];
                 for ((value, reading), received) in values.iter_mut().zip(readings).zip(received) {
                     // The same observation again is no value for this minute.
-                    let Some(reading) = reading.filter(|r| r.received_at > *received) else {
+                    // A receipt that lies ahead is from before the clock was
+                    // set back.
+                    let is_ahead = |at: i64| at > now + MINUTE;
+                    let is_new = |r: &Reading| {
+                        !is_ahead(r.received_at)
+                            && (r.received_at > *received || is_ahead(*received))
+                    };
+                    let Some(reading) = reading.filter(is_new) else {
                         continue;
                     };
                     let number = reading.value as f32;
@@ -187,9 +234,10 @@ impl Writer {
             }
         }
         if rows.is_empty() {
-            return Ok(0);
+            return identified.map(|()| 0);
         }
         let stored = rows.len();
+        self.bring_back(day_of(slot))?;
         let mut bytes = Vec::new();
         log::encode(&mut bytes, slot, false, &rows);
         let logged = self.log(day_of(slot), &bytes);
@@ -199,17 +247,20 @@ impl Writer {
             filled: false,
             rows,
         });
-        logged.map(|()| stored)
+        identified.and(logged).map(|()| stored)
     }
 
     /// The id of each row's market. New and changed ones go to the database
-    /// first: the log knows markets by their id only.
-    fn identify(&mut self, round: &Round, slot: i64) -> Result<Vec<Option<u32>>, StoreError> {
+    /// first: the log knows markets by their id only. If that fails, new ones
+    /// have none yet.
+    fn identify(&mut self, round: &Round, slot: i64) -> (Vec<Option<u32>>, Result<(), StoreError>) {
         let mut ids = Vec::with_capacity(round.rows.len());
         let mut changed = Vec::new();
+        let first_new;
         {
             let live = self.live.read();
             let mut next_id = live.markets.next_id();
+            first_new = next_id;
             for row in &round.rows {
                 let known = live.markets.find(&row.identity.market_id);
                 if known.is_none() && !row.has_value() {
@@ -229,17 +280,33 @@ impl Writer {
             }
         }
         if !changed.is_empty() {
-            durably(&mut self.conn, |db| {
+            let saved = durably(&mut self.conn, |db| {
                 changed
                     .iter()
                     .try_for_each(|(market, last_seen)| save(db, market, *last_seen))
-            })?;
+            });
+            if let Err(error) = saved {
+                for id in &mut ids {
+                    *id = id.filter(|id| *id < first_new);
+                }
+                return (ids, Err(error.into()));
+            }
             let mut live = self.live.write();
             for (market, _) in changed {
                 live.markets.insert(market);
             }
         }
-        Ok(ids)
+        (ids, Ok(()))
+    }
+
+    /// A day that is packed and goes on, because the clock was ahead for a
+    /// while, starts from its blocks. Packing it again then loses nothing.
+    fn bring_back(&mut self, day: i64) -> Result<(), StoreError> {
+        if !self.live.read().days.contains_key(&day) && is_packed(&self.conn, day)? {
+            let packed = unpacked(&self.conn, &self.live.read().markets, day)?;
+            self.live.write().days.insert(day, packed);
+        }
+        Ok(())
     }
 
     fn log(&mut self, day: i64, records: &[u8]) -> Result<(), StoreError> {
@@ -283,6 +350,7 @@ impl Writer {
             .into_iter()
             .partition(|(day, _)| self.is_settled(*day, now));
         for (day, mut minutes) in running {
+            self.bring_back(day)?;
             if let Some(day) = self.live.read().days.get(&day) {
                 minutes.retain(|minute, _| day.get(*minute, market, field).is_nan());
             }
@@ -349,19 +417,22 @@ impl Writer {
 
     /// The unit of amounts that were fetched before any round had one.
     pub fn set_unit(&mut self, market: u32, field: Field, unit: Unit) -> Result<(), StoreError> {
-        let mut live = self.live.write();
-        let Some(known) = live.markets.get(market) else {
-            return Ok(());
+        // Not locked while the disk is busy: others read it on async workers.
+        // Only this thread changes it.
+        let (mut market, last_seen) = {
+            let live = self.live.read();
+            let Some(known) = live.markets.get(market) else {
+                return Ok(());
+            };
+            (known.as_ref().clone(), live.markets.last_seen(market))
         };
-        let mut market = known.as_ref().clone();
         match field {
             Field::OpenInterest => market.oi_unit = Some(unit),
             Field::Volume => market.volume_unit = Some(unit),
             _ => return Ok(()),
         }
-        let last_seen = live.markets.last_seen(market.id);
         durably(&mut self.conn, |db| save(db, &market, last_seen))?;
-        live.markets.insert(market);
+        self.live.write().markets.insert(market);
         Ok(())
     }
 
@@ -381,6 +452,8 @@ impl Writer {
             return Ok(());
         };
         let last = hour_of(now - HOUR_GRACE);
+        // Further on only if the clock was set back.
+        self.next_hour = self.next_hour.min(last + 1);
         for hour in self.next_hour.max(oldest * 24)..=last {
             let at = hour * HOUR;
             let mut lists = Vec::with_capacity(FIELDS.len());
@@ -425,19 +498,66 @@ impl Writer {
 
     /// Takes a market whose price has been away from its coin's for an hour
     /// for what it seems to be: another asset with the same name, or another
-    /// contract size.
+    /// contract size. Six hours with the coin's price make it that coin again.
+    /// Either time counts only on end: without a price it starts anew.
     fn check_prices(&mut self, now: i64) -> Result<(), StoreError> {
         let instant = Instant::read(&self.live, &self.conn, now.div_euclid(MINUTE) * MINUTE)?;
-        let mut split = Vec::new();
+        let mut moved = Vec::new();
         {
             let live = self.live.read();
             let prices = instant.prices(&live.markets);
+            // Split markets with a price, by the coin they were split from.
+            let mut apart: HashMap<String, Vec<(&Market, f64)>> = HashMap::new();
+            for market in live.markets.iter() {
+                let price = instant.own_price(market, &prices);
+                if let Some((coin, price)) = market.split_from().zip(price) {
+                    apart.entry(coin).or_default().push((market, price));
+                }
+            }
+            let mut near = HashMap::new();
+            for (coin, markets) in apart {
+                // Where all of a coin's markets disagreed, none is left in it.
+                let price = prices.of(&coin).or_else(|| {
+                    let prices = markets.iter().map(|(_, price)| *price).collect();
+                    median(prices).filter(|_| markets.len() > 1)
+                });
+                let Some(price) = price else { continue };
+                for (market, own) in markets {
+                    let ratio = own / price;
+                    if (ratio - 1.0).abs() > PRICE_TOLERANCE {
+                        continue;
+                    }
+                    let since = self.near_since.get(&market.id).copied().unwrap_or(now);
+                    near.insert(market.id, since);
+                    if now - since < JOIN_PATIENCE {
+                        continue;
+                    }
+                    tracing::warn!(
+                        market = market.identity.market_id,
+                        coin,
+                        own_coin = market.coin,
+                        ratio,
+                        "a market's price has been its coin's again: it is that coin"
+                    );
+                    let coin = coin.clone();
+                    let last_seen = live.markets.last_seen(market.id);
+                    moved.push((
+                        Market {
+                            coin,
+                            ..market.clone()
+                        },
+                        last_seen,
+                    ));
+                }
+            }
+            self.near_since = near;
             for market in live.markets.iter() {
                 let Some(ratio) = instant
                     .own_price(market, &prices)
                     .zip(prices.of(&market.coin))
                     .map(|(own, coin)| own / coin)
                 else {
+                    self.off_since.remove(&market.id);
                     continue;
                 };
                 if (ratio - 1.0).abs() <= PRICE_TOLERANCE {
@@ -459,21 +579,22 @@ impl Writer {
                         ..market.as_ref().clone()
                     };
                     let last_seen = live.markets.last_seen(market.id);
-                    split.push((market, last_seen));
+                    moved.push((market, last_seen));
                 }
             }
         }
-        if split.is_empty() {
+        if moved.is_empty() {
             return Ok(());
         }
         transact(&mut self.conn, |db| {
-            split
+            moved
                 .iter()
                 .try_for_each(|(market, last_seen)| save(db, market, *last_seen))
         })?;
         let mut live = self.live.write();
-        for (market, _) in split {
+        for (market, _) in moved {
             self.off_since.remove(&market.id);
+            self.near_since.remove(&market.id);
             live.markets.insert(market);
         }
         Ok(())
@@ -482,6 +603,13 @@ impl Writer {
     fn pack_due(&mut self, now: i64) -> Result<(), StoreError> {
         let days: Vec<i64> = self.live.read().days.keys().copied().collect();
         for day in days.into_iter().filter(|day| is_due(*day, now)) {
+            // Hours are taken from memory only.
+            if self.next_hour < (day + 1) * 24 {
+                return Err(StoreError::Invalid(format!(
+                    "{} waits for its hourly values",
+                    log::date(day)
+                )));
+            }
             self.pack(day)?;
             self.queue_backups()?;
         }
@@ -511,11 +639,13 @@ impl Writer {
             })?;
         }
         let live = &self.live;
+        // What was fetched after an hour had passed is not in its values yet.
+        let hours_due = live.read().days.get(&day).is_some_and(Day::has_filled);
         // Marks the day as packed, for a start before its log is gone.
         durably(&mut self.conn, |db| {
             db.execute(
-                "INSERT OR REPLACE INTO day (day, hours_due, backup_due) VALUES (?1, 0, 1)",
-                [day],
+                "INSERT OR REPLACE INTO day (day, hours_due, backup_due) VALUES (?1, ?2, 1)",
+                (day, hours_due),
             )?;
             save_last_seen(db, &live.read().markets)
         })?;
@@ -538,9 +668,12 @@ impl Writer {
     /// Writes one backup file a minute, newest day first, and then deletes
     /// that day's log.
     fn back_up(&mut self, now: i64) -> Result<(), StoreError> {
-        let Some(day) = self.backups.last().copied() else {
+        // One that goes on is packed and copied again.
+        let goes_on = |day: &i64| self.live.read().days.contains_key(day);
+        let Some(place) = self.backups.iter().rposition(|day| !goes_on(day)) else {
             return Ok(());
         };
+        let day = self.backups[place];
         let hours_due: Option<bool> = self
             .conn
             .query_row("SELECT hours_due FROM day WHERE day = ?1", [day], |row| {
@@ -559,7 +692,7 @@ impl Writer {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        self.backups.pop();
+        self.backups.remove(place);
         Ok(())
     }
 
@@ -689,6 +822,24 @@ impl Engine for Writer {
 
 fn is_due(day: i64, now: i64) -> bool {
     now >= (day + 1) * DAY + PACK_AFTER
+}
+
+/// A packed day as it was in memory.
+fn unpacked(conn: &Connection, markets: &Markets, day: i64) -> rusqlite::Result<Day> {
+    let mut unpacked = Day::new();
+    let mut query = conn.prepare_cached(
+        "SELECT data, filled FROM block WHERE market = ?1 AND field = ?2 AND day = ?3",
+    )?;
+    for market in markets.iter() {
+        for field in FIELDS {
+            let mut rows = query.query((market.id, field as u8, day))?;
+            if let Some(row) = rows.next()? {
+                let values = unpack(row.get_ref(0)?.as_blob()?)?;
+                unpacked.take_block(market.id, markets.len(), field, &values, row.get(1)?);
+            }
+        }
+    }
+    Ok(unpacked)
 }
 
 fn is_packed(conn: &Connection, day: i64) -> rusqlite::Result<bool> {
