@@ -626,8 +626,8 @@ curl -X POST http://127.0.0.1:8787/v1/fetchImpact -H 'content-type: application/
 - An order of `usd` dollars is `usd / mid` coins on both sides. `buyBps` and `sellBps` are how far its average price lies from mid, in basis points, before fees and never negative. `null` in a list means that the size does not fit in the levels Ferris can see.
 - Answers keep the order of the request, and one failing market does not fail the others: its `mid` and both lists are `null`, and `error` says why. That is also the answer for a book without bids or asks, a crossed one, and a market that is not quoted in a dollar asset.
 - Amounts are turned into coins first: KuCoin and Binance COIN-M count contracts, and a Bybit inverse contract is one dollar.
-- Levels read per side: Bybit and Extended 1,000, Binance and Aster 500, Bitfinex 250, Apex 200, KuCoin, Lighter and Nado 100, TxFlow 20, Phoenix all. `params` that say how a book is shown (`levels`, `depth`, `limit`, `nSigFigs`, `mantissa`, `amountUnit`) are ignored.
-- Hyperliquid shows 20 levels. If the largest size does not fit, Ferris reads the book again with `nSigFigs` 4, then 3, and goes on in it where the finer one ends. Those wider levels are named by their worse end, so what reaches into them is an upper limit.
+- Levels read per side: Bybit (options 25) and Extended 1,000, Binance and Aster 500, Bitfinex 250, Apex 200, KuCoin, Lighter and Nado 100, TxFlow 20, Phoenix all. `params` that say how a book is shown (`levels`, `depth`, `limit`, `nSigFigs`, `mantissa`, `amountUnit`) are ignored.
+- Hyperliquid shows 20 levels. If the largest size does not fit, Ferris reads the book again with `nSigFigs` 4, then 3, and goes on in it where the finer one ends. Those wider levels are named by their worse end, so what reaches into them is an upper limit. If a wider book cannot be read, the finer one's answer stays, with `null` for what does not fit in it.
 - Variational has no book. Its quotes for $1k, $100k and, on a few markets, $1M are used, each for orders up to that size; mid is that of its tightest quote.
 - Each market is kept for 2 minutes. If it cannot be read again, the old answer is given with `stale: true` until it is 10 minutes old. At most three markets of one exchange are read at a time, and a market that takes longer than 25 seconds is answered with an `error`.
 
@@ -641,7 +641,21 @@ Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock
 
 Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
 
-Every row, here and not in market statistics, carries `fees`: `{"takerBps": 5.5, "makerBps": 2.0}`, the rates of the basic tier in basis points of the trade's value. `null` is unknown and `0` is free; below 0 the exchange pays. They are stock CCXT's, except: Bybit perpetuals and futures 5.5 / 2 (`symbolType` `innovation` 11 / 4, before listing 10 / 4) and its options `null`; Aster perpetuals 4 / 0 (its group B 10 / 0, stocks, commodities and ETFs 1.25 / 0) and its spot markets `null`; Apex 5 / 2; Hyperliquid's builder perpetuals 4.5 / 1.5 times the deployer's scale and growth mode, without the discount for aligned quote assets. Phoenix publishes its own, TxFlow is 4.5 / 1.5, and Variational 0 / 0, because its cost is in its quotes.
+Every row, here and not in market statistics, carries `fees`: `{"takerBps": 5.5, "makerBps": 2.0}`, the rates of the basic tier in basis points of the trade's value. `null` is unknown and `0` is free; below 0 the exchange pays. Discounts for volume, tokens and referrals are left out. They are the exchanges' own, read on 2026-12-27 (taker / maker):
+
+| Exchange | Perpetuals and futures | Spot |
+| --- | --- | --- |
+| Binance | 5 / 2, COIN-M too; stocks, commodities and currencies, and perpetuals in USDC, USD1 and U 4 / 0 | 10 / 10; in USDC 9.5 / 10; USDC, FDUSD and U in USDT and U in USDC 0 / 0; other markets of USD1 or in U, USD1 or FDUSD `null`, because many have a promotion of their own |
+| Bybit | 5.5 / 2; stocks, ETFs, commodities and currencies 2.75 / 0; `symbolType` `innovation` 11 / 4; other markets before listing 10 / 4; options `null` | 10 / 10; in government currencies 20 / 15; `adventure` and `xstocks` 20 / 20 |
+| Extended | 3.5 / 0; `category` `RWA` 1.5 / 0; the maker rate is the taker's on RFQ markets, where market makers fill every order | 5.5 / 0 |
+| KuCoin | from its API, 6 / 2 | 10 / 10 times `feeCategory` (1 to 3) |
+| Hyperliquid | 4.5 / 1.5; builder perpetuals times the deployer's scale and growth mode, without the discount for aligned quote assets | 7 / 4; between two quote assets 1.4 / 0.8 |
+| Aster | 4 / 0; its group B 10 / 0; stocks, commodities and ETFs 1.25 / 0 | 4 / 0.5 |
+| Bitfinex, Lighter | 0 / 0 | 0 / 0 |
+| Nado | from its API, 3.5 / 1; currencies 0.7 / 0.2 | from its API, 3.5 / 1 |
+| Phoenix | from its API, 3.5 / 0.5; currencies 0.35 / 0.05 | |
+| Apex; TxFlow | 5 / 2; 4.5 / 1.5 | |
+| Variational | 0 / 0, because its cost is in its quotes | |
 
 Every retained catalog row includes `marketId`, `exchangeMarketId`, `category`, `dex`, `contractType`, `settle`, and `settlementAssetId`. Opaque IDs preserve native market/product identity; do not derive them from display symbols. Hyperliquid primary perps have `dex: ""`, and spot IDs use metadata `@index`. Binance/Aster IDs preserve native symbols with null category/DEX, for example `["binance","perp",null,null,"BTCUSDT"]`; native `marginAsset` supplies contract settlement. Bybit IDs carry product category and native contract settlement. Extended uses native `BTC-USD` and USD collateral identity; `info.isRfq`/`info.isOffHours` retain execution metadata when present. Lighter IDs use numeric native IDs as strings. Statistics still accept only their existing supported products/scopes; catalog identity alone is not a statistics capability.
 

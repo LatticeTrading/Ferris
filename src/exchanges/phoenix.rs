@@ -1386,6 +1386,8 @@ fn market_to_unified(m: &PhoenixMarket) -> Result<UnifiedMarket, ExchangeError> 
         quote: "USD".into(),
         market_type: UnifiedMarketType::Perp,
         expiry: None,
+        // As on <https://docs.phoenix.trade/phoenix/matching-engine/fees>, read
+        // on 2026-12-27.
         fees: Some(Fees::of_fractions(Some(m.taker_fee), Some(m.maker_fee))),
         asset_class: crate::coins::class_of("phoenix", &m.symbol, &m.symbol),
         active: active(&m.market_status),
