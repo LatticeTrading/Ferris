@@ -1903,6 +1903,8 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
+- `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
+- `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
 - `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
