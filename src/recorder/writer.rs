@@ -22,7 +22,9 @@ use super::{
     log::{self, Log, Record, Row},
     market::{described, save, Market, Markets, Unit},
     read::{median, read_hour, stored_instant, Of, Total},
-    store::{durably, open_read_only, open_writable, transact, StoreError, DATABASE},
+    store::{
+        durably, open_read_only, open_writable, transact, StoreError, DATABASE, VOLUME_WAS_DOUBLED,
+    },
     totals,
     unusual::Scanner,
     Engine, Field, Reading, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
@@ -116,6 +118,7 @@ impl Writer {
         };
         writer.repair_hours()?;
         writer.replay(now)?;
+        writer.count_volumes_once(now)?;
         writer.queue_backups()?;
         Ok(writer)
     }
@@ -146,6 +149,80 @@ impl Writer {
             }
             Ok(())
         })?;
+        Ok(())
+    }
+
+    /// Once, for the volumes that were stored doubled: finds the last of each
+    /// market and adds up again the totals they are in.
+    fn count_volumes_once(&mut self, now: i64) -> Result<(), StoreError> {
+        let mut found = Vec::new();
+        {
+            let live = self.live.read();
+            let is_open = |market: &&Arc<Market>| market.volume_both_until == Some(i64::MAX);
+            for market in live.markets.iter().filter(is_open) {
+                let last = live.days.iter().rev().find_map(|(day, values)| {
+                    let volumes = values.series(market.id, Field::Volume);
+                    let minute = volumes.iter().rposition(|volume| !volume.is_nan())?;
+                    Some(day * DAY + minute as i64 * MINUTE)
+                });
+                let until = last.map_or(now.div_euclid(MINUTE) * MINUTE, |last| last + MINUTE);
+                let last_seen = live.markets.last_seen(market.id);
+                let market = Market {
+                    volume_both_until: Some(until),
+                    ..market.as_ref().clone()
+                };
+                found.push((market, last_seen));
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut live = self.live.write();
+            for (market, _) in &found {
+                live.markets.insert(market.clone());
+            }
+        }
+        let hours: Vec<i64> = self
+            .conn
+            .prepare(&format!(
+                "SELECT DISTINCT hour FROM total
+                 WHERE kind = 1 AND key IN (SELECT exchange FROM market WHERE {VOLUME_WAS_DOUBLED})
+                 ORDER BY hour"
+            ))?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut sums = Vec::with_capacity(hours.len());
+        for hour in &hours {
+            let at = hour * HOUR;
+            let instant = Instant::read(&self.live, &self.conn, at)?;
+            sums.push((
+                *hour,
+                totals::hourly(at, &instant.markets(&self.live.read().markets)),
+            ));
+        }
+        // All at once: a stop in between does it again from the beginning.
+        durably(&mut self.conn, |db| {
+            for (market, last_seen) in &found {
+                save(db, market, *last_seen)?;
+            }
+            let mut update = db.prepare(
+                "UPDATE total SET volume_usd = ?4 WHERE kind = ?1 AND key = ?2 AND hour = ?3",
+            )?;
+            for (hour, totals) in &sums {
+                for (of, total) in totals {
+                    let (kind, key) = of.key();
+                    update.execute((kind, key, hour, total.volume_usd))?;
+                }
+                db.execute(
+                    "UPDATE day SET backup_due = 1 WHERE day = ?1",
+                    [day_of(hour * HOUR)],
+                )?;
+            }
+            Ok(())
+        })?;
+        let (markets, hours) = (found.len(), hours.len());
+        tracing::info!(markets, hours, "volumes that counted both sides are halved");
         Ok(())
     }
 

@@ -398,15 +398,20 @@ pub(super) fn instant(
     field: Field,
     at: i64,
 ) -> rusqlite::Result<Vec<f32>> {
-    let mut values = stored_instant(live, conn, field, at)?;
-    if field == Field::OpenInterest {
-        for market in live.read().markets.iter() {
-            if let Some(value) = values.get_mut(market.id as usize) {
-                *value = market.one_side(*value, at);
-            }
+    let mut both_until = Vec::new();
+    for market in live.read().markets.iter() {
+        if let Some(until) = market.both_until(field) {
+            both_until.resize(both_until.len().max(market.id as usize + 1), i64::MIN);
+            both_until[market.id as usize] = until;
         }
     }
-    Ok(values)
+    // By the time of the value itself, which may be some minutes before `at`.
+    instant_of(live, conn, field, at, |id, time, value| {
+        match both_until.get(id) {
+            Some(until) if time < *until => value / 2.0,
+            _ => value,
+        }
+    })
 }
 
 pub(super) fn stored_instant(
@@ -415,6 +420,17 @@ pub(super) fn stored_instant(
     field: Field,
     at: i64,
 ) -> rusqlite::Result<Vec<f32>> {
+    instant_of(live, conn, field, at, |_, _, value| value)
+}
+
+/// `counted` gets a market's id, the time of its value and the value.
+fn instant_of(
+    live: &RwLock<Live>,
+    conn: &Connection,
+    field: Field,
+    at: i64,
+    counted: impl Fn(usize, i64, f32) -> f32,
+) -> rusqlite::Result<Vec<f32>> {
     let mut values = vec![f32::NAN; live.read().markets.len()];
     let mut hourly = values.clone();
     if at % HOUR == 0 && read_hour(conn, field, hour_of(at), &mut hourly)? {
@@ -422,10 +438,10 @@ pub(super) fn stored_instant(
         // the hour has of the minutes before stays the second choice.
         let last = (at.rem_euclid(DAY) / MINUTE) as usize;
         let window = last.saturating_sub(MAX_AGE_MINUTES as usize - 1)..=last;
-        unpacked(live, day_of(at), field, window, &mut values);
-        for (value, hourly) in values.iter_mut().zip(hourly) {
+        unpacked(live, day_of(at), field, window, &mut values, &counted);
+        for (id, (value, hourly)) in values.iter_mut().zip(hourly).enumerate() {
             if value.is_nan() {
-                *value = hourly;
+                *value = counted(id, at, hourly);
             }
         }
     } else {
@@ -436,7 +452,7 @@ pub(super) fn stored_instant(
             let start = day * MINUTES as i64;
             let minutes =
                 (first - start).max(0) as usize..=(last - start).min(MINUTES as i64 - 1) as usize;
-            if unpacked(live, day, field, minutes.clone(), &mut values) {
+            if unpacked(live, day, field, minutes.clone(), &mut values, &counted) {
                 continue;
             }
             // An hour nobody recorded has no blocks worth searching.
@@ -449,8 +465,10 @@ pub(super) fn stored_instant(
                     continue;
                 };
                 if let Some(block) = stored_block(conn, id, field, day)? {
-                    let newest = block[minutes.clone()].iter().rev().find(|v| !v.is_nan());
-                    *found = newest.copied().unwrap_or(f32::NAN);
+                    if let Some(minute) = minutes.clone().rev().find(|m| !block[*m].is_nan()) {
+                        let time = (start + minute as i64) * MINUTE;
+                        *found = counted(id as usize, time, block[minute]);
+                    }
                 }
             }
         }
@@ -465,15 +483,18 @@ fn unpacked(
     field: Field,
     minutes: std::ops::RangeInclusive<usize>,
     values: &mut [f32],
+    counted: impl Fn(usize, i64, f32) -> f32,
 ) -> bool {
     let live = live.read();
+    let start = day * DAY;
     let Some(day) = live.days.get(&day) else {
         return false;
     };
     for minute in minutes.rev() {
-        for (found, stored) in values.iter_mut().zip(day.slot(minute)) {
+        let time = start + minute as i64 * MINUTE;
+        for (id, (found, stored)) in values.iter_mut().zip(day.slot(minute)).enumerate() {
             if found.is_nan() {
-                *found = stored[field as usize];
+                *found = counted(id, time, stored[field as usize]);
             }
         }
     }
@@ -545,10 +566,7 @@ pub(super) fn thinned(
         for (time, value) in (day * DAY..).step_by(MINUTE as usize).zip(values) {
             let moment = time - i64::from(ends_bucket(time));
             if !value.is_nan() && (span.from..span.until).contains(&moment) {
-                let value = match field {
-                    Field::OpenInterest => market.one_side(*value, time),
-                    _ => *value,
-                };
+                let value = market.one_side(field, *value, time);
                 points.insert(moment.div_euclid(step) * step, value.into());
             }
         }

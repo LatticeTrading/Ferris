@@ -11,7 +11,9 @@ use rusqlite::{params_from_iter, types::Value, Connection, OptionalExtension, Tr
 use super::{
     day_of,
     log::{date, dated_files},
-    store::{create_tables, open_writable, or_empty, transact, Keep, StoreError, PAGE_SIZE},
+    store::{
+        create_tables, mark_doubled_volumes, open_writable, transact, Keep, StoreError, PAGE_SIZE,
+    },
     DAY, FIELDS,
 };
 
@@ -341,10 +343,21 @@ fn take_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
     }
     transact(conn, |db| {
         for table in TABLES {
-            // Older files lack the tables that came later.
-            or_empty(db.execute_batch(&format!(
-                "INSERT OR REPLACE INTO main.{table} SELECT * FROM backup.{table}"
-            )))?;
+            // Older files lack the tables and columns that came later.
+            let names = columns(db, "backup", table)?;
+            if names.is_empty() {
+                continue;
+            }
+            let has_sides = names
+                .iter()
+                .any(|column| column.name == "volume_both_until");
+            let names = list(names.iter().map(|column| &column.name));
+            db.execute_batch(&format!(
+                "INSERT OR REPLACE INTO main.{table} ({names}) SELECT {names} FROM backup.{table}"
+            ))?;
+            if table == "market" && !has_sides {
+                mark_doubled_volumes(db)?;
+            }
         }
         for table in kept_tables(db)? {
             copy_definition(db, "backup", "main", &table)?;
