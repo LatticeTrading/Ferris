@@ -119,9 +119,9 @@ async fn transactions_are_a_flow_and_the_total_is_of_no_coin() {
 #[tokio::test]
 async fn only_chains_that_are_counted_have_transactions() {
     let (upstream, harness) = start().await;
-    let ids = harness.ids("?asset=APEX").await;
+    let ids = harness.ids("?asset=APEX&group=Layer%202s").await;
     assert_eq!(ids, ["asset.apex.value-secured"]);
-    let named = harness.body("/v1/series?asset=UNI").await;
+    let named = harness.body("/v1/series?asset=UNI&group=Layer%202s").await;
     let name = named["series"][0]["name"].as_str().unwrap();
     assert_eq!(name, "Unichain value secured");
     let (status, body, _) = harness.get("/v1/series/asset.apex.transactions").await;
