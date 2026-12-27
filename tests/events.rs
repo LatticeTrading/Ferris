@@ -99,6 +99,10 @@ impl Offices {
 
     async fn respond(State(offices): State<Arc<Self>>, uri: Uri) -> Response {
         offices.asked.lock().unwrap().push(uri.path().to_string());
+        // One year stands for all of them.
+        if uri.path().starts_with("/schedule/20") {
+            return include_str!("fixtures/events/bls_2025.htm").into_response();
+        }
         match offices.pages.lock().unwrap().get(uri.path()) {
             Some(page) => page.clone().into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -247,10 +251,10 @@ async fn the_offices_dates_are_one_list_with_what_was_published() {
             source["coversUntil"].as_u64(),
         )
     };
-    // 6 November 2026, and 13 January 2099.
+    // 24 October 2025, and 13 January 2099.
     assert_eq!(
         covers("bls"),
-        (Some(1_793_971_800_000), Some(4_071_994_200_000))
+        (Some(1_761_309_000_000), Some(4_071_994_200_000))
     );
 
     let (_, high, headers) = server
@@ -268,7 +272,7 @@ async fn the_offices_dates_are_one_list_with_what_was_published() {
 async fn half_a_page_changes_nothing() {
     let offices = Offices::start().await;
     let calendar = bls::Calendar::new(&offices.base).unwrap();
-    assert_eq!(calendar.read().await.unwrap().len(), 15);
+    assert_eq!(calendar.read().await.unwrap().len(), 18);
     let whole = offices.page(CPI);
     for broken in [
         whole.replace("Feb. 11, 2027", "to be announced"),

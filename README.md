@@ -47,6 +47,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`, and what lending, staking and saving pay, `GET /v1/defillama/yields`; see [DefiLlama TVL](#defillama-tvl)
 - A coin's largest pools on decentralized exchanges, from GeckoTerminal: `GET /v1/dex/pools/{symbol}`; see [DEX pools](#dex-pools)
+- The Ethos accounts behind a coin, its project's and its founders': `GET /v1/ethos/tokens/{symbol}`; see [Ethos accounts of a coin](#ethos-accounts-of-a-coin)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
@@ -1216,6 +1217,34 @@ The Assistance Fund that buys HYPE with the trading fees, HYPE's supply and stak
 
 The recorder's job `network` stores the fund's balance and the staked HYPE once a day, soon after midnight UTC, as `asset.hype.assistance-fund` and `asset.hype.staked` of `/v1/series`. Hyperliquid has no past of either.
 
+#### `GET /v1/hyperliquid/apps`
+
+What was traded through the apps built on Hyperliquid, told by the builder code each puts on its orders. Answered from the [recorder](#recorder)'s database: without one, `503 RECORDER_OFF`. Query: `days` (1, 7 or 30, default 7).
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798344000000, "stale": false,
+  "days": 1, "from": 1798070400000, "to": 1798156800000, "daysStored": 30,
+  "exchangeVolumeUsd": 5196960000.0,
+  "apps": [
+    { "id": "phantom", "name": "Phantom", "url": "https://phantom.com",
+      "volumeUsd": 117014891.66, "previousVolumeUsd": null, "sharePercent": 1.13,
+      "feesUsd": 56682.43, "feeBps": 4.84, "walletsPerDay": 5337,
+      "builderDexVolumeUsd": 15788281.6 }
+  ]
+}
+```
+
+- Hyperliquid publishes a day's fills about two days later. The recorder's job `apps` reads them at 08:00 UTC, one file per app address, and the first time also those of the 30 days before, which takes some hours. The days end with the newest one that is stored; `from` is the start of the first and `to` the end of the last. While `daysStored` is below `days`, the sums are over the days there are.
+- Only apps whose address Ferris knows are in it (`src/data/hyperliquid_apps.json`; Hyperliquid has no list of them). One that nobody traded through in the period, nor in the one before, is left out.
+- `sharePercent` is the app's volume over twice `exchangeVolumeUsd`, because a fill is one side of a trade. Both are `null` until the exchange's volume is known for every day asked for: when the job begins, Hyperliquid tells it for the 15 days before.
+- `previousVolumeUsd` is of as many days before, and `null` until all of them are stored. An app's figures are `null` when a file of the period could not be read yet; it is asked for again every hour.
+- `walletsPerDay` is the average over the days, `builderDexVolumeUsd` the part of the volume on the exchanges others built on Hyperliquid. `feesUsd` are the app's own, on top of Hyperliquid's.
+- `stale` is true when the newest day ended more than three days ago.
+
+An app's daily volume is also a series, `hyperliquid.app.{id}.volume`, which `/v1/series` finds by a search for the app's name.
+
 ### Outcome markets
 
 Hyperliquid's outcome markets: shares that pay a dollar if something happens, such as the Fed's next decision or a coin that touches a price. Sports and the five-minute rounds are left out. Few people trade most of them: show the prices as what they are, and name Hyperliquid beside them.
@@ -1706,6 +1735,28 @@ Pause polling when the tab is hidden (`document.visibilityState`).
 - Do not hammer: all callers share one budget of 60 upstream calls per minute. A cold sweep of every route at every period is about 80 upstream calls, so a warm-up script should pace itself (one request per second is safe).
 - Rely on `fetchedAt`, not your receive time, for "as of" labels.
 
+### Ethos accounts of a coin
+
+`GET /v1/ethos/tokens/{symbol}` has the accounts behind a coin with their score and reviews at [Ethos](https://app.ethos.network): the project's first, then its founders'. `symbol` ignores case and units (`hype`, `1000PEPE`, `kPEPE`). Query: `marketId`, a market of the catalog; the coin it is of wins over `symbol`, so a stock never finds the people of a coin with its ticker.
+
+```json
+{
+  "source": "ethos", "sourceUrl": "https://app.ethos.network",
+  "fetchedAt": 1798344000000, "stale": false,
+  "symbol": "HYPE", "geckoId": "hyperliquid",
+  "accounts": [
+    { "role": "founder", "roleName": "Co-founder", "name": "Jeff Yan", "checkedOn": "2026-12-27", "marketId": 13,
+      "user": { "userkey": "service:x.com:1622260212798291972", "username": "chameleon_jeff", "score": 1997,
+                "level": "reputable", "reviews": { "positive": 109, "neutral": 1, "negative": 0 } } }
+  ]
+}
+```
+
+- Which accounts a coin has is written in `src/data/coins.json`, by numeric X id. `checkedOn` is the day somebody confirmed it. A new one needs a page of the project's own that names the person and links the account.
+- `user` has the members of `/v1/ethos/users`, and is `null` when Ethos did not answer for that account. A score alone says little: look at the reviews.
+- `marketId` in an account is the trust market about it.
+- Errors: `404 TOKEN_NOT_MAPPED` for a coin without accounts here, also for a ticker that is both a coin and a stock when no `marketId` says which.
+
 ### Fear & Greed Index
 
 The [alternative.me Crypto Fear & Greed Index](https://alternative.me/crypto/fear-and-greed-index/): one value per UTC day from 0 (extreme fear) to 100 (extreme greed), with full daily history since 2018-02-01 (about 3,200 points). The frontend calls Ferris, never alternative.me.
@@ -2075,9 +2126,9 @@ What is dated: US economic releases, the Fed's meetings, networks' upgrades, vot
 
 | Source | Gives | Read every |
 | --- | --- | --- |
-| Bureau of Labor Statistics | CPI, jobs report, PPI; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
+| Bureau of Labor Statistics | CPI, jobs report, PPI since five years ago; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
 | Bureau of Economic Analysis | GDP, personal income and PCE prices | 6 h |
-| Federal Reserve Board | decisions, minutes, press conferences, speeches | 6 h |
+| Federal Reserve Board | decisions, minutes and press conferences since five years ago, speeches | 6 h |
 | Forkcast, Snapshot | Ethereum's upgrades; votes on 21 protocols | 6 h, 10 min |
 | Ethereum, through PublicNode | mints and burns of USDC and USDT from $50M an hour | 60 s |
 
@@ -2156,6 +2207,7 @@ Defaults:
 - `PORT` (default: `8787`)
 - `HYPERLIQUID_BASE_URL` (default: `https://api.hyperliquid.xyz`)
 - `HYPERLIQUID_CATALOG_TTL_MS` (default: `300000`; how old loaded Hyperliquid market metadata gets before a request refreshes it in the background. For every other venue this is 30 seconds)
+- `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder with `builder_fills`, the daily files behind `/v1/hyperliquid/apps`)
 - `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute above which this process sends no background requests to Hyperliquid, 1 to 1200. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
 - `CENSUS_STATE_PATH` (default: unset; like `RECORDER_PATH`, it keeps the socket of Hyperliquid's perpetuals open without viewers)
@@ -2211,7 +2263,7 @@ Defaults:
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
 - `SERIES_CACHE_TTL_SECONDS` (default: unset; replaces how long each dataset of `/v1/series` is kept)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
-- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`; the routes of `defillama` answer `503 SOURCE_OFF`)
+- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`; the routes of `defillama` and `ethos` answer `503 SOURCE_OFF`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)
