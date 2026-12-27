@@ -3,7 +3,8 @@
 //!
 //! - What a viewer waits for is counted with [`Budget::viewer`], never refused.
 //! - Background work calls [`Budget::ask`] before each request and sends it only
-//!   when that returns `Ok`.
+//!   when that returns `Ok`. It leaves viewers a part of the weight, and the
+//!   first minute after a start.
 //! - Big one-time loads (a past that is fetched once) call [`Budget::ask_once`].
 //!   They come last: they have a smaller share and stand back while other
 //!   background work is waiting.
@@ -33,6 +34,9 @@ use tracing::{info, warn};
 const WINDOW: Duration = Duration::from_secs(60);
 const DEFAULT_WEIGHT: u32 = 1_000;
 const DEFAULT_CONNECTIONS: usize = 7;
+/// Of the whole, in percent: how far background work may fill a minute. What
+/// viewers ask for comes on top of it, a catalog load alone is about 300.
+const BACKGROUND_PERCENT: u32 = 70;
 /// Most that one-time loads may take of a minute; also never more than half of
 /// the whole.
 const ONCE_WEIGHT: u32 = 240;
@@ -254,8 +258,13 @@ impl Budget {
         }
     }
 
-    pub fn configure(&self, limits: Limits) {
-        self.state.lock().limits = limits;
+    /// Sets what this process may spend, when it starts. The one before it may
+    /// have spent the whole of the same minute, so background work waits until
+    /// that is over.
+    pub fn start(&self, limits: Limits) {
+        let mut state = self.state.lock();
+        state.limits = limits;
+        state.paused_until = Some(Instant::now() + WINDOW);
     }
 
     pub fn limits(&self) -> Limits {
@@ -265,6 +274,18 @@ impl Budget {
     /// Count a request a viewer waits for. `kind` is its `type`.
     pub fn viewer(&self, kind: &'static str, weight: u32) -> Spent {
         self.viewer_requests(kind, weight, 1)
+    }
+
+    /// Ask for something a viewer waits for that nothing else paces. Refused
+    /// only while this process has spent all it may.
+    pub fn ask_for_viewer(&self, kind: &'static str, weight: u32) -> Result<Spent, Refused> {
+        let mut state = self.state.lock();
+        let now = Instant::now();
+        state.forget(now);
+        match state.room_after(state.limits.weight, weight, now, |_| true) {
+            Some(refused) => Err(refused),
+            None => Ok(self.spend(&mut state, kind, weight, 1, false)),
+        }
     }
 
     /// Count a CCXT call: for a viewer, or for the background work that handed
@@ -448,8 +469,10 @@ impl State {
         recent.map(|entry| entry.weight).sum()
     }
 
+    /// Why background work has to wait.
     fn refusal(&self, weight: u32, now: Instant) -> Option<Refused> {
-        let room = self.room_after(self.limits.weight, weight, now, |_| true);
+        let limit = self.limits.weight * BACKGROUND_PERCENT / 100;
+        let room = self.room_after(limit, weight, now, |_| true);
         let pause = self.paused_until.filter(|until| *until > now);
         match (room, pause) {
             (Some(Refused { retry_after: None }), _) | (_, None) => room,

@@ -342,7 +342,9 @@ async fn questions_that_make_no_sense_are_refused() {
 }
 
 fn outcomes(base_url: &str) -> OutcomesService {
+    // Nothing is left of it: what viewers read as well is never refused.
     let budget = Budget::new(Limits::default());
+    drop(budget.viewer("test", budget.limits().weight));
     OutcomesService::new(OutcomesConfig::new(base_url), budget).unwrap()
 }
 

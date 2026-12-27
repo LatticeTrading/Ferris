@@ -11,11 +11,11 @@ use serde::Serialize;
 
 use super::record::Record;
 use crate::hyperliquid::{
-    info::{For, InfoError},
+    info::InfoError,
     outcomes::{Kind, Market as Question, OutcomesService},
 };
 
-/// Costs about 10 of the address's 1,200 weight a minute.
+/// Costs about 14 of the address's 1,200 weight a minute.
 pub(super) const EVERY: Duration = Duration::from_secs(120);
 /// Older odds are none.
 const MAX_AGE: u64 = 10 * 60_000;
@@ -71,9 +71,10 @@ impl Market {
     }
 }
 
-/// The market of the next decision, if there is one.
+/// The market of the next decision, if there is one. It is read as if a viewer
+/// asked: viewers of `/v1/outcomes` share the answer, and would share a refusal.
 pub(super) async fn read(outcomes: &OutcomesService) -> Result<Option<Market>, InfoError> {
-    let markets = outcomes.markets(For::Job("fedOdds")).await?;
+    let markets = outcomes.markets().await?;
     let questions = markets.data.list.iter();
     let priced = questions.filter_map(|question| Market::new(question, markets.fetched_at));
     Ok(priced.min_by_key(|market| market.at))

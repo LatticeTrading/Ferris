@@ -109,6 +109,8 @@ pub enum HistoryError {
     RateLimited {
         exchange: &'static str,
         retry_after: Option<Duration>,
+        /// By Ferris's own budget, not by the exchange.
+        ours: bool,
     },
     #[error("{0}")]
     UpstreamRequest(String),
@@ -128,6 +130,10 @@ impl RefreshError for HistoryError {
 
     fn is_definitive(&self) -> bool {
         false
+    }
+
+    fn is_own_refusal(&self) -> bool {
+        matches!(self, Self::RateLimited { ours: true, .. })
     }
 
     fn internal(message: String) -> Self {
