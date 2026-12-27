@@ -1,7 +1,7 @@
 use serde_json::Value as JsonValue;
 
 use crate::{
-    exchanges::traits::ExchangeError,
+    exchanges::{ccxt::statistics::scalars::one_side, traits::ExchangeError},
     models::{CcxtFee, CcxtOhlcv, CcxtOrderBook, CcxtTrade, ForcedTradeKind},
 };
 
@@ -81,6 +81,7 @@ pub(in crate::exchanges::ccxt) fn forced_trade(
 }
 
 pub(in crate::exchanges::ccxt) fn convert_candles(
+    venue: super::Venue,
     value: ccxt::Value,
 ) -> Result<Vec<CcxtOhlcv>, ExchangeError> {
     let rows = value
@@ -95,6 +96,11 @@ pub(in crate::exchanges::ccxt) fn convert_candles(
             let volume = match &cells[5] {
                 ccxt::Value::Null => None,
                 value => Some(snapshot_f64(value)?),
+            };
+            // Extended adds what was bought and what was sold.
+            let volume = match venue {
+                super::Venue::Extended => volume.map(one_side),
+                _ => volume,
             };
             Ok((
                 snapshot_u64(&cells[0])?,

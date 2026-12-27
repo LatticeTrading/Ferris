@@ -613,6 +613,11 @@ async fn catalog_rest_bounds_and_bulk_stats() {
         perp_row["fields"]["openInterest"]["value"],
         json!({"openInterestAmount":8033.2,"openInterestValue":null})
     );
+    // KuCoin's tickers add what was bought and what was sold.
+    assert_eq!(
+        perp_row["fields"]["volume24h"]["value"],
+        json!({"baseVolume":4999.27,"quoteVolume":329897654.625})
+    );
     assert_eq!(perp_row["fields"]["funding"]["value"]["rate"], "0.000297");
     assert_eq!(
         perp_row["fields"]["funding"]["value"]["rateUnit"],
@@ -642,11 +647,11 @@ async fn catalog_rest_bounds_and_bulk_stats() {
     assert_eq!(spot_row["fields"]["lastPrice"]["value"]["amount"], "67191");
     assert_eq!(
         spot_row["fields"]["volume24h"]["value"]["baseVolume"],
-        100.5
+        50.25
     );
     assert_eq!(
         spot_row["fields"]["volume24h"]["value"]["quoteVolume"],
-        6700000.0
+        3350000.0
     );
     assert_eq!(spot_row["fields"]["funding"]["state"], "notApplicable");
     let calls = h.mock.calls.lock().await.clone();

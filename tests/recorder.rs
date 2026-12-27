@@ -117,9 +117,15 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     let slot = now() / MINUTE * MINUTE;
     let recorder = Recorder::start(folder.config()).await;
     assert!(recorder.is_on() && recorder.runs(Job::Rounds) && recorder.runs(Job::Books));
+    let mut btc = row("binance", "BTC", 49_300.0, 1_000.0, slot);
+    btc.volume = Some(Amount {
+        coins: Some(500.0),
+        dollars: Some(24_000_000.0),
+        received_at: slot,
+    });
     for row in [
         row("bybit", "1000PEPE", 0.003762, 4.1e9, slot),
-        row("binance", "BTC", 49_300.0, 1_000.0, slot),
+        btc,
         row("nado", "BTC", 49_300.0, 20.0, slot),
     ] {
         assert_eq!(recorder.record(round(slot, row)).await.unwrap(), 1);
@@ -266,6 +272,9 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     )
     .await;
     assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+    let (_, markets) = get(&base, "/v1/recorder/markets?exchange=binance").await;
+    assert_eq!(markets["columns"][8], "volume24hUsd");
+    assert_eq!(markets["rows"][0][8], 24_000_000.0);
     let (status, body) = get(&base, "/v1/exchanges").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
@@ -275,7 +284,7 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     assert_eq!(
         body["exchanges"][0],
         json!({
-            "exchange": "binance", "perpVolume24hUsd": null, "openInterestUsd": 49_300_000.0,
+            "exchange": "binance", "perpVolume24hUsd": 24_000_000.0, "openInterestUsd": 49_300_000.0,
             "openInterestMissing": 0, "markets": 1, "spreadBps": 0.02, "depth10BpsUsd": 40_000.0,
             "depthIsFloor": true, "volumeTiming": null, "volumeTimingAgainst": null,
         })
@@ -298,6 +307,11 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
         (&total["exchanges"], &total["keys"]),
         (&json!(3), &json!(3))
     );
+    // The same volume on every route.
+    let rows = body["rows"].as_array().unwrap();
+    let binance = rows.iter().find(|row| row["key"] == "binance").unwrap();
+    assert_eq!(binance["volume24hUsd"], 24_000_000.0);
+    assert_eq!(total["volume24hUsd"], 24_000_000.0);
     let shares: Vec<_> = body["rows"].as_array().unwrap().iter().collect();
     let shares = shares.iter().map(|row| row["oiShare"].as_f64().unwrap());
     assert!((shares.sum::<f64>() - 100.0).abs() < 0.001);

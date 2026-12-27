@@ -1425,7 +1425,7 @@ async fn run_session(
             LiveChannel::Client(RealtimeChannel::Liquidations) => Ok(None),
             LiveChannel::Client(RealtimeChannel::Ohlcv) => provider
                 .incremental(&spec, raw)
-                .and_then(convert_candles)
+                .and_then(|rows| convert_candles(spec.venue, rows))
                 .map(|rows| (!rows.is_empty()).then(|| RealtimeUpdate::Ohlcv(Arc::new(rows)))),
             LiveChannel::Statistics => {
                 refresh_statistics_catalog(&mut provider, current, &spec);

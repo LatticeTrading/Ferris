@@ -881,7 +881,7 @@ The existing `Controlled` outer driver retains stock-owned parsing and synchroni
 {"exchange":"kucoin","fields":["funding","markPrice","indexPrice","lastPrice","volume24h","openInterest"],"params":{}}
 ```
 
-Use with `/v1/fetchMarketStats`. Each shared acquisition issues two ticker calls (spot `fetchTickers` + contract `fetchTickers`), one bulk `fetchFundingRates`, and one bulk `fetchOpenInterests`. Funding is the UTA `nextFundingRate` as a decimal-fraction `estimate` with the native `currentGranularity` interval and `fundingTime` as the next payment time. Open interest is the native `openInterest` lot count times the lot's multiplier: an amount in coins for linear contracts, a value in USD for inverse ones. Contract volume is stock's `volumeOf24h`/`turnoverOf24h`; spot volume is `vol`/`volValue`. Prices preserve stock’s unified timestamp when supplied (spot bulk carries the aggregate time); freshness uses receipt time. Last-settled funding and funding history are unsupported. Contract acquisition cannot separate linear/inverse/dated rows, so a linear/inverse statistics scope includes every contract product in the loaded catalog.
+Use with `/v1/fetchMarketStats`. Each shared acquisition issues two ticker calls (spot `fetchTickers` + contract `fetchTickers`), one bulk `fetchFundingRates`, and one bulk `fetchOpenInterests`. Funding is the UTA `nextFundingRate` as a decimal-fraction `estimate` with the native `currentGranularity` interval and `fundingTime` as the next payment time. Open interest is the native `openInterest` lot count times the lot's multiplier: an amount in coins for linear contracts, a value in USD for inverse ones. Contract volume is half of stock's `volumeOf24h`/`turnoverOf24h`, spot volume half of `vol`/`volValue`: [KuCoin counts both sides](#volume-one-side-or-both). Prices preserve stock’s unified timestamp when supplied (spot bulk carries the aggregate time); freshness uses receipt time. Last-settled funding and funding history are unsupported. Contract acquisition cannot separate linear/inverse/dated rows, so a linear/inverse statistics scope includes every contract product in the loaded catalog.
 
 Config: `KUCOIN_REST_BASE_URL` (spot REST and UTA paths), `KUCOIN_FUTURES_REST_BASE_URL`, `KUCOIN_WS_URL`, `KUCOIN_FUTURES_WS_URL`. Verification: deterministic `tests/kucoin.rs` exercises the pinned stock methods over loopback HTTP/WS: catalog/aliases, REST trades/books/candles, scalar provenance, unsupported bounds, bulk call shapes, and live trades/candles/books over the negotiated URL with stock unsubscribe. Tests also cover native futures payloads on a separate negotiated endpoint, token renewal/cleanup, fresh reconnect books, JSON heartbeats, inverse/dated metadata, and cancellation during bullet negotiation. This is not a public-network or load qualification. See [KuCoin decisions and limitations](docs/kucoin.md).
 
@@ -971,18 +971,18 @@ The original integrated pass exercised `marketstats` over `/v1/ws` for all six o
 | Bybit inverse perpetual/future | Base `turnover24h` / USD `volume24h` | null / USD value `singleOpenInterest`, not base quantity |
 | Bybit option | Base `volume24h` / quote `turnover24h` | Base amount (contract multiplier 1) / null |
 | Hyperliquid perpetual | null / quote `dayNtlVlm` | Half of base `openInterest` / null |
-| Extended perpetual | Base `dailyVolumeBase` / collateral `dailyVolume` | Half of base `openInterestBase` / half of collateral `openInterest` (catalog USD naming) |
+| Extended perpetual | Half of base `dailyVolumeBase` / half of collateral `dailyVolume` | Half of base `openInterestBase` / half of collateral `openInterest` (catalog USD naming) |
 | Aster perpetual | Base `volume` / quote `quoteVolume` | Base amount / null |
 | Phoenix perpetual | Base `day_volume_base` / USD `day_volume_usd` | Base `open_interest` / null |
 | Lighter perpetual | Base `daily_base_token_volume` / quote `daily_quote_token_volume` | null / USDC value, WS `open_interest` |
 | Nado perpetual | Base `base_volume` / USDT0 `quote_volume` | Half of base `open_interest` / half of USD `open_interest_usd` (upstream default edge aggregate) |
-| KuCoin linear perpetual/future | Native `volumeOf24h` / `turnoverOf24h` | Base amount, lots × multiplier / null |
-| KuCoin inverse perpetual/future | Native `volumeOf24h` / `turnoverOf24h` | null / USD value, lots × multiplier |
+| KuCoin linear perpetual/future | Half of native `volumeOf24h` / half of `turnoverOf24h` | Base amount, lots × multiplier / null |
+| KuCoin inverse perpetual/future | Half of native `volumeOf24h` / half of `turnoverOf24h` | null / USD value, lots × multiplier |
 | Apex perpetual | Base `volume24h` / quote `turnover24h` | Half of base `openInterest` / null |
 | Bitfinex perpetual | Base `VOLUME` / null | Base `OPEN_INTEREST` / null |
 | TxFlow perpetual | Unsupported | Half of base `openInterest` / null |
 | Variational perpetual/swap | null / USDC `volume_24h` | null / USDC, the larger of trader longs and shorts |
-| Supported spot products | Base / quote from the venue ticker; Hyperliquid preserves quote-only volume | Not applicable |
+| Supported spot products | Base / quote from the venue ticker, half of it for KuCoin; Hyperliquid preserves quote-only volume | Not applicable |
 
 Primary field references: [Binance OI](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest), [Binance option contracts and units](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Exchange-Information), [option volume](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/24hr-Ticker-Price-Change-Statistics), [option OI](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Open-Interest), [Bybit OI units](https://bybit-exchange.github.io/docs/v5/market/open-interest), [Bybit option multiplier/quantity](https://www.bybit.com/en/learn/options/bybit-options-lesson-options-parameters-introduction), [Hyperliquid contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals), [Extended market statistics](https://api.docs.extended.exchange/#get-markets). These explain venue fields; the exact pinned stock mappings and unavailable members remain part of Ferris's contract.
 
@@ -1007,6 +1007,18 @@ Some exchanges add longs and shorts together, which counts every contract twice.
 | TxFlow | both | even on 238 of 238 | half |
 | Phoenix | one side | even on 59 of 124; never moved by more than what was traded | as it is |
 | Variational | longs and shorts apart | [its documentation](https://docs.variational.io/technical-documentation/api) | the larger of the two: one pool is the other side of every trade and holds the difference |
+
+#### Volume: one side or both
+
+Two exchanges add what was bought and what was sold, which counts every trade twice. Ferris halves that. It was measured on 27 December 2026 by adding up public trades minute by minute and comparing them with the exchange's candles, and those with its 24-hour figure.
+
+| Exchange | Candles against trades | 24-hour figure against candles | Ferris publishes |
+| --- | --- | --- | --- |
+| Extended | exactly 2.0 times, in about 55 minutes of five markets | the same | half of both, REST and live; trades as they are |
+| KuCoin perpetuals, futures | the same, in about 80 minutes of six markets | 1.9 to 2.0 times on 20 markets, linear, inverse and dated | candles as they are, half of the 24-hour figure |
+| KuCoin spot | the same, in about 50 minutes of seven markets | 2.0 times on 15 markets | candles as they are, half of the 24-hour figure |
+
+The recorder keeps what it received. Volumes of these two from before they were halved are halved when they are read, up to `volume_both_until` of the market.
 
 ### 24h Price Change
 

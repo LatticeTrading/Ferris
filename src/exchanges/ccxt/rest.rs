@@ -243,7 +243,7 @@ pub(super) async fn fetch_snapshot(
                 )
                 .await
                 .map_err(|error| exchange_error(venue, error))?;
-            let mut candles = convert_candles(raw)?;
+            let mut candles = convert_candles(venue, raw)?;
             candles.retain(|candle| within(Some(candle.0), since, until));
             if since.is_none() && candles.len() > limit {
                 candles.drain(..candles.len() - limit);

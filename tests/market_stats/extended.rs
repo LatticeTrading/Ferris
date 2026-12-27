@@ -252,8 +252,8 @@ async fn extended_capabilities_no_io_and_identity_scope_hourly_contract() {
         assert_eq!(btc["fields"][field]["value"]["baseAsset"], "BTC");
         assert_eq!(btc["fields"][field]["value"]["quoteAsset"], "USD");
     }
-    assert_eq!(btc["fields"]["volume24h"]["value"]["baseVolume"], 12.5);
-    assert_eq!(btc["fields"]["volume24h"]["value"]["quoteVolume"], 375000.0);
+    assert_eq!(btc["fields"]["volume24h"]["value"]["baseVolume"], 6.25);
+    assert_eq!(btc["fields"]["volume24h"]["value"]["quoteVolume"], 187500.0);
     assert_eq!(
         btc["fields"]["openInterest"]["value"]["openInterestAmount"],
         750.2
@@ -459,7 +459,7 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     let updated_row = update(&delta, &btc);
     assert_eq!(
         updated_row["fields"]["volume24h"]["value"]["quoteVolume"],
-        999000.5
+        499500.25
     );
     assert_eq!(
         updated_row["fields"]["openInterest"]["value"]["openInterestValue"],
@@ -467,7 +467,7 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     );
     assert_eq!(
         selected.markets[&btc]["fields"]["volume24h"]["value"]["baseVolume"],
-        12.5
+        6.25
     );
     super::assert_ws_matches_http(&client, &base, &all).await;
     super::assert_ws_matches_http(&client, &base, &selected).await;
