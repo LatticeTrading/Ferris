@@ -27,6 +27,7 @@ use ferris_market_data_backend::{
     impact, liquidation_history,
     market_history::{self, MarketHistory},
     mempool_space::{self, MempoolSpaceService},
+    options::{self, OptionsConfig, OptionsService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
     series::{self, SeriesConfig, SeriesService},
@@ -137,6 +138,8 @@ async fn main() -> anyhow::Result<()> {
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
+    let options = OptionsService::new(OptionsConfig::from_env(&config))
+        .context("failed to start the options")?;
     let series = SeriesService::new(series::Deps {
         config: SeriesConfig::from_env()?,
         defillama: defillama.clone(),
@@ -180,6 +183,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(options::router(options))
         .merge(series::router(series))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(

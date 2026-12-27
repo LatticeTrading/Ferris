@@ -14,6 +14,7 @@ pub mod market_history;
 pub mod market_stats;
 pub mod mempool_space;
 pub mod models;
+pub mod options;
 pub mod orderbook;
 mod proxy_cache;
 pub mod realtime;
