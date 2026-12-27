@@ -1,15 +1,26 @@
 //! Forced executions as owned Ferris rows. Stock CCXT acquires and routes the
 //! frames; the venue's native members decide every value here, and a figure
 //! the venue does not publish stays null instead of being derived.
+//!
+//! [`Markets`] gives the same rows to `crate::liquidation_history`, which
+//! reads some sources itself.
+
+use std::{collections::HashMap, sync::Arc};
 
 use ccxt::value::get_value_k;
 
 use crate::{
+    exchanges::traits::ExchangeError,
     models::{CcxtTrade, ForcedTradeKind, Liquidation, LiquidationPriceType},
     orderbook::{AmountUnit, BookPolicy},
 };
 
-use super::{catalog::CatalogMarket, venue::Venue, venues};
+use super::{
+    catalog::CatalogMarket,
+    owner::{CatalogSnapshot, CcxtService},
+    venue::{CatalogScope, Venue},
+    venues,
+};
 
 /// Rows a shared topic keeps for late joiners. Not history: the buffer lives
 /// only as long as the topic has a viewer.
@@ -45,6 +56,114 @@ impl LiquidationMarket {
             quote: market.market.quote.clone(),
             policy: super::book::policy(venue, market, observed_at),
         }
+    }
+}
+
+/// The markets of one venue by its own ids.
+pub(crate) struct Markets {
+    venue: Venue,
+    by_id: HashMap<String, LiquidationMarket>,
+    /// The ids of the contracts that trade.
+    pub contracts: Vec<String>,
+}
+
+/// An execution as the venue tells it, for a source without a stock parser.
+pub(crate) struct Execution {
+    pub exchange_market_id: String,
+    /// Side of the forced order, `buy` or `sell`.
+    pub side: &'static str,
+    pub price: Option<f64>,
+    pub amount: f64,
+    pub timestamp: u64,
+    pub id: String,
+}
+
+impl Markets {
+    fn new(venue: Venue, snapshot: &CatalogSnapshot) -> Self {
+        let mut by_id = HashMap::new();
+        let mut contracts = Vec::new();
+        for entry in snapshot.catalog.entries() {
+            if entry.raw["option"] == true {
+                continue;
+            }
+            let market = LiquidationMarket::new(venue, entry, snapshot.timestamp);
+            if entry.raw["contract"] == true && entry.market.active {
+                contracts.push(market.exchange_market_id.clone());
+            }
+            by_id.insert(market.exchange_market_id.clone(), market);
+        }
+        Self {
+            venue,
+            by_id,
+            contracts,
+        }
+    }
+
+    /// The venue's market id, the catalog's and the symbol.
+    pub fn names(&self, id: &str) -> Option<(&str, &str)> {
+        let market = self.by_id.get(id)?;
+        Some((market.market_id.as_deref()?, &market.symbol))
+    }
+
+    /// A row of Bybit's `allLiquidation`.
+    pub fn bybit(&self, row: &serde_json::Value) -> Option<Liquidation> {
+        let mut stock = ccxt::Value::from_json(&serde_json::json!({}));
+        let info = ccxt::Value::from_json(row);
+        ccxt::set_value(&mut stock, &ccxt::Value::from("info"), info);
+        from_stock(self.venue, &stock, |id| self.by_id.get(id).cloned())
+    }
+
+    pub fn execution(&self, execution: Execution) -> Liquidation {
+        row(
+            self.venue,
+            self.by_id.get(&execution.exchange_market_id),
+            execution.exchange_market_id,
+            ForcedTradeKind::Liquidation,
+            Some(execution.side.into()),
+            execution.price,
+            LiquidationPriceType::AverageFill,
+            execution.amount,
+            None,
+            Some(execution.timestamp),
+            Some(execution.id),
+            serde_json::Value::Null,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn of(venue: Venue, markets: &[serde_json::Value]) -> Self {
+        let markets = markets
+            .iter()
+            .map(|market| ccxt::types::Market::from_value(ccxt::Value::from_json(market)))
+            .collect();
+        Self::new(
+            venue,
+            &CatalogSnapshot {
+                venue,
+                scope: CatalogScope::Default,
+                received_at: tokio::time::Instant::now(),
+                timestamp: 1,
+                generation: 1,
+                catalog: super::catalog::Catalog::from_markets(
+                    venue,
+                    markets,
+                    ccxt::runtime::TICK_SIZE,
+                )
+                .expect("a catalog"),
+            },
+        )
+    }
+}
+
+impl CcxtService {
+    /// The active markets of `venue` in `scope`, from the shared catalog.
+    pub(crate) async fn liquidation_markets(
+        &self,
+        venue: Venue,
+        scope: CatalogScope,
+    ) -> Result<Arc<Markets>, ExchangeError> {
+        let snapshot = self.catalog(venue, scope).await?;
+        Ok(Arc::new(Markets::new(venue, &snapshot)))
     }
 }
 

@@ -1,0 +1,83 @@
+{
+ "refRates": [
+  {
+   "effectiveDate": "2026-12-23",
+   "type": "EFFR",
+   "percentRate": 4.14,
+   "percentPercentile1": 4.11,
+   "percentPercentile25": 4.13,
+   "percentPercentile75": 4.15,
+   "percentPercentile99": 4.2,
+   "targetRateFrom": 4.0,
+   "targetRateTo": 4.25,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2026-12-22",
+   "type": "EFFR",
+   "percentRate": 4.14,
+   "percentPercentile1": 4.11,
+   "percentPercentile25": 4.13,
+   "percentPercentile75": 4.15,
+   "percentPercentile99": 4.2,
+   "targetRateFrom": 4.0,
+   "targetRateTo": 4.25,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2026-12-10",
+   "type": "EFFR",
+   "percentRate": 4.14,
+   "percentPercentile1": 4.11,
+   "percentPercentile25": 4.13,
+   "percentPercentile75": 4.15,
+   "percentPercentile99": 4.2,
+   "targetRateFrom": 4.0,
+   "targetRateTo": 4.25,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2026-12-09",
+   "type": "EFFR",
+   "percentRate": 3.89,
+   "percentPercentile1": 3.86,
+   "percentPercentile25": 3.88,
+   "percentPercentile75": 3.9,
+   "percentPercentile99": 3.93,
+   "targetRateFrom": 3.75,
+   "targetRateTo": 4.0,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2008-12-16",
+   "type": "EFFR",
+   "percentRate": 0.17,
+   "targetRateFrom": 0.0,
+   "targetRateTo": 0.25,
+   "intraDayLow": 0.01,
+   "intraDayHigh": 1.0,
+   "stdDeviation": 0.17,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2008-12-15",
+   "type": "EFFR",
+   "percentRate": 0.18,
+   "targetRateFrom": 1.0,
+   "intraDayLow": 0.01,
+   "intraDayHigh": 1.0,
+   "stdDeviation": 0.2,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2000-07-03",
+   "type": "EFFR",
+   "percentRate": 7.03,
+   "targetRateFrom": 6.5,
+   "intraDayLow": 5.5,
+   "intraDayHigh": 7.5,
+   "stdDeviation": 0.28,
+   "revisionIndicator": ""
+  }
+ ]
+}

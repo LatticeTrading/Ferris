@@ -18,7 +18,7 @@ use super::Target;
 use crate::{
     config::Config,
     exchanges::{
-        budget::{Budget, BINANCE_FUTURES_DATA},
+        budget::{Ban, Budget, BINANCE_FUTURES_DATA},
         open_interest::number,
         phoenix,
     },
@@ -202,11 +202,12 @@ enum Verdict {
 pub(super) struct Http {
     client: Client,
     budget: Arc<Budget>,
+    ban: Arc<Ban>,
     id: &'static str,
 }
 
 impl Http {
-    pub fn new(source: &Source) -> reqwest::Result<Self> {
+    pub fn new(source: &Source, ban: Arc<Ban>) -> reqwest::Result<Self> {
         let client = Client::builder()
             .user_agent("ferris-market-data-backend/past")
             .timeout(TIMEOUT)
@@ -214,6 +215,7 @@ impl Http {
         Ok(Self {
             client,
             budget: source.budget.clone(),
+            ban,
             id: source.id,
         })
     }
@@ -227,7 +229,11 @@ impl Http {
     ) -> Result<T, Failure> {
         let mut waits = AGAIN.into_iter();
         loop {
+            self.ban.over().await;
             self.budget.background().await;
+            if self.ban.until().is_some() {
+                continue;
+            }
             let request = request.try_clone().expect("the body is in memory");
             let trouble = match request.send().await {
                 Err(error) => error.without_url().to_string(),
@@ -263,6 +269,9 @@ impl Http {
                                         )))
                                     }
                                 }
+                            }
+                            if status == 418 {
+                                self.ban.banned(retry_after);
                             }
                             if refused {
                                 let seconds = self.budget.refused(retry_after).as_secs();
