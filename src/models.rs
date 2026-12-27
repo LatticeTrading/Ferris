@@ -354,6 +354,14 @@ pub struct UnifiedMarket {
     pub identity: Option<MarketIdentity>,
 }
 
+/// A venue's market rows and when they were received from it, which can be a
+/// while before the request that reads them.
+#[derive(Debug, Clone)]
+pub struct MarketCatalog {
+    pub markets: Vec<UnifiedMarket>,
+    pub timestamp: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchMarketsResponse {
@@ -707,6 +715,17 @@ pub struct RealtimeCapability {
     pub market_scope: MarketScope,
     pub mode: Option<RealtimeMode>,
     pub poll_interval_ms: Option<u64>,
+    /// How a client may ask for the channel's updates, on `orderbook` alone:
+    /// whole books, or whole once and then what changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub update_modes: Vec<UpdateMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateMode {
+    Snapshot,
+    Delta,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -796,6 +815,7 @@ impl RealtimeCapability {
             market_scope,
             mode: Some(mode),
             poll_interval_ms,
+            update_modes: Vec::new(),
         }
     }
 
@@ -808,6 +828,7 @@ impl RealtimeCapability {
             market_scope: MarketScope::MarketSpecific,
             mode: None,
             poll_interval_ms: None,
+            update_modes: Vec::new(),
         }
     }
 }
@@ -838,6 +859,7 @@ impl ExchangeDataCapabilities {
             market_scope: MarketScope::MarketSpecific,
             mode: None,
             poll_interval_ms: None,
+            update_modes: Vec::new(),
         };
         Self {
             fetch_markets: unsupported(),

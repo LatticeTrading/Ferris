@@ -249,6 +249,22 @@ impl Upstream {
         }));
     }
 
+    /// `emit_book` with the levels given: price and size, best first.
+    fn emit_levels(&self, coin: &str, time: u64, bids: &[(f64, f64)], asks: &[(f64, f64)]) {
+        let side = |levels: &[(f64, f64)]| -> Vec<Value> {
+            levels
+                .iter()
+                .map(|(price, size)| {
+                    json!({"px": price.to_string(), "sz": size.to_string(), "n": 1})
+                })
+                .collect()
+        };
+        self.emit(json!({
+            "channel": "l2",
+            "data": {"s": {"coin": coin, "time": time, "levels": [side(bids), side(asks)]}}
+        }));
+    }
+
     fn emit_candle(&self, coin: &str, time: u64, close: f64) {
         let open = close - 1.0;
         self.emit(json!({
@@ -447,14 +463,20 @@ impl Harness {
     }
 
     async fn start_with_linger(linger: Duration) -> Self {
+        Self::start_with(linger, |_| {}).await
+    }
+
+    async fn start_with(linger: Duration, adapt: impl FnOnce(&mut Config)) -> Self {
         let upstream = Upstream::start();
         let app = Router::new()
             .route("/info", post(info_handler))
             .route("/ws", get(ws_handler))
             .with_state(upstream.clone());
         let (bind, shutdown, server) = spawn_server(app).await;
-        let ccxt = CcxtService::start_with_linger(&config(&format!("http://{bind}")), linger)
-            .expect("CCXT service should start");
+        let mut config = config(&format!("http://{bind}"));
+        adapt(&mut config);
+        let ccxt =
+            CcxtService::start_with_linger(&config, linger).expect("CCXT service should start");
         let realtime = RealtimeService::new(ccxt.clone());
         Self {
             upstream,
@@ -1775,6 +1797,61 @@ async fn a_client_that_is_behind_gets_the_newest_book_and_none_older_than_an_err
     harness.stop().await;
 }
 
+/// While a subscription waits for its exchange, the client's answers to pings
+/// still count, so its other books are not held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscription_that_takes_long_holds_back_no_other_book() {
+    // Takes connections and never answers: Bybit's catalog does not load.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bybit = format!("http://{}", silent.local_addr().unwrap());
+    let harness = Harness::start_with(Duration::ZERO, |config| config.bybit_base_url = bybit).await;
+    let upstream = harness.upstream.clone();
+    let state = AppState::new(Arc::new(ExchangeRegistry::new()), harness.realtime.clone());
+    let app = Router::new()
+        .route("/v1/ws", get(web::trades_stream_ws))
+        .with_state(state);
+    let (bind, shutdown, server) = spawn_server(app).await;
+    let (mut client, _) = connect_async(format!("ws://{bind}/v1/ws"))
+        .await
+        .expect("client should connect");
+    send_json(
+        &mut client,
+        json!({"op": "subscribe", "channel": "orderbook", "exchange": EXCHANGE, "symbol": BTC}),
+    )
+    .await;
+    next_type(&mut client, "subscribed").await;
+    upstream
+        .wait_until("upstream book subscription", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
+        })
+        .await;
+    // The ping behind the first book is answered while waiting for the second.
+    for time in 900..902 {
+        upstream.emit_book("BTC", time, 20);
+        next_orderbook(&mut client).await;
+    }
+    tokio::time::sleep(QUIET).await;
+    send_json(
+        &mut client,
+        json!({"op": "subscribe", "channel": "trades", "exchange": "bybit", "symbol": "BTCUSDT"}),
+    )
+    .await;
+    // Pings are a second apart, and one may wait a second for its answer.
+    for time in 1_000..1_035 {
+        upstream.emit_book("BTC", time, 20);
+        let book = timeout(Duration::from_secs(1), next_orderbook(&mut client))
+            .await
+            .expect("a book waited for another topic's subscription");
+        assert_eq!(book["data"]["timestamp"], time);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    drop(client);
+    let _ = shutdown.send(());
+    let _ = server.await;
+    harness.stop().await;
+}
+
 #[tokio::test]
 async fn a_client_that_stops_answering_pings_is_closed() {
     let harness = Harness::start().await;
@@ -1796,6 +1873,138 @@ async fn a_client_that_stops_answering_pings_is_closed() {
     .await
     .expect("a silent client must be closed");
 
+    let _ = shutdown.send(());
+    let _ = server.await;
+    harness.stop().await;
+}
+
+/// A side of a frame's book.
+fn levels_of(data: &Value, side: &str) -> Vec<(f64, f64)> {
+    serde_json::from_value(data[side].clone()).expect("levels should be pairs")
+}
+
+/// `data` as a client that held `held` has it after a delta.
+fn applied(held: &Value, delta: &Value) -> Value {
+    let mut book = held.clone();
+    for (side, bids) in [("bids", true), ("asks", false)] {
+        let changes = levels_of(delta, side);
+        let mut levels = levels_of(held, side);
+        levels.retain(|(price, _)| changes.iter().all(|(changed, _)| changed != price));
+        levels.extend(changes.iter().filter(|(_, size)| *size > 0.0));
+        levels.sort_by(|a, b| {
+            let order = a.0.total_cmp(&b.0);
+            if bids {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        book[side] = json!(levels);
+    }
+    for (name, value) in delta.as_object().expect("a delta is an object") {
+        if name != "bids" && name != "asks" {
+            book[name] = value.clone();
+        }
+    }
+    book
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_asks_for_changes_holds_the_book_a_plain_client_is_sent() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    let state = AppState::new(Arc::new(ExchangeRegistry::new()), harness.realtime.clone());
+    let state_shutdown = state.clone();
+    let app = Router::new()
+        .route("/v1/ws", get(web::trades_stream_ws))
+        .with_state(state);
+    let (bind, shutdown, server) = spawn_server(app).await;
+    let connect = || async {
+        connect_async(format!("ws://{bind}/v1/ws"))
+            .await
+            .expect("client should connect")
+            .0
+    };
+    let command = |op: &str, mode: Option<&str>| {
+        let mut command = json!({
+            "op": op, "channel": "orderbook", "exchange": EXCHANGE, "symbol": BTC,
+            "params": {"levels": 5},
+        });
+        if let Some(mode) = mode {
+            command["mode"] = json!(mode);
+        }
+        command
+    };
+
+    let (mut plain, mut delta) = (connect().await, connect().await);
+    send_json(&mut plain, command("subscribe", None)).await;
+    next_type(&mut plain, "subscribed").await;
+    send_json(&mut delta, command("subscribe", Some("delta"))).await;
+    let ack = next_type(&mut delta, "subscribed").await;
+    // The mode is no part of the topic.
+    assert_eq!(ack["topic"]["params"], json!({"levels": 5}));
+    upstream
+        .wait_until("one upstream book for both", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == 1
+        })
+        .await;
+
+    type Side<'a> = &'a [(f64, f64)];
+    let asks: Side = &[(101.0, 1.0), (102.0, 1.0), (103.0, 1.0)];
+    let books: [(Side, Side); 5] = [
+        (&[(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], asks),
+        (&[(100.0, 1.5), (99.0, 2.0), (98.0, 3.0)], asks),
+        // Another best, one gone, and one ask more.
+        (
+            &[(100.5, 4.0), (100.0, 1.5), (98.0, 3.0)],
+            &[(101.0, 1.0), (102.0, 1.0), (103.0, 1.0), (104.0, 0.25)],
+        ),
+        // A side that empties, and nothing the last book had.
+        (
+            &[],
+            &[(101.0, 1.0), (102.0, 1.0), (103.0, 1.0), (104.0, 0.25)],
+        ),
+        (&[(50.0, 1.0)], &[(51.0, 1.0), (52.0, 1.0), (53.0, 1.0)]),
+    ];
+    let mut held = Value::Null;
+    let mut modes = Vec::new();
+    for (index, (bids, asks)) in books.into_iter().enumerate() {
+        upstream.emit_levels("BTC", 1_700_000_000_500 + index as u64, bids, asks);
+        let whole = next_orderbook(&mut plain).await;
+        assert_eq!(
+            whole.get("mode"),
+            None,
+            "a plain client's frame is as it was"
+        );
+        assert_eq!(whole.get("revision"), None);
+        let frame = next_orderbook(&mut delta).await;
+        assert_eq!(frame["topic"], whole["topic"]);
+        assert_eq!(frame["revision"], index as u64 + 1);
+        if frame["mode"] == "delta" {
+            assert_eq!(frame["previousRevision"], index as u64);
+            held = applied(&held, &frame["data"]);
+        } else {
+            held = frame["data"].clone();
+        }
+        assert_eq!(held, whole["data"], "book {index}: {frame}");
+        modes.push(frame["mode"].as_str().expect("a mode").to_owned());
+    }
+    assert_eq!(modes, ["snapshot", "delta", "delta", "delta", "snapshot"]);
+
+    // A new subscription starts from a whole book.
+    send_json(&mut delta, command("unsubscribe", None)).await;
+    next_type(&mut delta, "unsubscribed").await;
+    send_json(&mut delta, command("subscribe", Some("delta"))).await;
+    next_type(&mut delta, "subscribed").await;
+    upstream.emit_levels("BTC", 1_700_000_000_600, books[4].0, books[4].1);
+    let again = next_orderbook(&mut delta).await;
+    assert_eq!(
+        (&again["mode"], &again["revision"]),
+        (&json!("snapshot"), &json!(1))
+    );
+
+    drop((plain, delta));
+    state_shutdown.shutdown_market_stats().await;
     let _ = shutdown.send(());
     let _ = server.await;
     harness.stop().await;

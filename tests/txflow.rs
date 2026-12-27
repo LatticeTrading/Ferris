@@ -314,7 +314,8 @@ async fn catalog_labels_identity_and_version_header() {
             include_inactive: false,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .markets;
     let by = |base: &str| markets.iter().find(|m| m.base == base).cloned();
     let btc = by("BTC").unwrap();
     assert_eq!(btc.symbol, "BTC/USDC:USDC");
@@ -350,7 +351,8 @@ async fn catalog_labels_identity_and_version_header() {
             include_inactive: true,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .markets;
     let ton = all.iter().find(|m| m.base == "TON").unwrap();
     assert!(!ton.active);
     let log = mock.log.lock().await.clone();
@@ -365,7 +367,8 @@ async fn catalog_labels_identity_and_version_header() {
             include_inactive: false,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .markets;
     assert_eq!(degraded.len(), markets.len());
     for (a, b) in markets.iter().zip(&degraded) {
         assert_eq!(a.identity, b.identity);
@@ -403,11 +406,13 @@ async fn catalog_failure_is_shared_and_the_last_good_copy_expires() {
 
     mock.meta_fail.store(false, Ordering::SeqCst);
     let e = mock.exchange();
-    let good = markets(&e).await.unwrap().len();
+    let good = markets(&e).await.unwrap().markets.len();
     mock.meta_fail.store(true, Ordering::SeqCst);
     later(301).await;
     let results = futures_util::future::join_all((0..20).map(|_| markets(&e))).await;
-    assert!(results.iter().all(|r| r.as_ref().unwrap().len() == good));
+    assert!(results
+        .iter()
+        .all(|r| r.as_ref().unwrap().markets.len() == good));
     assert_eq!(meta_requests().await, 3);
     later(3300).await;
     assert!(markets(&e).await.is_err(), "older than the age bound");

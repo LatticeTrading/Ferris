@@ -1,3 +1,4 @@
+use ccxt::exchange::ThrottleHandle;
 use serde_json::{json, Value};
 
 use crate::{config::Config, exchanges::traits::ExchangeError};
@@ -64,6 +65,11 @@ impl Venue {
         }
     }
 
+    /// Acquisition profiles loaded at start, in this order.
+    pub(super) fn prewarm(self) -> &'static [CatalogScope] {
+        super::venues::dispatch!(self, exchange => exchange::PREWARM)
+    }
+
     pub(super) fn scope(self, scope: CatalogScope) -> Result<CatalogScope, ExchangeError> {
         super::venues::dispatch!(self, exchange => exchange::scope(scope))
     }
@@ -87,6 +93,13 @@ pub enum CatalogScope {
 pub(super) struct ProviderConfig {
     value: Value,
     catalog_ttl: std::time::Duration,
+    /// The stock rate limiter of loads and statistics polls. Every provider made
+    /// from this configuration, or from a clone of it, draws from this budget.
+    throttle: ThrottleHandle,
+    /// That of trades, candles and books, whose callers would otherwise wait
+    /// until the cost of a load is worked off. Where stock's pace is all that an
+    /// exchange allows, `configure` widens it to leave room for both.
+    snapshots: ThrottleHandle,
 }
 
 impl ProviderConfig {
@@ -108,7 +121,16 @@ impl ProviderConfig {
         if catalog_ttl.is_zero() {
             return Err(ExchangeError::Internal("invalid CCXT catalog TTL".into()));
         }
-        Ok(Self { value, catalog_ttl })
+        Ok(Self {
+            value,
+            catalog_ttl,
+            throttle: Default::default(),
+            snapshots: Default::default(),
+        })
+    }
+
+    pub(super) fn snapshot_throttle(&self) -> &ThrottleHandle {
+        &self.snapshots
     }
 
     /// The one limit stock applies to a whole HTTP call, connecting included.
@@ -117,7 +139,7 @@ impl ProviderConfig {
         std::time::Duration::from_millis(millis.expect("validated CCXT request timeout"))
     }
 
-    /// Age at which the next request for this venue's metadata refreshes it.
+    /// Age at which a request starts a reload of this venue's metadata.
     pub(super) fn catalog_ttl(&self) -> std::time::Duration {
         self.catalog_ttl
     }
@@ -148,7 +170,7 @@ impl ProviderConfig {
 }
 
 mod provider;
-pub(super) use provider::{exchange_error, MarketState, Provider};
+pub(super) use provider::{exchange_error, rate_limited, Provider};
 
 #[cfg(test)]
 mod tests;

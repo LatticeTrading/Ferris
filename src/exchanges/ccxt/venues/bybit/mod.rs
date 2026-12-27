@@ -120,3 +120,8 @@ pub(in crate::exchanges::ccxt) const RATE_LIMIT_PAUSES: &[Duration] =
     &[Duration::from_millis(500); 4];
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Linear;
+pub(in crate::exchanges::ccxt) const PREWARM: &[CatalogScope] = &[
+    CatalogScope::Default,
+    CatalogScope::Linear,
+    CatalogScope::Inverse,
+];

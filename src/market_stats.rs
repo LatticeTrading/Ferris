@@ -35,6 +35,21 @@ use projection::{expire_snapshot, merge_outcome, normalize_topic, validate_selec
 #[cfg(test)]
 mod lifecycle_tests;
 
+/// How long a returning viewer waits for a new observation before the last one
+/// is served instead. Most sources answer sooner; a few, Hyperliquid's above
+/// all, are held to their rate limit for longer than a viewer should wait.
+const RETURN_GRACE: Duration = Duration::from_secs(1);
+/// Oldest observation served to a returning viewer. Its fields are stale by
+/// then and say when they were received; past this a request waits.
+const RETAINED_FOR: Duration = Duration::from_secs(900);
+
+fn retained(snapshot: &MarketStatsSourceSnapshot, now: Instant) -> bool {
+    snapshot.catalog_known
+        && snapshot
+            .received_at
+            .is_some_and(|at| now.saturating_duration_since(at) < RETAINED_FOR)
+}
+
 pub fn make_market_id(
     exchange: &str,
     market_type: UnifiedMarketType,
@@ -90,6 +105,9 @@ struct SourceState {
     worker: Option<JoinHandle<()>>,
     epoch: u64,
     initialized: bool,
+    /// Demand came back before this source was initialized again: `latest` is
+    /// a complete observation from before, not a bootstrap in progress.
+    returning: bool,
     pending: usize,
     subscribers: usize,
     http_until: Option<Instant>,
@@ -292,6 +310,7 @@ impl MarketStatsCoordinator {
                         worker: None,
                         epoch: 0,
                         initialized: false,
+                        returning: false,
                         pending: 0,
                         subscribers: 0,
                         http_until: None,
@@ -322,12 +341,18 @@ impl MarketStatsCoordinator {
             }
             if source.worker.is_none() {
                 source.epoch += 1;
+                source.returning |= source.initialized;
                 source.initialized = false;
                 let inner = self.inner.clone();
                 let key = acquisition_key.clone();
                 let params = params.clone();
                 let epoch = source.epoch;
                 let wake = source.wake.clone();
+                // Coming back within the poll interval asks for nothing new.
+                let current = source.returning && {
+                    let latest = source.latest.borrow();
+                    latest.contexts_valid && latest.next_poll_at > Instant::now()
+                };
                 source.worker = Some(tokio::spawn(run_source(
                     inner,
                     key,
@@ -335,6 +360,7 @@ impl MarketStatsCoordinator {
                     exchange.clone(),
                     params,
                     wake,
+                    current,
                 )));
             }
             source.wake.notify_one();
@@ -346,6 +372,7 @@ impl MarketStatsCoordinator {
             armed: true,
             interest_ids: interest_ids.clone(),
         };
+        let grace = Instant::now() + RETURN_GRACE;
         loop {
             let mut state = self.inner.state.lock().await;
             if state.closed {
@@ -354,7 +381,10 @@ impl MarketStatsCoordinator {
             let Some(source) = state.sources.get_mut(&acquisition_key) else {
                 return Err(coordinator_closed());
             };
-            if source.initialized {
+            let returning = !source.initialized
+                && source.returning
+                && retained(&source.latest.borrow(), Instant::now());
+            if source.initialized || (returning && Instant::now() >= grace) {
                 let expired = expire_snapshot(&source.latest.borrow(), Instant::now());
                 if let Some(expired) = expired {
                     source.latest.send_replace(Arc::new(expired));
@@ -423,6 +453,7 @@ impl MarketStatsCoordinator {
             drop(state);
             tokio::select! {
                 result = receiver.changed() => { result.map_err(|_| coordinator_closed())?; },
+                _ = tokio::time::sleep_until(grace), if returning => {},
                 _ = shutdown.changed() => { return Err(coordinator_closed()); },
             }
         }
@@ -578,6 +609,8 @@ async fn run_source(
     exchange: Arc<dyn MarketDataExchange>,
     params: Value,
     wake: Arc<Notify>,
+    // The retained observation is not due for a poll yet.
+    current: bool,
 ) {
     let mut shutdown = inner.shutdown.subscribe();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
@@ -593,7 +626,7 @@ async fn run_source(
     let mut live_error: Option<String> = None;
     let mut live_pending = LiveFields::new();
     let mut live_changed = false;
-    let mut bulk_ready = false;
+    let mut bulk_ready = current;
     let mut in_flight: Option<SourceCall> = None;
     let mut outcome: Option<(
         Result<MarketStatsSourceSnapshot, ExchangeError>,
@@ -644,6 +677,9 @@ async fn run_source(
                     fail_live(&mut fresh, policy, error);
                 }
                 bulk_ready |= include_bulk;
+                // An observation can already be old when it arrives (values of
+                // a retained catalog): no reader may see it before it says so.
+                let fresh = expire_snapshot(&fresh, now).unwrap_or(fresh);
                 source.latest.send_replace(Arc::new(fresh));
             }
             if live_changed {
@@ -668,6 +704,7 @@ async fn run_source(
             let initialized = bulk_ready && live_ready;
             if initialized && !source.initialized {
                 source.initialized = true;
+                source.returning = false;
                 source.latest.send_modify(|_| {});
             }
             let expired = expire_snapshot(&source.latest.borrow(), now);

@@ -1,7 +1,8 @@
 //! Two bulk stock calls; never one request per market or viewer.
 use crate::{
     exchanges::ccxt::{
-        catalog::{Catalog, CatalogMarket},
+        catalog::CatalogMarket,
+        owner::CatalogSnapshot,
         statistics::{
             acquisition::{acquire_tickers, finish, run_call, Acquired},
             fields::{invalid_pair, missing_pair, not_requested_pair, observed, price_value},
@@ -31,7 +32,7 @@ const MARK: &str = "bitfinex:ccxt:fetchOpenInterests+parseFundingRate";
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     _: CatalogScope,
-    _: &Catalog,
+    _: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,

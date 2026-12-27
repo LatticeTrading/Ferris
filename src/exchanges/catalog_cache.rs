@@ -3,7 +3,12 @@
 //! last good catalog covers a failed or slow refresh for a bounded time.
 use super::traits::ExchangeError;
 use parking_lot::Mutex;
-use std::{future::Future, ops::Deref, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    ops::Deref,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::{sync::watch, time::Instant};
 
 /// A failed refresh answers everyone for this long before upstream is asked again.
@@ -14,6 +19,15 @@ const REFRESH_GRACE: Duration = Duration::from_secs(1);
 pub(super) struct Fetched<T> {
     value: T,
     pub at: Instant,
+}
+impl<T> Fetched<T> {
+    /// When it was received, in Unix milliseconds.
+    pub fn timestamp(&self) -> u64 {
+        (SystemTime::now() - self.at.elapsed())
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
 }
 impl<T> Deref for Fetched<T> {
     type Target = T;

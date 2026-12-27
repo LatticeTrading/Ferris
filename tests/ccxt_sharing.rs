@@ -29,6 +29,8 @@ use tokio::{
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
+/// Long enough for calls that should not be sent to show up.
+const QUIET: Duration = Duration::from_millis(300);
 const T: u64 = 1_700_000_000_000;
 
 struct Call {
@@ -350,28 +352,56 @@ async fn a_call_nobody_waits_for_is_not_repeated() {
     h.stop().await;
 }
 
-/// After 1.2 s without an answer a call lets the next one start.
+/// Stock's limiter spaces Bybit's calls 100 ms apart, so those asked for with
+/// the first one are still waiting there when it is refused.
 #[tokio::test]
-async fn nothing_overtakes_a_refused_call_before_its_repeat() {
+async fn nothing_overtakes_a_refused_call_before_its_repeat_is_answered() {
     let mut h = Harness::start().await;
     let first = h.waiting(1, Value::Null).await;
+    let call = h.candle_call(1).await;
+    // This one is under way already, and hangs.
+    let second = h.waiting(2, Value::Null).await;
+    let beside = h.candle_call(2).await;
+    let mut others = Vec::new();
+    for limit in 3..=6 {
+        others.push(h.waiting(limit, Value::Null).await);
+    }
+    call.refuse();
+    let at = Instant::now();
+    let repeat = h.candle_call(1).await;
+    assert!(at.elapsed() >= Duration::from_millis(400));
+    assert!(timeout(QUIET, h.calls.recv()).await.is_err());
+    repeat.answer(candles(2));
+    closes_at(first, 2).await;
+    for (limit, waiter) in (3..=6).zip(others) {
+        h.candle_call(limit).await.answer(candles(4));
+        closes_at(waiter, 4).await;
+    }
+    beside.answer(candles(3));
+    closes_at(second, 3).await;
+    h.stop().await;
+}
+
+/// An exchange that stops answering is not refusing: the rest need not try one
+/// by one, each for a whole timeout.
+#[tokio::test]
+async fn a_repeat_left_unanswered_ends_the_refusal() {
+    let mut h = Harness::start_with_timeout(1_000).await;
+    let first = h.waiting(1, Value::Null).await;
+    let call = h.candle_call(1).await;
     let second = h.waiting(2, Value::Null).await;
     let third = h.waiting(3, Value::Null).await;
-    let call = h.candle_call(1).await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
     call.refuse();
-    // The second would start 1.2 s after the first attempt.
-    let slow = h.candle_call(1).await;
-    let call = h.candle_call(2).await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    slow.refuse();
-    // The third would start 1.2 s after the second, which is still in flight.
-    h.candle_call(1).await.answer(candles(2));
-    closes_at(first, 2).await;
-    call.answer(candles(3));
-    closes_at(second, 3).await;
-    h.candle_call(3).await.answer(candles(4));
-    closes_at(third, 4).await;
+    let _held = h.candle_call(1).await;
+    assert!(lost(finish(first).await));
+    let at = Instant::now();
+    let calls = [h.candle_call(2).await, h.candle_call(3).await];
+    assert!(at.elapsed() < Duration::from_millis(500));
+    for call in calls {
+        call.answer(candles(2));
+    }
+    closes_at(second, 2).await;
+    closes_at(third, 2).await;
     h.stop().await;
 }
 
@@ -419,47 +449,33 @@ async fn leaving_waiters_do_not_cancel_the_others() {
     h.stop().await;
 }
 
-/// The command queue holds 32. A request beyond that waits for a slot, and that
-/// wait belongs to all of its waiters, not to the one that started it.
-#[tokio::test]
-async fn leaving_before_the_command_is_queued_does_not_cancel_the_others() {
-    let mut h = Harness::start().await;
-    let running = h.waiting(1, Value::Null).await;
-    let call = h.candle_call(1).await;
-    let mut queued = Vec::new();
-    for limit in 2..34 {
-        queued.push(h.waiting(limit, Value::Null).await);
-    }
-    // Taking the slot is work for a waiter's task, as in a request handler.
-    let first = tokio::spawn(h.waiting(100, Value::Null).await);
-    let second = tokio::spawn(h.waiting(100, Value::Null).await);
-    tokio::task::yield_now().await;
-    first.abort();
-    assert!(first.await.unwrap_err().is_cancelled());
-    drop(queued);
-    call.answer(candles(2));
-    closes_at(running, 2).await;
-    h.candle_call(100).await.answer(candles(3));
-    closes_at(async { second.await.unwrap() }.boxed(), 3).await;
-    h.stop().await;
-}
-
 #[tokio::test]
 async fn abandoned_requests_are_skipped_and_can_be_asked_again() {
     let mut h = Harness::start().await;
-    let running = h.waiting(1, Value::Null).await;
-    let call = h.candle_call(1).await;
-    drop(h.waiting(2, Value::Null).await);
-    drop(h.waiting(3, Value::Null).await);
-    let again = h.waiting(3, Value::Null).await;
-    call.answer(candles(2));
-    closes_at(running, 2).await;
-    // Discarding the abandoned command must not unlist its successor.
-    let call = h.candle_call(3).await;
-    let joined = h.waiting(3, Value::Null).await;
+    // As many as may run at once, so that the next ones wait.
+    let mut running = Vec::new();
+    for limit in 1..=16 {
+        running.push(h.waiting(limit, Value::Null).await);
+    }
+    let mut calls = Vec::new();
+    for _ in 1..=16 {
+        calls.push(h.call().await);
+    }
+    drop(h.waiting(20, Value::Null).await);
+    drop(h.waiting(30, Value::Null).await);
+    let again = h.waiting(30, Value::Null).await;
+    calls.pop().unwrap().answer(candles(2));
+    let call = h.candle_call(30).await;
+    let joined = h.waiting(30, Value::Null).await;
     call.answer(candles(4));
     closes_at(again, 4).await;
     closes_at(joined, 4).await;
+    for call in calls {
+        call.answer(candles(2));
+    }
+    for waiter in running {
+        closes_at(waiter, 2).await;
+    }
     h.stop().await;
 }
 
@@ -509,12 +525,13 @@ async fn shutdown_releases_every_waiter() {
         h.waiting(1, Value::Null).await,
     ];
     let _held = h.candle_call(1).await;
-    let queued = [
+    let others = [
         h.waiting(2, Value::Null).await,
         h.waiting(2, Value::Null).await,
     ];
+    let _held_too = h.candle_call(2).await;
     timeout(LIMIT, h.service.shutdown()).await.unwrap().unwrap();
-    for waiter in running.into_iter().chain(queued) {
+    for waiter in running.into_iter().chain(others) {
         assert!(matches!(
             finish(waiter).await,
             Err(ExchangeError::Internal(_))

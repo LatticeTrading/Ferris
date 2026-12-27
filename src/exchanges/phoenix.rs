@@ -27,11 +27,11 @@ use crate::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
         ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
         FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, FundingKind,
-        MarketScope, MarketStatsAllMarketsCapability, MarketStatsCapabilities, MarketStatsField,
-        MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow, MarketStatsScope,
-        MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities, MarketStatsValue,
-        MarketStatsWsCapability, OpenInterestValue, RealtimeCapabilities, RealtimeCapability,
-        RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
+        MarketCatalog, MarketScope, MarketStatsAllMarketsCapability, MarketStatsCapabilities,
+        MarketStatsField, MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow,
+        MarketStatsScope, MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities,
+        MarketStatsValue, MarketStatsWsCapability, OpenInterestValue, RealtimeCapabilities,
+        RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
     },
     realtime::{
         native::{PEER_SILENCE, PING_EVERY},
@@ -1005,17 +1005,19 @@ impl MarketDataExchange for PhoenixExchange {
     async fn fetch_markets(
         &self,
         params: FetchMarketsParams,
-    ) -> Result<Vec<UnifiedMarket>, ExchangeError> {
+    ) -> Result<MarketCatalog, ExchangeError> {
         validate_params(&params.params)?;
-        let mut result = self
-            .markets()
-            .await?
+        let catalog = self.markets().await?;
+        let mut result = catalog
             .iter()
             .filter(|m| params.include_inactive || active(&m.market_status))
             .map(market_to_unified)
             .collect::<Result<Vec<_>, _>>()?;
         result.sort_unstable_by(|a, b| a.symbol.cmp(&b.symbol));
-        Ok(result)
+        Ok(MarketCatalog {
+            markets: result,
+            timestamp: catalog.timestamp(),
+        })
     }
     async fn fetch_trades(
         &self,

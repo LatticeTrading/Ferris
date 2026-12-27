@@ -82,8 +82,10 @@ pub fn take_http_timings() -> (u64, u64, u64) {
 // The leaky bucket is stateful and must serialize requests, so a single task
 // owns it and every caller hands it a request and awaits the reply. No lock is
 // held across the sleep and the bucket refill is never observed half-applied.
+// A clone is another handle on the same bucket.
+#[derive(Clone)]
 pub struct ThrottleHandle {
-    tx: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ThrottleJob>>,
+    tx: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ThrottleJob>>>,
 }
 
 struct ThrottleJob {
@@ -95,7 +97,7 @@ struct ThrottleJob {
 }
 
 impl Default for ThrottleHandle {
-    fn default() -> Self { ThrottleHandle { tx: std::sync::OnceLock::new() } }
+    fn default() -> Self { ThrottleHandle { tx: Arc::new(std::sync::OnceLock::new()) } }
 }
 
 impl ThrottleHandle {

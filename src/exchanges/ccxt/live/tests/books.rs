@@ -14,6 +14,7 @@ fn snapshot(generation: u64, rfq: Option<bool>) -> Arc<CatalogSnapshot> {
     Arc::new(CatalogSnapshot {
         venue: Venue::Extended,
         scope: CatalogScope::Default,
+        received_at: tokio::time::Instant::now(),
         generation,
         timestamp: SystemTime::now()
             .duration_since(UNIX_EPOCH)

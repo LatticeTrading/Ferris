@@ -486,6 +486,8 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
     // Upstream proof: one discovery call, then one metadata call per deployer.
     let discovery = h.calls("perpDexs").await;
     assert_eq!(discovery.len(), 1);
+    assert_eq!(h.calls("spotMeta").await.len(), 1);
+    assert_eq!(h.calls("spotMetaAndAssetCtxs").await.len(), 1);
     let loaded: Vec<String> = h
         .calls("metaAndAssetCtxs")
         .await
@@ -500,8 +502,8 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
         );
     }
 
-    // Spot scope is spot only; linear scope is swap + hip3 with no spot. Both
-    // are consumer-level replacements for pinning the market-type list.
+    // Spot is spot only; linear is swap + hip3 with no spot. Both are read from
+    // the one load.
     let spot_only = h
         .post(
             "fetchMarkets",
@@ -528,8 +530,7 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
     assert!(linear
         .iter()
         .any(|row| row["marketId"] == perp(Some(ELEVENTH), &format!("{ELEVENTH}:AAA"))));
-    // Each hip3-bearing scope discovers and loads every deployer once.
-    assert_eq!(h.calls("perpDexs").await.len(), 2);
+    assert_eq!(h.calls("perpDexs").await.len(), 1);
     let loaded: Vec<String> = h
         .calls("metaAndAssetCtxs")
         .await
@@ -539,8 +540,8 @@ async fn hyperliquid_markets_cover_primary_spot_and_every_discovered_deployer() 
     for dex in DEPLOYERS {
         assert_eq!(
             loaded.iter().filter(|name| *name == dex).count(),
-            2,
-            "{dex} metadata per hip3 scope"
+            1,
+            "{dex} metadata, whatever the product"
         );
     }
     h.stop().await;
@@ -890,13 +891,30 @@ async fn hyperliquid_catalog_is_refreshed_only_after_its_configured_ttl() {
     assert_eq!(h.calls("l2Book").await.len(), 2);
     h.stop().await;
 
-    // Once it has expired, the next snapshot starts one refresh behind itself.
+    // Once it has expired, the next request reloads it, and neither that
+    // request nor the ones after it wait: a load takes seconds here.
     let h = Harness::start_with_catalog_ttl(500).await;
-    h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+    let timestamp = |body: Value| body["timestamp"].as_u64().unwrap();
+    let first = timestamp(h.post("fetchMarkets", json!({}), StatusCode::OK).await);
     assert_eq!(h.calls("perpDexs").await.len(), 1);
     tokio::time::sleep(Duration::from_millis(700)).await;
+    let asked = std::time::Instant::now();
+    for _ in 0..2 {
+        let body = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+        assert_eq!(timestamp(body), first, "an old copy passed for a new one");
+    }
     h.post("fetchOrderBook", book, StatusCode::OK).await;
-    h.wait_calls("perpDexs", 2).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "waited for the reload"
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while timestamp(h.post("fetchMarkets", json!({}), StatusCode::OK).await) == first {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("expired metadata must be reloaded behind the next request");
     h.stop().await;
 }
 
@@ -918,6 +936,7 @@ async fn hyperliquid_books_are_served_while_the_catalog_refresh_hangs_or_fails()
     for fault in [Fault::Hang, Fault::Refuse] {
         let h = Harness::start_with(short_load(), SHORT_TTL).await;
         let before = h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+        let listed = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
         *h.mock.fault.lock().await = Some(("spotMeta", fault));
         let loaded = h.calls("spotMeta").await.len();
         tokio::time::sleep(Duration::from_millis(SHORT_TTL)).await;
@@ -934,13 +953,10 @@ async fn hyperliquid_books_are_served_while_the_catalog_refresh_hangs_or_fails()
         h.wait_calls("spotMeta", loaded + 1).await;
         if fault == Fault::Refuse {
             h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+            // Expired rows are not presented as current: they keep their time.
+            let kept = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+            assert_eq!(kept["timestamp"], listed["timestamp"]);
             assert_eq!(h.calls("spotMeta").await.len(), loaded + 1);
-            // The catalog endpoint is about metadata itself: it reports the
-            // failure instead of presenting expired rows as current.
-            h.post("fetchMarkets", json!({}), StatusCode::BAD_GATEWAY)
-                .await;
-            *h.mock.fault.lock().await = None;
-            h.post("fetchMarkets", json!({}), StatusCode::OK).await;
         }
         h.stop().await;
     }
@@ -984,6 +1000,23 @@ async fn hyperliquid_unknown_symbol_waits_for_one_refresh_of_an_old_catalog() {
     assert_eq!(first["symbol"], "NEW/USDC:USDC");
     assert_eq!(first, second);
     assert_eq!(h.calls("perpDexs").await.len(), 2);
+    h.stop().await;
+}
+
+/// A reload that fails says nothing about the symbol: the kept copy answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_unknown_symbol_is_refused_as_such_when_the_refresh_fails() {
+    let h = Harness::start_with(short_load(), SHORT_TTL).await;
+    h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+    *h.mock.fault.lock().await = Some(("spotMeta", Fault::Refuse));
+    let loaded = h.calls("spotMeta").await.len();
+    tokio::time::sleep(Duration::from_millis(SHORT_TTL)).await;
+    let listing = json!({"symbol": "NEW/USDC:USDC", "limit": 1});
+    let refused = h
+        .post("fetchOrderBook", listing, StatusCode::BAD_REQUEST)
+        .await;
+    assert_eq!(refused["code"], "BAD_SYMBOL");
+    assert_eq!(h.calls("spotMeta").await.len(), loaded + 1);
     h.stop().await;
 }
 

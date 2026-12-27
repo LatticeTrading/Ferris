@@ -24,12 +24,13 @@ use crate::{
         CapabilityReason, CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTrade, DataCapability,
         ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
         FetchOhlcvParams, FetchOrderBookParams, FetchTradesParams, FundingKind, FundingRateUnit,
-        FundingValue, MarketScope, MarketStatsAllMarketsCapability, MarketStatsCapabilities,
-        MarketStatsField, MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow,
-        MarketStatsScope, MarketStatsSelectedMarketsCapability, MarketStatsSourceFailure,
-        MarketStatsSupportedCapabilities, MarketStatsValue, MarketStatsWsCapability,
-        OpenInterestValue, PriceValue, RealtimeCapabilities, RealtimeCapability, RealtimeMode,
-        UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType, Volume24hValue,
+        FundingValue, MarketCatalog, MarketScope, MarketStatsAllMarketsCapability,
+        MarketStatsCapabilities, MarketStatsField, MarketStatsFieldName, MarketStatsFieldState,
+        MarketStatsRow, MarketStatsScope, MarketStatsSelectedMarketsCapability,
+        MarketStatsSourceFailure, MarketStatsSupportedCapabilities, MarketStatsValue,
+        MarketStatsWsCapability, OpenInterestValue, PriceValue, RealtimeCapabilities,
+        RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
+        Volume24hValue,
     },
 };
 
@@ -295,7 +296,7 @@ impl MarketDataExchange for VariationalExchange {
     async fn fetch_markets(
         &self,
         params: FetchMarketsParams,
-    ) -> Result<Vec<UnifiedMarket>, ExchangeError> {
+    ) -> Result<MarketCatalog, ExchangeError> {
         validate_params(&params.params)?;
         let observation = self.observation().await?;
         let mut markets = observation
@@ -305,7 +306,10 @@ impl MarketDataExchange for VariationalExchange {
             .map(market_from_listing)
             .collect::<Result<Vec<_>, _>>()?;
         markets.sort_unstable_by(|a, b| a.symbol.cmp(&b.symbol));
-        Ok(markets)
+        Ok(MarketCatalog {
+            markets,
+            timestamp: now_millis(),
+        })
     }
 
     async fn fetch_trades(&self, _: FetchTradesParams) -> Result<Vec<CcxtTrade>, ExchangeError> {

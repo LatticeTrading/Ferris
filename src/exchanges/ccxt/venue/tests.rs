@@ -103,6 +103,8 @@ async fn trade_owner_delivers_new_rows(venue: Venue) {
             "options":{"defaultType":"swap", "defaultSubType":"linear"}
         }),
         catalog_ttl: Duration::from_secs(30),
+        throttle: Default::default(),
+        snapshots: Default::default(),
     };
     let market = json!({
         "id":"BTCUSDT", "symbol":"BTC/USDT:USDT", "base":"BTC", "quote":"USDT", "settle":"USDT",
@@ -114,6 +116,7 @@ async fn trade_owner_delivers_new_rows(venue: Venue) {
     let catalog = Arc::new(CatalogSnapshot {
         venue,
         scope: CatalogScope::Linear,
+        received_at: tokio::time::Instant::now(),
         timestamp: 1,
         generation: 1,
         catalog: Catalog::from_markets(

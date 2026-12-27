@@ -10,6 +10,7 @@ use crate::{
     exchanges::{
         ccxt::{
             catalog::{Catalog, CatalogMarket},
+            owner::CatalogSnapshot,
             statistics::{
                 acquisition::{run_call, Acquired},
                 failure,
@@ -36,11 +37,12 @@ const BYBIT_TICKERS: &str = "bybit:ccxt:fetchTickers";
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
     scope: CatalogScope,
-    catalog: &Catalog,
+    snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
     failures: &mut Vec<MarketStatsSourceFailure>,
 ) {
+    let catalog = &snapshot.catalog;
     let venue = Venue::Bybit;
     if params.include_bulk {
         let mut results: Vec<Result<HashMap<String, Value>, ExchangeError>> = Vec::new();

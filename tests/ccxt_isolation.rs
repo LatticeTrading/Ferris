@@ -1,5 +1,5 @@
 //! One exchange's REST, statistics and subscriptions must not wait for each
-//! other. A loopback Hyperliquid `/info` hangs or delays chosen request types.
+//! other. A loopback Hyperliquid `/info` hangs on chosen request types.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -18,7 +18,7 @@ use ferris_market_data_backend::{
         traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
     },
     market_stats::MarketStatsSourceSnapshot,
-    models::{FetchMarketStatsParams, FetchOhlcvParams, FetchOrderBookParams, FetchTradesParams},
+    models::{FetchMarketStatsParams, FetchOhlcvParams, FetchOrderBookParams},
     realtime::{RealtimeChannel, RealtimeService, RealtimeTopic},
 };
 use parking_lot::Mutex;
@@ -31,9 +31,7 @@ const PROMPT: Duration = Duration::from_millis(900);
 #[derive(Default)]
 struct Upstream {
     hung: Mutex<HashSet<&'static str>>,
-    delay: Mutex<Duration>,
     sent: Mutex<HashMap<String, usize>>,
-    in_flight: Mutex<(usize, usize)>,
 }
 
 impl Upstream {
@@ -58,14 +56,6 @@ async fn info(State(upstream): State<Arc<Upstream>>, Json(request): Json<Value>)
     if upstream.hung.lock().contains(kind.as_str()) {
         std::future::pending::<()>().await;
     }
-    let delay = *upstream.delay.lock();
-    {
-        let mut in_flight = upstream.in_flight.lock();
-        in_flight.0 += 1;
-        in_flight.1 = in_flight.1.max(in_flight.0);
-    }
-    tokio::time::sleep(delay).await;
-    upstream.in_flight.lock().0 -= 1;
     let context = json!({"funding": "0.0001", "markPx": "60000", "oraclePx": "60000",
         "dayNtlVlm": "10", "openInterest": "1", "prevDayPx": "59000"});
     let spot = json!({
@@ -87,9 +77,6 @@ async fn info(State(upstream): State<Arc<Upstream>>, Json(request): Json<Value>)
             [{"px": "60000", "sz": "1", "n": 1}],
             [{"px": "60001", "sz": "1", "n": 1}]
         ]}),
-        "recentTrades" => {
-            json!([{"coin": "BTC", "side": "A", "px": "60000", "sz": "1", "time": 1, "tid": 1}])
-        }
         "candleSnapshot" => json!([]),
         other => panic!("unexpected request `{other}`"),
     })
@@ -184,19 +171,6 @@ impl Harness {
         })
     }
 
-    fn trades(&self) -> JoinHandle<bool> {
-        let (exchange, limit) = (Arc::clone(&self.exchange), self.limit());
-        tokio::spawn(async move {
-            let params = FetchTradesParams {
-                symbol: "BTC".into(),
-                since: None,
-                limit,
-                params: json!({}),
-            };
-            exchange.fetch_trades(params).await.is_ok()
-        })
-    }
-
     fn book(&self) -> JoinHandle<bool> {
         let (exchange, limit) = (Arc::clone(&self.exchange), self.limit());
         tokio::spawn(async move {
@@ -233,7 +207,7 @@ impl Harness {
 async fn prompt(call: JoinHandle<bool>, what: &str) {
     let ok = timeout(PROMPT, call)
         .await
-        .unwrap_or_else(|_| panic!("{what} waited for another lane"))
+        .unwrap_or_else(|_| panic!("{what} waited for other work"))
         .unwrap();
     assert!(ok, "{what} failed");
 }
@@ -262,101 +236,63 @@ async fn subscriptions_catalogs_and_statistics_do_not_wait_for_a_hung_rest_call(
         .await
         .expect("a catalog read waited for REST")
         .unwrap();
-    // A cold scope loads beside the hung call. Its three requests are paced.
-    let cold = h.service.catalog(Venue::Hyperliquid, CatalogScope::Spot);
-    timeout(Duration::from_secs(5), cold)
-        .await
-        .expect("a cold catalog waited for REST")
-        .unwrap();
-    let statistics = timeout(Duration::from_secs(5), h.statistics())
-        .await
-        .expect("statistics waited for REST")
-        .unwrap()
-        .unwrap();
-    assert!(statistics.source_failures.is_empty());
-    assert!(!statistics.rows.is_empty());
+    // The second poll reloads the catalog beside the hung call.
+    let loaded = h.upstream.sent("metaAndAssetCtxs");
+    for reloads in 0..2 {
+        let statistics = timeout(Duration::from_secs(10), h.statistics())
+            .await
+            .expect("statistics waited for REST")
+            .unwrap()
+            .unwrap();
+        assert!(statistics.source_failures.is_empty());
+        assert!(!statistics.rows.is_empty());
+        assert_eq!(h.upstream.sent("metaAndAssetCtxs"), loaded + reloads);
+    }
     h.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn books_do_not_wait_for_a_statistics_poll() {
     let h = Harness::start().await;
+    // The first poll reads the loaded catalog, the next one needs a new load.
+    h.statistics().await.unwrap().unwrap();
     h.hang("metaAndAssetCtxs");
     let loaded = h.upstream.sent("metaAndAssetCtxs");
     let _poll = h.statistics();
     h.upstream.wait_sent("metaAndAssetCtxs", loaded + 1).await;
-    for _ in 0..3 {
+    // Nor until the poll's cost is worked off, half a second for each request.
+    let asked = Instant::now();
+    prompt(h.book(), "a book").await;
+    assert!(asked.elapsed() < Duration::from_millis(300));
+    for _ in 0..2 {
         prompt(h.book(), "a book").await;
     }
     h.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slow_calls_let_others_pass_but_only_four_are_in_flight() {
+async fn shutdown_cancels_everything_under_way() {
     let h = Harness::start().await;
-    h.hang("candleSnapshot");
-    let started = Instant::now();
-    let _candles: Vec<_> = (0..5).map(|_| h.candle()).collect();
-    h.upstream.wait_sent("candleSnapshot", 1).await;
-    // The book passes the four candles that wait in front of it: behind just
-    // one of them it would take 2.4 s.
-    let book = timeout(Duration::from_secs(2), h.book()).await;
-    assert!(book.expect("a book waited for hung candles").unwrap());
-    assert!(started.elapsed() > Duration::from_secs(1));
-
-    // Candles never take the last call, however many wait.
-    h.upstream.wait_sent("candleSnapshot", 3).await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    assert_eq!(h.upstream.sent("candleSnapshot"), 3);
-    prompt(h.book(), "a book").await;
-
-    h.hang("l2Book");
-    let _book = h.book();
-    h.upstream.wait_sent("l2Book", 3).await;
-    let _trades = h.trades();
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    assert_eq!(h.upstream.sent("recentTrades"), 0);
-    h.stop().await;
-}
-
-/// Each call waits 650 ms for the limiter and 800 ms for the exchange. That is
-/// more than a slow call takes, but the exchange is not slow.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn calls_stay_serial_while_the_exchange_answers_within_a_second() {
-    let h = Harness::start().await;
-    *h.upstream.delay.lock() = Duration::from_millis(800);
-    *h.upstream.in_flight.lock() = (0, 0);
-    let calls: Vec<_> = (0..3).flat_map(|_| [h.trades(), h.book()]).collect();
-    for call in calls {
-        assert!(call.await.unwrap());
-    }
-    assert_eq!(h.upstream.in_flight.lock().1, 1);
-    h.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_cancels_every_lane() {
-    let h = Harness::start().await;
+    h.statistics().await.unwrap().unwrap();
     h.hang("candleSnapshot");
     let candles = [h.candle(), h.candle()];
     h.upstream.wait_sent("candleSnapshot", 2).await;
     h.hang("metaAndAssetCtxs");
-    h.hang("spotMeta");
     let loaded = h.upstream.sent("metaAndAssetCtxs");
     let statistics = h.statistics();
     h.upstream.wait_sent("metaAndAssetCtxs", loaded + 1).await;
     let service = h.service.clone();
-    let metadata = h.upstream.sent("spotMeta");
-    let cold = tokio::spawn(async move {
-        service
-            .catalog(Venue::Hyperliquid, CatalogScope::Spot)
-            .await
+    let reload = tokio::spawn(async move {
+        let loaded = service
+            .catalog(Venue::Hyperliquid, CatalogScope::Default)
+            .await?;
+        service.refresh_catalog(&loaded).await
     });
-    h.upstream.wait_sent("spotMeta", metadata + 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     h.stop().await;
     for candle in candles {
         assert!(!candle.await.unwrap());
     }
     assert!(statistics.await.unwrap().is_err());
-    assert!(cold.await.unwrap().is_err());
+    assert!(reload.await.unwrap().is_err());
 }

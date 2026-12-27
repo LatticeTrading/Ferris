@@ -68,8 +68,8 @@ pub(in crate::exchanges::ccxt) fn configure(
     // 4.5.85 Dict-handle workaround used one and now waits for a second delta).
     // Stock still owns the snapshot and delta replay.
     value["options"]["watchOrderBook"] = json!({"snapshotDelay": 0});
-    // Stock (7.5) allows each core the full budget of 4,000 per 30 seconds.
-    // Snapshots, statistics polls and metadata loads share it.
+    // Stock (7.5) spends the whole budget of 4,000 per 30 seconds. Snapshots
+    // share it with metadata loads and statistics polls.
     value["rateLimit"] = json!(7.75);
     Ok(())
 }
@@ -143,3 +143,5 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 }
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;
+pub(in crate::exchanges::ccxt) const PREWARM: &[CatalogScope] =
+    &[CatalogScope::Default, CatalogScope::Linear];

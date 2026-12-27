@@ -1,4 +1,4 @@
-use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
+use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum::{
@@ -41,6 +41,9 @@ use tracing_subscriber::{fmt, EnvFilter};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Browsers cap this themselves (Chromium at two hours).
+const PREFLIGHT_MAX_AGE: Duration = Duration::from_secs(7_200);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -54,6 +57,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to bind tcp listener")?;
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
+    ccxt.prewarm();
     let phoenix = Arc::new(PhoenixExchange::new().context("failed to start Phoenix adapter")?);
     let perpl = Arc::new(PerplExchange::new().context("failed to start Perpl adapter")?);
     let txflow = Arc::new(TxflowExchange::new().context("failed to start TxFlow adapter")?);
@@ -96,8 +100,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
-        // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB, and nothing
-        // in front of this server compresses. Under 1 KB gzip saves no round trip.
+        // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
+        // compresses towards browsers, but the way to it, and clients that go
+        // around it, get what leaves here. Under 1 KB gzip saves no round trip.
         // Level 3 costs half the CPU of the default (6) for 6% more bytes; level 1
         // nearly doubles the bytes.
         .layer(
@@ -106,7 +111,9 @@ async fn main() -> anyhow::Result<()> {
                 .compress_when(DefaultPredicate::new().and(SizeAbove::new(1024))),
         )
         .layer(TraceLayer::new_for_http())
-        .layer(CorsLayer::permissive());
+        // Every JSON POST from a browser is preflighted. Without a lifetime the
+        // answer is forgotten within seconds and each poll pays a round trip.
+        .layer(CorsLayer::permissive().max_age(PREFLIGHT_MAX_AGE));
 
     info!(
         host = %config.host,

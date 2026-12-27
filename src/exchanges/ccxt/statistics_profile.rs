@@ -64,6 +64,13 @@ pub(crate) struct LiveStatisticsPolicy {
     pub failure_fields: &'static [MarketStatsFieldName],
 }
 
+/// Whether a venue's statistics are values of its catalog load rather than
+/// calls of their own. The owner then hands out each load once, so a poll
+/// always brings values the previous one did not have.
+pub(super) fn reads_catalog(venue: Venue) -> bool {
+    venue == Venue::Hyperliquid
+}
+
 pub(crate) fn live_statistics(venue: Venue) -> Option<&'static LiveStatisticsPolicy> {
     venues::statistics_profile(venue).live
 }

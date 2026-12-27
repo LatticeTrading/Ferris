@@ -1,6 +1,7 @@
 mod backoff;
 mod books;
-pub(in crate::exchanges::ccxt) mod catalog;
+mod catalog;
+pub(in crate::exchanges::ccxt) use catalog::{config, provider_config};
 mod first_book;
 mod linger;
 mod liquidations;

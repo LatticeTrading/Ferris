@@ -224,8 +224,8 @@ async fn selected_oi_union_demand_only_deadlines_and_cancellation() {
     assert!(poll!(cancelled.as_mut()).is_pending());
     let mut call = source.next_call().await;
     assert!(
-        call.params.include_bulk,
-        "idle worker must bootstrap on restart"
+        !call.params.include_bulk,
+        "a restart within the poll interval repeated the bulk poll"
     );
     assert_eq!(
         call.params.open_interest_market_ids,

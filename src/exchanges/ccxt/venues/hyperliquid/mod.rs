@@ -54,9 +54,8 @@ pub(in crate::exchanges::ccxt) fn configure(
     // HIP3 market parsing needs the stock currency cache for collateral names.
     value["has"] = json!({"fetchCurrencies": true});
     value["options"]["fetchMarkets"]["hip3"]["limit"] = json!(HIP3_DEX_LIMIT);
-    // Stock paces each core as if it had the per-minute budget to itself, at
-    // costs of 2, 4 and 10 for these. Snapshots leave room for the statistics
-    // polls and metadata loads that run beside them.
+    // Stock paces these at costs of 2, 4 and 10, as if they had the per-minute
+    // budget to themselves. Metadata loads and statistics polls run beside them.
     value["api"]["public"]["post"]["info"]["byType"] =
         json!({"l2Book": 3, "candleSnapshot": 5, "recentTrades": 15});
     let base = config.hyperliquid_base_url.trim_end_matches('/');
@@ -83,7 +82,11 @@ pub(in crate::exchanges::ccxt) fn scope(
     scope: CatalogScope,
 ) -> Result<CatalogScope, ExchangeError> {
     match scope {
-        CatalogScope::Default | CatalogScope::Spot | CatalogScope::Linear => Ok(scope),
+        // One load serves every product. A profile each would repeat the
+        // requests, and the statistics poll once more, on the shared budget.
+        CatalogScope::Default | CatalogScope::Spot | CatalogScope::Linear => {
+            Ok(CatalogScope::Default)
+        }
         _ => Err(scope_error(Venue::Hyperliquid, scope)),
     }
 }
@@ -91,12 +94,7 @@ pub(in crate::exchanges::ccxt) fn scope(
 pub(in crate::exchanges::ccxt) fn market_types(
     scope: CatalogScope,
 ) -> Option<&'static [&'static str]> {
-    match scope {
-        CatalogScope::Default => Some(&["swap", "spot", "hip3"]),
-        CatalogScope::Spot => Some(&["spot"]),
-        CatalogScope::Linear => Some(&["swap", "hip3"]),
-        _ => None,
-    }
+    (scope == CatalogScope::Default).then_some(&["swap", "spot", "hip3"])
 }
 
 pub(in crate::exchanges::ccxt) fn identity(
@@ -191,7 +189,8 @@ fn hyperliquid_spot_index(raw_info: &JsonValue) -> Option<String> {
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, category, data_default, display_quote, trading_metadata, RATE_LIMIT_PAUSES,
+    catalog_default, category, data_default, display_quote, trading_metadata, PREWARM,
+    RATE_LIMIT_PAUSES,
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;
