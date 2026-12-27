@@ -46,6 +46,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`; see [DefiLlama TVL](#defillama-tvl)
+- A coin's largest pools on decentralized exchanges, from GeckoTerminal: `GET /v1/dex/pools/{symbol}`; see [DEX pools](#dex-pools)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
@@ -1647,6 +1648,42 @@ curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### DEX pools
+
+A coin's largest pools on decentralized exchanges, from [GeckoTerminal](https://www.geckoterminal.com), with the coin's contracts from CoinGecko. **Show the source with a link beside the data**; both ask for it.
+
+#### `GET /v1/dex/pools/{symbol}`
+
+| Parameter | Meaning |
+|---|---|
+| `marketId` | A market's id from `fetchMarkets`. It wins over the symbol, and a stock never finds the pools of a coin that is called the same. |
+| `minLiquidity` | US dollars, default 10000. `0` also returns pools whose liquidity is unknown. |
+| `limit` | 1 to 100, default 50. |
+
+```json
+{
+  "source": "geckoterminal", "sourceUrl": "https://www.geckoterminal.com",
+  "fetchedAt": 1798365253926, "stale": false,
+  "symbol": "HYPE", "geckoId": "hyperliquid", "multiplier": 1.0,
+  "chainsPending": [], "chainsFailed": [],
+  "pools": [
+    { "chain": "hyperevm", "address": "0x6c9a33e3b592c0d65b3ba59355d5be0d38259285", "dex": "project-x",
+      "pair": "WHYPE/USDC", "feePercent": 0.05, "priceUsd": 69.03,
+      "liquidityUsd": 13729302.1959, "volume24h": 10967591.2859759, "createdAt": 1758026880000,
+      "url": "https://www.geckoterminal.com/hyperevm/pools/0x6c9a33e3b592c0d65b3ba59355d5be0d38259285" }
+  ]
+}
+```
+
+- Sorted by `liquidityUsd`, largest first: what both sides of the pool are worth, not what can be traded at the price. These are top pools from the 20 busiest of each chain, never all of them, so they have no total.
+- `priceUsd` is what one coin costs, whichever side of the pool it is on. `multiplier` is how many coins one unit of the market is: 1000 for `kPEPE` and `1000PEPE`.
+- A pool counts only if its other token is a known dollar coin, or a wrapped or staked major (`src/dex_pools/contracts.rs`). GeckoTerminal's busiest SOL pools include some that claim a billion dollars of a token somebody made up. Pools of three tokens are left out, because the third is not named.
+- A coin is read on at most five chains, its home first. GeckoTerminal allows few requests, so they wait in one queue: four go at once, then one every 15 seconds. A reply waits 5 seconds and names the chains still queued in `chainsPending`; what was read of them before is among the pools. Ask again after 10 seconds. `chainsFailed` names chains that could not be read. `fetchedAt` is the oldest chain's, and `null` before the first is in.
+- A chain's pools are kept for 5 minutes, or an hour where none holds $10,000. When a refresh fails, the last pools are served with `stale: true` for up to an hour.
+- `null` means GeckoTerminal does not say: most often `feePercent`, where the pool's name has none.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 TOKEN_NOT_MAPPED` (no contract is known, or the market is no coin's), `422 INVALID_EXCHANGE`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `geckoterminal` or `coingecko`.
+
 ### Market history
 
 #### `GET /v1/market-history`
@@ -1923,6 +1960,9 @@ Defaults:
 - `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list, each protocol's TVL and the chains are reused before DefiLlama is asked again)
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
+- `GECKOTERMINAL_BASE_URL` (default: `https://api.geckoterminal.com/api/v2`)
+- `GECKOTERMINAL_CACHE_TTL_SECONDS` (default: `300`; how long a chain's DEX pools are reused)
+- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; the contracts behind the DEX pools)
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)

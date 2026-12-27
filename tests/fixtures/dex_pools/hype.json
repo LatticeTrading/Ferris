@@ -1,0 +1,220 @@
+{
+  "data": [
+    {
+      "id": "hyperevm_0x6c9a33e3b592c0d65b3ba59355d5be0d38259285",
+      "type": "pool",
+      "attributes": {
+        "address": "0x6c9a33e3b592c0d65b3ba59355d5be0d38259285",
+        "name": "USDC / WHYPE 0.05%",
+        "base_token_price_usd": "0.999103016",
+        "quote_token_price_usd": "69.1",
+        "token_price_usd": "69.1",
+        "reserve_in_usd": "13735629.1853",
+        "volume_usd": {
+          "h24": "11059020.2453294"
+        },
+        "pool_created_at": "2025-09-16T12:48:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "hyperevm_0xb88339cb7199b77e23db6e890353e22632ba630f",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "hyperevm_0x5555555555555555555555555555555555555555",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "project-x",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "hyperevm_0xbe512f5881b85c48d9c17bc5bb2be047d156d696",
+      "type": "pool",
+      "attributes": {
+        "address": "0xbe512f5881b85c48d9c17bc5bb2be047d156d696",
+        "name": "USDC / WHYPE 0.1%",
+        "base_token_price_usd": "0.998544803",
+        "quote_token_price_usd": "69.1",
+        "token_price_usd": "69.1",
+        "reserve_in_usd": "6628028.7849",
+        "volume_usd": {
+          "h24": "1157562.82212011"
+        },
+        "pool_created_at": "2025-12-10T11:44:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "hyperevm_0xb88339cb7199b77e23db6e890353e22632ba630f",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "hyperevm_0x5555555555555555555555555555555555555555",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "nest",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "hyperevm_0x422e586c906eb241f784b4f5a633c2c7e59a2f54",
+      "type": "pool",
+      "attributes": {
+        "address": "0x422e586c906eb241f784b4f5a633c2c7e59a2f54",
+        "name": "USDC / WHYPE 0.3%",
+        "base_token_price_usd": "0.9982368105",
+        "quote_token_price_usd": "69.24",
+        "token_price_usd": "69.24",
+        "reserve_in_usd": "6420104.3895",
+        "volume_usd": {
+          "h24": "742136.408873752"
+        },
+        "pool_created_at": "2025-09-18T03:14:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "hyperevm_0xb88339cb7199b77e23db6e890353e22632ba630f",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "hyperevm_0x5555555555555555555555555555555555555555",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "project-x",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "hyperevm_0xa83d60b1a9ca6dd1d0d2d9275c700114f2f3a8d6",
+      "type": "pool",
+      "attributes": {
+        "address": "0xa83d60b1a9ca6dd1d0d2d9275c700114f2f3a8d6",
+        "name": "kHYPE / WHYPE 0.01%",
+        "base_token_price_usd": "71.165282246",
+        "quote_token_price_usd": "69.1",
+        "token_price_usd": "69.1",
+        "reserve_in_usd": "1177232.3119",
+        "volume_usd": {
+          "h24": "583543.546250667"
+        },
+        "pool_created_at": "2025-11-25T02:37:04Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "hyperevm_0xfd739d4e423301ce9385c1fb8850539d657c296d",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "hyperevm_0x5555555555555555555555555555555555555555",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "nest",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "hyperevm_0xc8e5ee73b80bb3f6c9b5348771de8217abd412e7",
+      "type": "pool",
+      "attributes": {
+        "address": "0xc8e5ee73b80bb3f6c9b5348771de8217abd412e7",
+        "name": "KNTQ / WHYPE 0.262%",
+        "base_token_price_usd": "0.1928274437",
+        "quote_token_price_usd": "69.22",
+        "token_price_usd": "69.22",
+        "reserve_in_usd": "1027450.1596",
+        "volume_usd": {
+          "h24": "586848.259077025"
+        },
+        "pool_created_at": "2025-11-27T12:25:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "hyperevm_0x000000000000780555bd0bca3791f89f9542c2d6",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "hyperevm_0x5555555555555555555555555555555555555555",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "nest",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "hyperevm_0xbd19e19e4b70eb7f248695a42208bc1edbbfb57d",
+      "type": "pool",
+      "attributes": {
+        "address": "0xbd19e19e4b70eb7f248695a42208bc1edbbfb57d",
+        "name": "USD₮0 / WHYPE 0.05%",
+        "base_token_price_usd": "0.9983485138",
+        "quote_token_price_usd": "69.1",
+        "token_price_usd": "69.1",
+        "reserve_in_usd": "503692.6546",
+        "volume_usd": {
+          "h24": "385863.774070379"
+        },
+        "pool_created_at": "2025-08-05T22:03:43Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "hyperevm_0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "hyperevm_0x5555555555555555555555555555555555555555",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "project-x",
+            "type": "dex"
+          }
+        }
+      }
+    }
+  ]
+}
