@@ -7,6 +7,8 @@ pub mod bea;
 pub mod bls;
 pub mod federal_reserve;
 pub mod forkcast;
+pub mod notices;
+pub mod press;
 pub mod snapshot;
 pub mod stablecoins;
 mod text;
@@ -70,16 +72,32 @@ pub trait Reader: Send + Sync + 'static {
     async fn read(&self) -> Result<Vec<Record>, SourceError>;
 }
 
-/// Every source, with its address from the environment.
+/// Every source, with its address from the environment. `NOTICES_OFF=bybit`
+/// leaves an exchange's notices out and nothing else of it.
 pub(super) fn all() -> Result<Vec<Box<dyn Reader>>, SourceError> {
-    Ok(vec![
+    let mut readers: Vec<Box<dyn Reader>> = vec![
         Box::new(bls::Calendar::from_env()?),
         Box::new(bea::Bea::from_env()?),
         Box::new(federal_reserve::Calendar::from_env()?),
         Box::new(forkcast::Forkcast::from_env()?),
         Box::new(snapshot::Snapshot::from_env()?),
         Box::new(stablecoins::Stablecoins::from_env()?),
-    ])
+    ];
+    for feed in press::Press::from_env()? {
+        readers.push(Box::new(feed));
+    }
+    let notices: [Box<dyn Reader>; 3] = [
+        Box::new(notices::Lighter::from_env()?),
+        Box::new(notices::Bybit::from_env()?),
+        Box::new(notices::KuCoin::from_env()?),
+    ];
+    let off = std::env::var("NOTICES_OFF")
+        .unwrap_or_default()
+        .to_lowercase();
+    let is_off = |id: &str| off.split(',').any(|name| name.trim() == id);
+    let on = notices.into_iter().filter(|r| !is_off(r.source().id));
+    readers.extend(on);
+    Ok(readers)
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -97,7 +115,7 @@ pub enum SourceError {
 
 /// Says how to reach the operator where that is set. American offices ask for
 /// it, and the BLS refuses some addresses without it.
-fn client(name: &str) -> Result<reqwest::Client, SourceError> {
+pub(crate) fn client(name: &str) -> Result<reqwest::Client, SourceError> {
     let agent = match contact() {
         Some(contact) => {
             format!("ferris-market-data-backend/{name} (https://latticeterminal.com; {contact})")
@@ -133,7 +151,7 @@ fn endpoint(base: &str, path: &[&str]) -> Result<Url, SourceError> {
     Ok(url)
 }
 
-async fn fetch<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, SourceError> {
+pub(crate) async fn fetch<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, SourceError> {
     let body = fetch_text(request).await?;
     serde_json::from_str(&body).map_err(|error| SourceError::Data(error.to_string()))
 }
@@ -169,4 +187,14 @@ async fn fetch_text(request: RequestBuilder) -> Result<String, SourceError> {
 
 fn request_error(error: reqwest::Error) -> SourceError {
     SourceError::Request(error.without_url().to_string())
+}
+
+/// The same for the same words, in every version of this program: ids are made
+/// of it.
+fn fingerprint(words: &[&str]) -> u64 {
+    // FNV-1a
+    let bytes = words.iter().flat_map(|word| word.bytes().chain([0]));
+    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }

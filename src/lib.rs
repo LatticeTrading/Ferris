@@ -1,3 +1,4 @@
+pub mod census;
 pub mod coins;
 pub mod config;
 pub mod contract;
@@ -6,9 +7,11 @@ pub mod dex_pools;
 pub mod errors;
 pub mod ethos;
 pub mod events;
+pub mod exchange_status;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;
+pub mod hyperliquid_stats;
 pub mod impact;
 pub mod liquidation_history;
 pub mod market_history;

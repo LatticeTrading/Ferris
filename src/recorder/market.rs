@@ -48,6 +48,13 @@ pub struct Identity {
     pub asset_class: Option<AssetClass>,
 }
 
+impl Identity {
+    /// Margin in the coin: a contract is worth a number of dollars.
+    pub(super) fn is_inverse(&self) -> bool {
+        is_dollar(&self.quote) && self.settle.as_deref().is_some_and(|s| !is_dollar(s))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Market {
     /// Its number in the database, small and dense.

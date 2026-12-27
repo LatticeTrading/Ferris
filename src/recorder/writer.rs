@@ -23,7 +23,9 @@ use super::{
     market::{described, save, Market, Markets, Unit},
     read::{median, read_hour, stored_instant, Of, Total},
     store::{durably, open_read_only, open_writable, transact, StoreError, DATABASE},
-    totals, Engine, Field, Reading, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
+    totals,
+    unusual::Scanner,
+    Engine, Field, Reading, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
 };
 
 /// A day is packed this long after it ended, when its last rounds are in.
@@ -49,6 +51,7 @@ pub(super) struct Writer {
     conn: Connection,
     live: Arc<RwLock<Live>>,
     figures: watch::Sender<Option<Arc<Figures>>>,
+    scanner: Scanner,
     /// Logs of the days in memory.
     logs: BTreeMap<i64, Log>,
     encoder: block::Encoder,
@@ -100,6 +103,7 @@ impl Writer {
             conn,
             live,
             figures,
+            scanner: Scanner::default(),
             logs: BTreeMap::new(),
             encoder: block::Encoder::new()?,
             received: Vec::new(),
@@ -866,7 +870,7 @@ impl Writer {
     }
 
     fn work_out_figures(&mut self, now: i64) -> Result<(), StoreError> {
-        let mut figures = figures(&self.live, &self.conn, &self.conn, now)?;
+        let mut figures = figures(&self.live, &self.conn, &self.conn, &mut self.scanner, now)?;
         figures.database_bytes = super::database_bytes(&self.folder);
         self.figures.send_replace(Some(Arc::new(figures)));
         Ok(())

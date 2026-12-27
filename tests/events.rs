@@ -13,7 +13,8 @@ use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    Router,
+    routing::post,
+    Json, Router,
 };
 use ferris_market_data_backend::{
     events::{
@@ -27,6 +28,10 @@ use ferris_market_data_backend::{
         Events, Readers,
     },
     exchanges::registry::ExchangeRegistry,
+    hyperliquid::{
+        budget::{Budget, Limits},
+        outcomes::{OutcomesConfig, OutcomesService},
+    },
     recorder::{Recorder, RecorderConfig},
 };
 use serde_json::{json, Value};
@@ -125,6 +130,7 @@ impl Offices {
                 Box::new(federal_reserve::Calendar::new(&self.base).unwrap()),
             ],
             figures: Some(Figures::new(&self.base).unwrap()),
+            outcomes: None,
         }
     }
 }
@@ -335,6 +341,58 @@ async fn questions_that_make_no_sense_are_refused() {
     }
 }
 
+fn outcomes(base_url: &str) -> OutcomesService {
+    let budget = Budget::new(Limits::default());
+    OutcomesService::new(OutcomesConfig::new(base_url), budget).unwrap()
+}
+
+/// Hyperliquid's market on the decision of 27 January 2027, put in 2099.
+async fn hyperliquid() -> String {
+    async fn info(Json(asked): Json<Value>) -> String {
+        match asked["type"].as_str().unwrap() {
+            "outcomeMeta" => include_str!("fixtures/hyperliquid/outcome_meta.json").replace(
+                "scheduledDecision:20270127-1900",
+                "scheduledDecision:20990127-1900",
+            ),
+            "outcomeTemplates" => {
+                include_str!("fixtures/hyperliquid/outcome_templates.json").into()
+            }
+            _ => include_str!("fixtures/hyperliquid/outcome_contexts.json").into(),
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mock = Router::new().route("/info", post(info));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn the_decision_a_market_is_about_has_its_odds() {
+    let offices = Offices::start().await;
+    let readers = Readers {
+        figures: None,
+        outcomes: Some(outcomes(&hyperliquid().await)),
+        ..offices.readers()
+    };
+    let server = Server::start(Some(readers), &no_recorder().await).await;
+    // 1 January 2099 to 1 January 2100.
+    let query = "?from=4070908800000&to=4102444800000&kinds=fed";
+    let has_odds = |body: &Value| !body["events"][0]["odds"].is_null();
+    let body = server.once(query, has_odds).await;
+    let odds = &body["events"][0]["odds"];
+    let share = |name: &str| odds[name].as_f64().unwrap();
+    // The mids add up to 0.993.
+    assert!((share("increase") - 0.895_928).abs() < 1e-6);
+    assert!((share("increase") + share("hold") + share("decrease") - 1.0).abs() < 1e-9);
+    assert_eq!(odds["source"], "Hyperliquid");
+    assert!(odds["fetchedAt"].as_u64() > Some(FROM));
+
+    let (_, others, _) = server.get(&format!("?from={FROM}&to={TO}")).await;
+    let mut others = others["events"].as_array().unwrap().iter();
+    assert!(others.all(|event| event["odds"].is_null()));
+}
+
 /// What item 86 hands in.
 const STATUS: Source = Source {
     id: "kucoin",
@@ -420,7 +478,7 @@ async fn with_a_recorder_events_outlive_a_restart_and_what_came_since_is_new() {
 }
 
 #[tokio::test]
-#[ignore = "calls bls.gov, bea.gov and federalreserve.gov; the BLS wants FERRIS_CONTACT_EMAIL"]
+#[ignore = "calls bls.gov, bea.gov, federalreserve.gov and Hyperliquid; the BLS wants FERRIS_CONTACT_EMAIL"]
 async fn live_calendars() {
     let readers = Readers {
         readers: vec![
@@ -429,6 +487,7 @@ async fn live_calendars() {
             Box::new(federal_reserve::Calendar::from_env().unwrap()),
         ],
         figures: Some(Figures::from_env().unwrap()),
+        outcomes: Some(outcomes("https://api.hyperliquid.xyz")),
     };
     let server = Server::start(Some(readers), &no_recorder().await).await;
     let query = "?from=1796083200000&to=1802000000000";
@@ -447,6 +506,9 @@ async fn live_calendars() {
         );
     }
     println!("{}", body["sources"]);
+    let decided = |body: &Value| !event(body, "fed:decision:2027-01")["odds"].is_null();
+    let body = server.once(query, decided).await;
+    println!("{}", event(&body, "fed:decision:2027-01")["odds"]);
     assert_eq!(event(&body, "bls:cpi:2026-12")["at"], 1_799_847_000_000_u64);
     assert_eq!(
         event(&body, "fed:decision:2027-01")["at"],

@@ -109,17 +109,20 @@ impl Setup {
     pub fn new() -> Self {
         let settings = [
             "CFTC_BASE_URL",
+            "COINBASE_BASE_URL",
             "COINGECKO_BASE_URL",
             "COINMETRICS_BASE_URL",
             "ETHBEAT_BASE_URL",
             "EXPLORE21_BASE_URL",
             "FEDERALRESERVE_BASE_URL",
             "FISCALDATA_BASE_URL",
+            "FRANKFURTER_BASE_URL",
             "HACKER_NEWS_BASE_URL",
             "NEWYORKFED_BASE_URL",
             "SEC_BASE_URL",
             "SEC_DATA_BASE_URL",
             "TREASURY_BASE_URL",
+            "UPBIT_BASE_URL",
             "WIKIMEDIA_BASE_URL",
         ]
         .map(|name| (name.to_string(), NOWHERE.to_string()));

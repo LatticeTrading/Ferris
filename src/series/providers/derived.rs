@@ -34,7 +34,7 @@ const VOLUME_SHARES: &str = "exchange-volume-shares";
 pub struct Derived;
 
 /// The last of `history` at or before `time`.
-fn known_at(history: &[Point], time: i64) -> Option<f64> {
+pub(super) fn known_at(history: &[Point], time: i64) -> Option<f64> {
     let after = history.partition_point(|point| point.0 <= time);
     Some(history.get(after.checked_sub(1)?)?.1)
 }

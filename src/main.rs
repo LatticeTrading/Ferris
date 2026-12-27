@@ -6,12 +6,20 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
+    census::{
+        self,
+        hyperliquid::HyperliquidWallets,
+        jupiter::{Jupiter, JupiterConfig},
+        trades::Trades,
+        Census, CensusConfig,
+    },
     config::Config,
     contract::{self, Contracts},
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
     events::{self, Events},
+    exchange_status::{self, ExchangeStatus},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
         phoenix::PhoenixExchange,
@@ -27,6 +35,7 @@ use ferris_market_data_backend::{
         network::{self, NetworkConfig, NetworkService},
         outcomes::{self, OutcomesConfig, OutcomesService},
     },
+    hyperliquid_stats::{self, HyperliquidStats},
     impact, liquidation_history,
     market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
@@ -77,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let census_config = CensusConfig::from_env().context("invalid census settings")?;
     let config = Config::from_env().context("failed to load configuration")?;
     let addr: SocketAddr = format!("{}:{}", config.host, config.port)
         .parse()
@@ -136,6 +146,8 @@ async fn main() -> anyhow::Result<()> {
         .context("failed to start GeckoTerminal client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
+    let hyperliquid_stats =
+        HyperliquidStats::from_env().context("failed to start Hyperliquid statistics client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
     let series = SeriesService::new(series::Deps {
@@ -155,6 +167,28 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
+    let jupiter = Jupiter::new(JupiterConfig::from_env().context("invalid Jupiter settings")?)
+        .context("failed to start Jupiter's census")?;
+    let trades = Trades::new(
+        &config.hyperliquid_base_url,
+        ccxt.hyperliquid_contexts().clone(),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to prepare Hyperliquid's trades")?;
+    let wallets = HyperliquidWallets::new(
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+        hyperliquid_stats.clone(),
+    )
+    .context("failed to prepare Hyperliquid's census")?;
+    let census = Census::start(
+        census_config,
+        vec![Arc::new(wallets), Arc::new(jupiter)],
+        hyperliquid::budget().clone(),
+    )
+    .await;
     let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
     apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
         .context("failed to start reading Hyperliquid's apps")?;
@@ -164,9 +198,12 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's outcome markets")?;
 
-    let events = Events::from_env(&recorder, registry.clone())
+    let events = Events::from_env(&recorder, registry.clone(), &outcomes)
         .await
         .context("failed to start the events")?;
+    let exchange_status = ExchangeStatus::start(&events, &recorder, registry.clone())
+        .await
+        .context("failed to start the exchanges' status")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -195,8 +232,11 @@ async fn main() -> anyhow::Result<()> {
         ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
+        .merge(census::router(census.clone()))
         .merge(events::router(events.clone()))
+        .merge(exchange_status::router(exchange_status.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(
             recorder.clone(),
@@ -245,9 +285,11 @@ async fn main() -> anyhow::Result<()> {
     // Cancel acquisition before awaiting Axum's in-flight HTTP drain. Upgraded
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
+    census.stop().await;
     past.stop().await;
     settlements.stop().await;
     rounds.stop().await;
+    exchange_status.stop();
     events.stop().await;
     recorder.stop().await;
     state
