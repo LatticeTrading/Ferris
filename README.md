@@ -47,6 +47,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`, and what lending, staking and saving pay, `GET /v1/defillama/yields`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
@@ -1670,6 +1671,47 @@ curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### Series
+
+Published figures over time, from many sources in one shape. Nothing is asked before somebody looks; a reply of a source (a dataset, which can hold many series) is then kept for as long as the source needs to change, and served with `stale: true` for up to 48 hours (weekly figures 8 days) while the source fails.
+
+| Series | Source | Kept |
+|---|---|---|
+| `protocol.{slug}.tvl`, any DefiLlama slug | DefiLlama | as [`/v1/defillama/protocol/{slug}`](#get-v1defillamaprotocolslug) |
+| `market.fear-greed` | alternative.me | as [`/v1/fear-greed`](#fear--greed-index) |
+| `asset.btc.` with `hashrate`, `difficulty`, `block-reward`, `block-fees` | mempool.space | 1 h |
+| `market.open-interest`, `exchange.{id}.open-interest`; for coins that had $10M open since the start `asset.{coin}.` with `open-interest`, `open-interest-share`, `funding`. Hourly | the [recorder](#recorder); without it they are not listed | 1 min |
+
+A source named in `SOURCES_OFF` is left out, and so is every figure computed from it.
+
+#### `GET /v1/series`
+
+The catalog. No request leaves for it, except for DefiLlama's cached list of protocols when `search` is set.
+
+| Parameter | Meaning |
+|---|---|
+| `search` | Words that each have to be in the name, the id or the group. The only way to find `protocol.…`: there are thousands. |
+| `marketId` | A market of a catalog: only series of the coin it is of. Wins over `asset`. Tells a coin from a stock of the same ticker. |
+| `asset` | The same for a typed symbol: `HYPE`, `KPEPE`, `XYZ-MSTR`. |
+| `group` | One heading, such as `Sentiment`. |
+| `limit` | 1 to 1,000, default 500. `total` counts all that match. |
+
+`asset` in the reply is the coin that was understood, else `null`. `pattern` is the id with `*` for its coin. `unit` is `price`, `usd`, `coins`, `percent` (a fraction: 0.58 is 58%), `yield` (percent as published), `bp`, `ratio`, `index`, `count` or `hashrate`.
+
+#### `GET /v1/series/{id}`
+
+One series, oldest point first, `[ms, value]` at the start of its UTC period. `since` (ms, inclusive) cuts it; `total` counts the points before the cut. A missing period is left out, never 0. The day that is still running is left out of a flow (`shape`), such as revenue; a level has it and says `partial: true`. `parts` is what the latest value is made of, largest first. Show `credit`, linked to `sourceUrl`. A coin may be spelled any way: `asset.KPEPE.fees` answers as `asset.pepe.fees`.
+
+```bash
+curl 'http://127.0.0.1:8787/v1/series/market.fear-greed?since=1797638400000'
+```
+
+#### `GET /v1/series/latest`
+
+The newest values of `ids` (1 to 40, comma-separated), each with the one before (`previous`) and the last one at or before `ago` days earlier (up to 5 numbers from 1 to 3,650). One that fails has `null` values and the code in `error`; the reply is a 200 all the same.
+
+Errors: `404 SERIES_NOT_FOUND`, also for a series that has never been anything but zero; `400 VALIDATION_ERROR`; `422 INVALID_EXCHANGE`; `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, also when a source takes longer than 30 seconds (it goes on, ask again); `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`.
+
 ### Market history
 
 #### `GET /v1/market-history`
@@ -1955,6 +1997,7 @@ Defaults:
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
+- `SERIES_CACHE_TTL_SECONDS` (default: unset; replaces how long each dataset of `/v1/series` is kept)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
 - `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`; the routes of `defillama` answer `503 SOURCE_OFF`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
