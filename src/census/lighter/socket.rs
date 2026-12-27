@@ -158,10 +158,8 @@ impl Lighter {
             let Some(raw) = message.positions else {
                 return Ok(());
             };
-            if is_all {
-                if session.answered(account) {
-                    book.set_live(account, true);
-                }
+            if is_all && session.answered(account) {
+                book.set_live(account, true);
             }
             if book.is_live(account) {
                 let positions = wire::positions(&mut book, raw.values());
