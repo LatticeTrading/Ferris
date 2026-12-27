@@ -53,7 +53,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Hyperliquid's outcome markets, the Fed's next decision among them: `GET /v1/outcomes`, `GET /v1/outcomes/{id}/history`; see [Outcome markets](#outcome-markets)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
@@ -2125,6 +2125,34 @@ No parameters. Worked out once a minute.
 - `fundingApr` is percent a year. Changes are percent: of coins for open interest, of the mark price for `price…`. The 7-day change compares with the nearest full hour.
 - `readyAt` is when the recording covers a window.
 - `bids1pctUsd` and `asks1pctUsd` rest within 1% of mid: the median of up to 24 hourly books, `null` under $5M of open interest. `depthComplete: false` means at least this much.
+
+#### `GET /v1/recorder/oi-profile`
+
+How much of a market's open interest was added and removed at each price. Worked out from the stored minutes, at most once a minute for the same question.
+
+| Parameter | Meaning |
+|---|---|
+| `marketId` | Required. |
+| `from` | ms, required. |
+| `to` | ms, exclusive, at most 366 days after `from`. Absent: now, and then an older `from` becomes 366 days ago. |
+| `rows` | How many price ranges, 20 to 120, default 60. |
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
+  "marketId": "[\"binance\",\"perp\",\"linear\",null,\"BTCUSDT\"]", "coin": "BTC",
+  "from": 1797735600000, "to": 1798340400000, "coveredFrom": 1797735600000,
+  "skippedSteps": 3, "net": 1240.5,
+  "columns": ["low", "high", "added", "removed"],
+  "rows": [[49100, 49150, 310.2, 122.9], [49150, 49200, 95.0, 401.7]]
+}
+```
+
+- The change over each five minutes counts at their mean mark price. A new position that replaces a closed one leaves no trace.
+- `low` and `high` are prices as the market is quoted, `added` and `removed` coins (PEPE, not 1000PEPE), neither below 0. If the price never moved there is one row.
+- `net` is what was added less what was removed: the last open interest less the first, without the steps in `skippedSteps`, which are over more than 10 minutes without a value or have no price. Contracts margined in the coin are worth dollars: only a change of the dollars counts, at the price of its step.
+- `coveredFrom` is the first open interest with a price. It is `null`, and `rows` empty, where there is none in the stretch. `net` is `null` without a step.
+- `404 NOT_RECORDED` for a market the recorder does not know.
 
 #### `GET /v1/us-close`
 

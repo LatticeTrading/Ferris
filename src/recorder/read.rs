@@ -12,7 +12,8 @@ use super::{
     block, day_of, hour_of,
     live::{stored_block, unpack, Live},
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
-    Field, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
+    oi_profile::{profile, Change},
+    Field, OiProfile, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
 };
 
 /// An instant is answered with the last value at most this old.
@@ -198,6 +199,32 @@ impl Recorder {
         recorded
             .readers
             .read(move |conn| histories(&live, conn, markets, field, In::Stored, span))
+            .await
+    }
+
+    /// How much of a market's open interest was added and removed at each
+    /// price, in `rows` price ranges. `until` is exclusive. `None` for a market
+    /// never recorded.
+    pub async fn oi_profile(
+        &self,
+        market_id: &str,
+        from: i64,
+        until: i64,
+        rows: usize,
+    ) -> Result<Option<OiProfile>, StoreError> {
+        let recorded = self.recorded()?;
+        let Some(market) = recorded.live.read().markets.find(market_id).cloned() else {
+            return Ok(None);
+        };
+        let live = recorded.live.clone();
+        let span = Span {
+            from,
+            until,
+            step: MINUTE,
+        };
+        recorded
+            .readers
+            .read(move |conn| oi_profile(&live, conn, &market, span, rows).map(Some))
             .await
     }
 
@@ -551,6 +578,32 @@ pub(super) fn histories(
             Ok(History { market, points })
         })
         .collect()
+}
+
+pub(super) fn oi_profile(
+    live: &RwLock<Live>,
+    conn: &Connection,
+    market: &Market,
+    span: Span,
+    rows: usize,
+) -> rusqlite::Result<OiProfile> {
+    let mut oi = thinned(live, conn, market, Field::OpenInterest, span)?;
+    let marks = thinned(live, conn, market, Field::Mark, span)?;
+    let units = market.coin_units;
+    let change = match market.oi_unit {
+        Some(Unit::Dollars) if market.identity.is_inverse() => Change::Dollars(units),
+        Some(Unit::Dollars) => {
+            // The exchange multiplied coins by its own price. At the median of
+            // the coin's markets their difference would look like trading.
+            oi.retain(|time, dollars| {
+                let mark = marks.get(time).filter(|mark| **mark > 0.0);
+                mark.map(|mark| *dollars /= mark).is_some()
+            });
+            Change::Coins(units)
+        }
+        _ => Change::Coins(units),
+    };
+    Ok(profile(&oi, &marks, change, rows))
 }
 
 /// A coin's price in dollars at the end of each bucket: the median of its
