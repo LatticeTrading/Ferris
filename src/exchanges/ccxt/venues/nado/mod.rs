@@ -61,6 +61,9 @@ pub(in crate::exchanges::ccxt) fn configure(
     // fetch_markets already acquires assets, pairs and symbols. The separate
     // currencies load repeats assets and is not used by Ferris.
     value["has"] = json!({"fetchCurrencies": false});
+    // Stock (25) allows each core the full budget of 400 per 10 seconds.
+    // Snapshots, statistics polls and metadata loads share it.
+    value["rateLimit"] = json!(26);
     Ok(())
 }
 
@@ -111,6 +114,6 @@ pub(in crate::exchanges::ccxt) fn aliases(
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 pub(in crate::exchanges::ccxt) use super::defaults::{
     catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
-    trading_metadata,
+    trading_metadata, RATE_LIMIT_PAUSES,
 };
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

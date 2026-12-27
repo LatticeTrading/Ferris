@@ -26,6 +26,8 @@ struct Upstream {
     calls: Mutex<Vec<String>>,
     /// Status every request is answered with; 0 serves the fixtures.
     forced_status: AtomicU16,
+    /// Requests are not answered while a test holds this for writing.
+    gate: tokio::sync::RwLock<()>,
 }
 
 impl Upstream {
@@ -33,8 +35,9 @@ impl Upstream {
         self.calls.lock().unwrap().clone()
     }
 
-    fn respond(&self, path: String, body: Option<Value>) -> Response {
+    async fn respond(&self, path: String, body: Option<Value>) -> Response {
         self.calls.lock().unwrap().push(path);
+        let _open = self.gate.read().await;
         match self.forced_status.load(Ordering::SeqCst) {
             0 => match body {
                 Some(body) => Json(body).into_response(),
@@ -145,7 +148,9 @@ impl Harness {
             .route(
                 "/protocols",
                 get(|State(upstream): State<Arc<Upstream>>| async move {
-                    upstream.respond("/protocols".into(), Some(protocols_fixture()))
+                    upstream
+                        .respond("/protocols".into(), Some(protocols_fixture()))
+                        .await
                 }),
             )
             .route(
@@ -153,7 +158,7 @@ impl Harness {
                 get(
                     |State(upstream): State<Arc<Upstream>>, Path(slug): Path<String>| async move {
                         let body = (slug == "hyperliquid").then(hyperliquid_fixture);
-                        upstream.respond(format!("/protocol/{slug}"), body)
+                        upstream.respond(format!("/protocol/{slug}"), body).await
                     },
                 ),
             )
@@ -457,6 +462,44 @@ async fn failed_refresh_serves_the_last_good_value_as_stale() {
 }
 
 #[tokio::test]
+async fn expired_values_are_served_early_and_refreshed_once() {
+    let harness = Harness::start(CACHED, 60).await;
+    let path = "/v1/defillama/protocol/hyperliquid";
+    let first = harness.body(path).await;
+    let advance = |seconds| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    advance(3601).await;
+
+    let gate = harness.upstream.gate.write().await;
+    let requests = (0..20).map(|_| harness.get(path, StatusCode::OK));
+    for (body, headers) in futures_util::future::join_all(requests).await {
+        assert_eq!(body["stale"], true);
+        assert_eq!(body["fetchedAt"], first["fetchedAt"]);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    }
+    drop(gate);
+    while harness.body(path).await["stale"] == true {}
+    // The list and the protocol, each read twice.
+    let calls = harness.upstream.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+
+    // Six hours is the limit here, below ten TTLs.
+    advance(6 * 3600 + 1).await;
+    let gate = harness.upstream.gate.write().await;
+    let waiting = harness.body("/v1/defillama/protocols");
+    assert!(tokio::time::timeout(Duration::from_millis(600), waiting)
+        .await
+        .is_err());
+    drop(gate);
+    let body = harness.body("/v1/defillama/protocols").await;
+    assert_eq!(body["stale"], false);
+    assert_eq!(harness.upstream.calls().len(), 5);
+}
+
+#[tokio::test]
 async fn upstream_failures_without_a_cached_value_are_reported() {
     let harness = Harness::start(Duration::ZERO, 1_000).await;
 
@@ -534,32 +577,6 @@ async fn request_budget_caps_upstream_calls() {
     assert!((1..=60).contains(&retry_after), "{retry_after}");
 
     assert_eq!(harness.upstream.calls(), ["/protocols"]);
-}
-
-#[tokio::test]
-async fn responses_are_gzipped_for_clients_that_accept_it() {
-    let harness = Harness::start(CACHED, 60).await;
-    // This client leaves the body as sent, unlike `reqwest::get`.
-    let client = reqwest::Client::builder().no_gzip().build().unwrap();
-    let url = format!("{}/v1/defillama/protocols", harness.base);
-
-    let plain = client.get(&url).send().await.unwrap();
-    assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
-    let plain_len = plain.bytes().await.unwrap().len();
-
-    let gzipped = client
-        .get(&url)
-        .header(header::ACCEPT_ENCODING, "gzip")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(gzipped.headers()[header::CONTENT_ENCODING], "gzip");
-    assert_eq!(
-        gzipped.headers()[header::CACHE_CONTROL],
-        "public, max-age=300"
-    );
-    let gzipped_len = gzipped.bytes().await.unwrap().len();
-    assert!(gzipped_len < plain_len, "{gzipped_len} vs {plain_len}");
 }
 
 #[tokio::test]

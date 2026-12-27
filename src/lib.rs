@@ -8,5 +8,6 @@ pub mod market_stats;
 pub mod mempool_space;
 pub mod models;
 pub mod orderbook;
+mod proxy_cache;
 pub mod realtime;
 pub mod web;

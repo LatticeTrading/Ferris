@@ -10,7 +10,10 @@
 //! subscription; there is no per-market REST fan-out anywhere. Spot (live
 //! upstream, ids >= 10000) and outcome markets are out of scope.
 use crate::{
-    exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    exchanges::{
+        catalog_cache::{CatalogCache, Fetched},
+        traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    },
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
@@ -48,6 +51,9 @@ pub(crate) const API_VERSION: &str = "2026-08-16";
 const SOURCE: &str = "txflow:ws/allAssetCtxs";
 const CATALOG_SOURCE: &str = "txflow:info/perpMeta";
 const CATALOG_TTL: Duration = Duration::from_secs(300);
+/// Ids, ticks and steps of listed instruments are stable and prices arrive as
+/// plain decimals; an hour rides out an outage without hiding delistings for long.
+const CATALOG_MAX_AGE: Duration = Duration::from_secs(3600);
 /// Stats polling reads only the local WS cache, never upstream.
 const STATS_POLL: Duration = Duration::from_secs(5);
 const CTX_FRESH: Duration = Duration::from_secs(30);
@@ -67,7 +73,7 @@ pub struct TxflowExchange {
     api: String,
     network: String,
     network_key: String,
-    catalog: Arc<Mutex<CatalogCache>>,
+    catalog: Arc<CatalogCache<Catalog>>,
     /// Last-good `marketTags` labels; a tags failure never fails the catalog.
     labels: Arc<parking_lot::Mutex<LabelCache>>,
     ctxs: Arc<wire::CtxStore>,
@@ -127,7 +133,6 @@ struct MetaRow {
 }
 
 type Labels = HashMap<u64, (Option<&'static str>, Vec<String>)>;
-type CatalogCache = Option<(Instant, Arc<Catalog>)>;
 /// `(marketTags version, labels)`.
 type LabelCache = Option<(String, Arc<Labels>)>;
 
@@ -205,7 +210,7 @@ impl TxflowExchange {
             network_key: json!([network, &api, &ws, &api_ws]).to_string(),
             network: network.into(),
             api,
-            catalog: Arc::new(Mutex::new(None)),
+            catalog: Arc::new(CatalogCache::new(CATALOG_TTL, CATALOG_MAX_AGE)),
             labels: Arc::new(parking_lot::Mutex::new(None)),
             ctxs: Arc::new(wire::CtxStore::default()),
             ctx_keeper: Arc::new(Mutex::new(None)),
@@ -283,31 +288,21 @@ impl TxflowExchange {
         }
     }
 
-    async fn catalog(&self) -> Result<Arc<Catalog>, ExchangeError> {
-        // Held across the fetch: single-flight refresh.
-        let mut cache = self.catalog.lock().await;
-        if let Some((until, c)) = cache.as_ref() {
-            if Instant::now() < *until {
-                return Ok(c.clone());
-            }
-        }
-        let meta: Value = match self
+    async fn catalog(&self) -> Result<Arc<Fetched<Catalog>>, ExchangeError> {
+        self.catalog.get(|| self.clone().load_catalog()).await
+    }
+    async fn load_catalog(self) -> Result<Catalog, ExchangeError> {
+        let meta: Value = self
             .info(json!({"type":"perpMeta","includeDelisted":true}))
             .await
-        {
-            Ok(meta) => meta,
-            // Retain last-good data rather than failing every caller.
-            Err(error) => match cache.as_ref() {
-                Some((_, c)) => {
-                    tracing::warn!(%error, "TxFlow perpMeta refresh failed; serving last-good catalog");
-                    return Ok(c.clone());
-                }
-                None => return Err(error),
-            },
-        };
+            // An error envelope is a refused request, not an invalid catalog.
+            .map_err(|error| match error {
+                ExchangeError::UpstreamRequest(_) => error,
+                other => ExchangeError::UpstreamRequest(other.to_string()),
+            })?;
         let labels = self.labels().await;
-        let catalog = Arc::new(build_catalog(&meta, &labels)?);
-        if let Some((_, old)) = cache.as_ref() {
+        let catalog = build_catalog(&meta, &labels)?;
+        if let Some(old) = self.catalog.last_good() {
             let gone = old
                 .by_id
                 .keys()
@@ -317,7 +312,6 @@ impl TxflowExchange {
                 tracing::warn!(gone, "TxFlow instruments disappeared from perpMeta");
             }
         }
-        *cache = Some((Instant::now() + CATALOG_TTL, catalog.clone()));
         Ok(catalog)
     }
 
@@ -346,7 +340,8 @@ impl TxflowExchange {
     }
 
     async fn resolve(&self, input: &str) -> Result<Arc<Market>, ExchangeError> {
-        resolve_in(&*self.catalog().await?, input)
+        let catalog = self.catalog().await?;
+        resolve_in(&catalog, input)
     }
 
     /// Fresh `allAssetCtxs` rows from the shared subscription, starting it on

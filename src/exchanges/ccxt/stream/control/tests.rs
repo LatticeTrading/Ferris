@@ -61,12 +61,14 @@ fn held(topic: &str) -> Held {
             topic: topic.into(),
             hash: format!("hash:{topic}"),
             snapshot_required: true,
+            unsubscribe: None,
         },
         retiring: false,
         unsubscribe_sent: false,
         awaiting_subscribe: true,
         awaiting_snapshot: true,
         channel_id: None,
+        book: None,
     }
 }
 fn input(json: serde_json::Value) -> Value {
@@ -91,6 +93,9 @@ fn unsubscribe_policy_is_per_channel_and_preserves_stock_defaults() {
                 }
                 (Venue::Apex | Venue::Bitfinex, _) => UnsubscribeMode::Native,
                 (Venue::Nado, _) => UnsubscribeMode::Reconnect,
+                (Venue::Hyperliquid, LiveChannel::Client(RealtimeChannel::OrderBook)) => {
+                    UnsubscribeMode::Native
+                }
                 _ => UnsubscribeMode::Stock,
             };
             assert_eq!(actual, expected, "{venue:?} {channel:?}");
@@ -302,51 +307,158 @@ async fn kucoin_replay_uses_stock_handles_order_and_cache_selection() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn kucoin_stock_json_heartbeat_is_correlated_and_times_out() {
-    use venues::kucoin::stream::KucoinControl;
-    let url = "ws://kucoin-heartbeat.invalid";
+/// A driver bound to a mock client, as after a successful dial.
+fn bound<C: ExchangeBase, P: Protocol<Core = C>>(url: &str, core: C) -> Controlled<C, P> {
     ccxt_pro::pro::ws_client::mock_setup(url);
-    let mut driver: Controlled<_, KucoinControl> =
-        Controlled::new(ccxt_pro::pro::kucoin::KucoinCore::new(None));
+    let mut driver = Controlled::new(core);
     driver.bind_url(url);
-    driver.send_heartbeat().unwrap();
-    let first = driver.pending_ping.clone().unwrap();
-    driver.intercept(&input(json!({"type":"pong","id":"wrong"})));
-    assert_eq!(driver.pending_ping.as_deref(), Some(first.as_str()));
-    driver.intercept(&input(json!({"type":"pong","id":first})));
-    assert!(driver.pending_ping.is_none());
-    driver.send_heartbeat().unwrap();
-    assert_ne!(driver.pending_ping.as_deref(), Some(first.as_str()));
-    assert!(driver
-        .send_heartbeat()
-        .unwrap_err()
-        .to_string()
-        .contains("timed out"));
+    driver
+}
+
+fn sent(url: &str) -> serde_json::Value {
+    ccxt_pro::pro::ws_client::get_client(url)
+        .unwrap()
+        .mock_sent_value()
+        .to_json()
+}
+
+#[test]
+fn each_answering_venue_sends_its_ping_and_one_missed_answer_is_a_dead_peer() {
+    macro_rules! check {
+        ($venue:ident, $control:ident, $core:expr, $field:literal, $ping:literal, $pong:expr) => {{
+            let url = concat!("ws://heartbeat-", stringify!($venue), ".invalid");
+            let mut driver: Controlled<_, venues::$venue::stream::$control> = bound(url, $core);
+            driver.heartbeat().unwrap();
+            assert_eq!(sent(url)[0][$field], $ping, "{}", sent(url));
+            driver.intercept(&input($pong));
+            driver.heartbeat().unwrap();
+            let error = driver.heartbeat().unwrap_err().to_string();
+            assert!(error.contains("timed out"), "{error}");
+            assert_eq!(sent(url).as_array().unwrap().len(), 2);
+            ccxt_pro::pro::ws_client::drop_client(url);
+        }};
+    }
+    use ccxt_pro::pro;
+    check!(
+        hyperliquid,
+        HyperliquidControl,
+        pro::hyperliquid::HyperliquidCore::new(None),
+        "method",
+        "ping",
+        json!({"channel":"pong"})
+    );
+    check!(
+        bybit,
+        BybitControl,
+        pro::bybit::BybitCore::new(None),
+        "op",
+        "ping",
+        json!({"success":true,"ret_msg":"pong","op":"ping"})
+    );
+    check!(
+        apex,
+        ApexControl,
+        pro::apex::ApexCore::new(None),
+        "op",
+        "ping",
+        json!({"op":"pong","args":["1"]})
+    );
+    check!(
+        lighter,
+        LighterControl,
+        pro::lighter::LighterCore::new(None),
+        "type",
+        "ping",
+        json!({"type":"pong"})
+    );
+    check!(
+        kucoin,
+        KucoinControl,
+        pro::kucoin::KucoinCore::new(None),
+        "type",
+        "ping",
+        json!({"type":"pong","id":"1"})
+    );
+    check!(
+        nado,
+        NadoControl,
+        pro::nado::NadoCore::new(None),
+        "method",
+        "ping",
+        json!({"result":{"method":"pong"},"id":1})
+    );
+}
+
+#[test]
+fn any_inbound_frame_keeps_the_connection_alive() {
+    use venues::hyperliquid::stream::HyperliquidControl;
+    let url = "ws://heartbeat-any-frame.invalid";
+    let mut driver: Controlled<_, HyperliquidControl> =
+        bound(url, ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    for _ in 0..3 {
+        driver.heartbeat().unwrap();
+        // The pong is late, but data flows.
+        driver.intercept(&input(json!({"channel":"trades","data":[]})));
+    }
     ccxt_pro::pro::ws_client::drop_client(url);
 }
 
-#[tokio::test(start_paused = true)]
-async fn nado_numeric_heartbeat_ids_are_correlated_and_expire() {
-    use venues::nado::stream::NadoControl;
-    let url = "ws://nado-heartbeat.invalid";
-    ccxt_pro::pro::ws_client::mock_setup(url);
-    let mut driver: Controlled<_, NadoControl> =
-        Controlled::new(ccxt_pro::pro::nado::NadoCore::new(None));
-    driver.bind_url(url);
-    driver.send_heartbeat().unwrap();
-    assert_eq!(driver.pending_ping.as_deref(), Some("1"));
-    driver.intercept(&input(json!({"result":{"method":"pong"},"id":2})));
-    assert!(driver.pending_ping.is_some());
-    driver.intercept(&input(json!({"result":{"method":"pong"},"id":1})));
-    assert!(driver.pending_ping.is_none());
-    driver.send_heartbeat().unwrap();
-    assert_eq!(driver.pending_ping.as_deref(), Some("2"));
-    assert!(driver
-        .send_heartbeat()
-        .unwrap_err()
-        .to_string()
-        .contains("timed out"));
+#[test]
+fn a_frame_received_but_not_dispatched_yet_is_not_a_miss() {
+    use venues::hyperliquid::stream::HyperliquidControl;
+    let url = "ws://heartbeat-queued.invalid";
+    let mut driver: Controlled<_, HyperliquidControl> =
+        bound(url, ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    driver.heartbeat().unwrap();
+    let client = ccxt_pro::pro::ws_client::get_client(url).unwrap();
+    client.mock_inject(input(json!({"channel":"pong"})));
+    driver.heartbeat().unwrap();
+    client.pop_queued_message().unwrap();
+    assert!(driver.heartbeat().is_err());
+    ccxt_pro::pro::ws_client::drop_client(url);
+}
+
+#[test]
+fn bitfinex_waits_three_periods_for_the_servers_heartbeat_and_sends_nothing() {
+    use venues::bitfinex::stream::BitfinexControl;
+    let url = "ws://heartbeat-bitfinex.invalid";
+    let mut driver: Controlled<_, BitfinexControl> =
+        bound(url, ccxt_pro::pro::bitfinex::BitfinexCore::new(None));
+    driver.seen_ids.insert("7".into());
+    for _ in 0..2 {
+        for _ in 0..3 {
+            driver.heartbeat().unwrap();
+        }
+        driver.intercept(&input(json!([7, "hb"])));
+    }
+    for _ in 0..3 {
+        driver.heartbeat().unwrap();
+    }
+    assert!(driver.heartbeat().is_err());
+    assert_eq!(sent(url), json!([]));
+    ccxt_pro::pro::ws_client::drop_client(url);
+}
+
+#[tokio::test]
+async fn a_missed_heartbeat_ends_the_session_once() {
+    use venues::hyperliquid::stream::HyperliquidControl;
+    let url = "ws://heartbeat-once.invalid";
+    let mut driver: Controlled<_, HyperliquidControl> =
+        bound(url, ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    driver.call_dynamic(HEARTBEAT, vec![]).await;
+    assert_eq!(sent(url), json!([]), "a check that is not due is ignored");
+    for _ in 0..3 {
+        driver.heartbeat_due = Instant::now();
+        driver.call_dynamic(HEARTBEAT, vec![]).await;
+        if !driver.events.is_empty() {
+            break;
+        }
+    }
+    let ended = driver.next(url, &["orderbook:BTC".into()]).await;
+    assert!(
+        matches!(ended, Err(ExchangeError::UpstreamRequest(message)) if message.contains("timed out"))
+    );
+    assert!(driver.events.is_empty());
     ccxt_pro::pro::ws_client::drop_client(url);
 }
 
@@ -359,4 +471,186 @@ async fn native_send_failure_is_reported_without_a_second_socket() {
     assert!(
         matches!(driver.events.pop_front(), Some(Err(ExchangeError::UpstreamRequest(message))) if message.contains("send failed"))
     );
+}
+
+type Books = Controlled<
+    ccxt_pro::pro::hyperliquid::HyperliquidCore,
+    venues::hyperliquid::stream::HyperliquidControl,
+>;
+
+fn books() -> Books {
+    let mut driver = Controlled::new(ccxt_pro::pro::hyperliquid::HyperliquidCore::new(None));
+    driver.held.insert("HYPE".into(), held("HYPE"));
+    driver
+}
+
+fn snapshot(time: i64) -> Value {
+    input(
+        json!({"channel":"l2","data":{"s":{"coin":"HYPE","time":time,"levels":[
+            [{"px":"70.013","sz":"5","n":2},{"px":"70.0","sz":"1.5","n":1}],
+            [{"px":"70.02","sz":"3","n":1}]
+        ]}}}),
+    )
+}
+
+fn packed(text: &str) -> Value {
+    use base64::Engine;
+    use std::io::Write;
+    let mut deflate = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    deflate.write_all(text.as_bytes()).unwrap();
+    let text = base64::engine::general_purpose::STANDARD.encode(deflate.finish().unwrap());
+    input(json!({"channel":"l2","data":{"c":text}}))
+}
+
+/// What stock was given since the last call.
+fn given(driver: &mut Books) -> Vec<serde_json::Value> {
+    driver
+        .full_books
+        .drain(..)
+        .map(|book| book.to_json())
+        .collect()
+}
+
+#[test]
+fn hyperliquid_books_are_rebuilt_from_plain_and_compressed_diffs() {
+    let mut driver = books();
+    // As recorded from the venue: 70.013 x 0.03, 69.993 x 9.54 / 70.034 x 77.84.
+    let recorded = input(
+        json!({"channel":"l2","data":{"c":"TYyxCoAwEEP/JfNRrl61ve6Co6tIJ1cHUTfpv9uiglvCy8uFBRHDNPYgnIjWaxAOzK4RS1gR5/nCVjaeDVsB4SilZEGmh3RqVD+ipnXIiX6WuNfy3oQKE2Gvx2WVUr4B"}}),
+    );
+    assert!(driver.intercept(&recorded), "a diff before the snapshot");
+    assert!(given(&mut driver).is_empty() && driver.events.is_empty());
+
+    let time = 1_798_308_004_231i64;
+    assert!(driver.intercept(&snapshot(time - 1)));
+    assert!(driver.intercept(&recorded));
+    assert!(driver.intercept(&input(json!({"channel":"l2","data":{"u":{
+        "c":"HYPE","t":time + 1,"l":[[],[{"p":"70.02","s":"4"}]],"r":[[2],[]],"s":"0.001"
+    }}}))));
+    let level = |px: &str, sz: &str| json!({"px":px,"sz":sz});
+    let rest = level("70.034", "77.84");
+    let books = given(&mut driver);
+    assert_eq!(books.len(), 3);
+    assert_eq!(
+        books[1],
+        json!({"channel":"l2Book","data":{"coin":"HYPE","time":time,"levels":[
+            [level("70.013", "0.03"), level("70.0", "1.5"), level("69.993", "9.54")],
+            [level("70.02", "3"), rest]
+        ]}})
+    );
+    assert_eq!(
+        books[2]["data"]["levels"],
+        json!([
+            [level("70.013", "0.03"), level("70.0", "1.5")],
+            [level("70.02", "4"), rest]
+        ])
+    );
+    assert!(driver.events.is_empty());
+}
+
+#[test]
+fn a_hyperliquid_book_in_doubt_is_dropped_until_the_next_snapshot() {
+    let diff = |time: i64, removed: &str| {
+        format!(r#"{{"c":"HYPE","t":{time},"l":[[],[]],"r":[[{removed}],[]]}}"#)
+    };
+    let bomb = format!("{}{}", " ".repeat(1 << 20), diff(11, ""));
+    let mut truncated = packed(&diff(11, "")).to_json();
+    truncated["data"]["c"] = json!(&truncated["data"]["c"].as_str().unwrap()[..8]);
+    for bad in [
+        packed(&diff(11, "2")),
+        packed(&diff(11, "-1")),
+        packed("[]"),
+        packed(&bomb),
+        input(truncated),
+        input(json!({"channel":"l2","data":{"c":"*"}})),
+        input(json!({"channel":"l2","data":{"c":7}})),
+        input(json!({"channel":"l2","data":{"u":{"c":"HYPE","t":11}}})),
+        input(json!({"channel":"l2","data":{}})),
+    ] {
+        let mut driver = books();
+        driver.intercept(&snapshot(10));
+        given(&mut driver);
+        assert!(driver.intercept(&bad));
+        assert!(
+            matches!(
+                driver.events.pop_front(),
+                Some(Err(ExchangeError::UpstreamRequest(_)))
+            ),
+            "{bad:?}"
+        );
+        driver.intercept(&packed(&diff(12, "")));
+        assert!(given(&mut driver).is_empty(), "{bad:?}");
+        driver.intercept(&snapshot(13));
+        driver.intercept(&packed(&diff(14, "1")));
+        assert_eq!(given(&mut driver).len(), 2);
+    }
+}
+
+#[test]
+fn a_hyperliquid_book_does_not_outlive_its_subscription() {
+    let diff = |time: i64| {
+        packed(&format!(
+            r#"{{"c":"HYPE","t":{time},"l":[[],[]],"r":[[1],[]]}}"#
+        ))
+    };
+    let mut driver = books();
+    driver.intercept(&snapshot(10));
+    given(&mut driver);
+    let old = driver.held.get_mut("HYPE").unwrap();
+    old.retiring = true;
+    old.unsubscribe_sent = true;
+    driver.intercept(&diff(11));
+    driver.intercept(&input(json!({"channel":"pong"})));
+    // Either answer ends it.
+    let ended = |driver: &mut Books, answer| {
+        driver.intercept(&input(answer));
+        assert!(matches!(
+            driver.events.pop_front(),
+            Some(Ok(LiveEvent::Unsubscribed(_)))
+        ));
+        assert!(driver.held.is_empty());
+    };
+    let request = json!({"type":"l2","c":"HYPE","s":null,"m":null});
+    ended(
+        &mut driver,
+        json!({"channel":"subscriptionResponse","data":{"method":"unsubscribe","subscription":request}}),
+    );
+    driver.intercept(&diff(12));
+
+    let mut again = held("HYPE");
+    again.retiring = true;
+    again.unsubscribe_sent = true;
+    driver.held.insert("HYPE".into(), again);
+    ended(
+        &mut driver,
+        json!({"channel":"error","data":format!("Already unsubscribed: {request}")}),
+    );
+
+    driver.held.insert("HYPE".into(), held("HYPE"));
+    driver.intercept(&diff(13));
+    assert!(given(&mut driver).is_empty() && driver.events.is_empty());
+    driver.intercept(&snapshot(14));
+    assert_eq!(given(&mut driver).len(), 1);
+}
+
+#[test]
+fn a_pong_repeats_the_books_that_did_not_change() {
+    let mut driver = books();
+    let pong = input(json!({"channel":"pong"}));
+    assert!(!driver.intercept(&pong), "stock reads it too");
+    driver.intercept(&snapshot(10));
+    let first = given(&mut driver);
+    driver.intercept(&pong);
+    assert!(given(&mut driver).is_empty(), "it was only just sent");
+    let sent = &mut driver
+        .held
+        .get_mut("HYPE")
+        .unwrap()
+        .book
+        .as_mut()
+        .unwrap()
+        .1;
+    *sent = sent.checked_sub(QUIET_BOOK * 2).unwrap();
+    driver.intercept(&pong);
+    assert_eq!(given(&mut driver), first);
 }

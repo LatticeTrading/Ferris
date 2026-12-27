@@ -1,9 +1,13 @@
+mod aster;
 mod budget;
 mod liquidations;
 
 use super::*;
 use crate::exchanges::ccxt::{
-    catalog::Catalog, live::LiveHub, owner::CatalogSnapshot, stream::prepare_live,
+    catalog::Catalog,
+    live::{LiveHub, LINGER},
+    owner::CatalogSnapshot,
+    stream::prepare_live,
 };
 use crate::realtime::{RealtimeChannel, RealtimeTopic, RealtimeUpdate};
 use ccxt::types::Market;
@@ -15,6 +19,42 @@ use tokio::{
     time::timeout,
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+#[test]
+fn only_a_missing_answer_is_a_connection_error() {
+    let convert =
+        |venue, kind, message| exchange_error(venue, ccxt::ExchangeError::new(kind, message));
+    assert!(matches!(
+        convert(Venue::Aster, "NetworkError", "error sending request"),
+        ExchangeError::UpstreamConnection(_)
+    ));
+    for (kind, message) in [
+        ("DDoSProtection", "blocked"),
+        ("ExchangeNotAvailable", "HTTP 502: "),
+        ("RequestTimeout", "HTTP 504: "),
+    ] {
+        assert!(
+            matches!(
+                convert(Venue::Bybit, kind, message),
+                ExchangeError::UpstreamRequest(_)
+            ),
+            "{kind}"
+        );
+    }
+    assert!(matches!(
+        convert(
+            Venue::Bybit,
+            "RateLimitExceeded",
+            "bybit {\"retCode\":10006}"
+        ),
+        ExchangeError::UpstreamRateLimited(_)
+    ));
+    // An API answer stock files under the same kind.
+    assert!(matches!(
+        convert(Venue::Aster, "NetworkError", "aster {\"code\":-1001}"),
+        ExchangeError::UpstreamRequest(_)
+    ));
+}
 
 async fn trade_owner_delivers_new_rows(venue: Venue) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -98,7 +138,7 @@ async fn trade_owner_delivers_new_rows(venue: Venue) {
     )
     .await
     .unwrap();
-    let hub = LiveHub::default();
+    let hub = LiveHub::new(LINGER);
     let mut subscription = hub.subscribe(prepared).await.unwrap();
     timeout(Duration::from_secs(5), registered)
         .await

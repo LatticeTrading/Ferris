@@ -10,7 +10,7 @@
 //!
 //! Upstream load is bounded four ways, because the free tier has no published
 //! rate limit and is used here by agreement with DefiLlama:
-//! - one refresh per cache key at a time, shared by every waiting caller;
+//! - one refresh per cache key at a time, shared by every caller;
 //! - a TTL per key, and a backoff after a failed refresh;
 //! - a per-minute request budget across all keys;
 //! - protocol slugs are checked against the cached protocol list first, so an
@@ -18,9 +18,8 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    future::Future,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -32,8 +31,8 @@ use axum::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, Semaphore};
-use tower_http::compression::CompressionLayer;
+
+use crate::proxy_cache::{self, Downloads, Policy, RefreshError, Snapshot};
 
 const DEFAULT_BASE_URL: &str = "https://api.llama.fi";
 const SOURCE: &str = "defillama";
@@ -45,7 +44,6 @@ const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// A failed refresh keeps serving the last good value, flagged `stale`, for at
 /// most this long. DefiLlama recomputes TVL hourly.
 const MAX_STALE: Duration = Duration::from_secs(6 * 3600);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
 /// Projected protocols kept in memory; the least recently used is dropped.
 const MAX_PROTOCOL_ENTRIES: usize = 256;
 /// Concurrent upstream downloads, so large protocols cannot pile up in memory.
@@ -139,6 +137,23 @@ pub enum DefiLlamaError {
     UpstreamData(String),
     #[error("{0}")]
     Internal(String),
+}
+
+impl RefreshError for DefiLlamaError {
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after } => *retry_after,
+            _ => None,
+        }
+    }
+
+    fn is_definitive(&self) -> bool {
+        matches!(self, Self::ProtocolNotFound(_))
+    }
+
+    fn internal(message: String) -> Self {
+        Self::Internal(message)
+    }
 }
 
 impl IntoResponse for DefiLlamaError {
@@ -458,37 +473,10 @@ fn project_protocol(slug: String, upstream: UpstreamProtocol) -> ProtocolTvl {
     }
 }
 
-struct Fetched<T> {
-    data: Arc<T>,
-    at: Instant,
-    wall_ms: u64,
-}
-
-struct Slot<T> {
-    value: Option<Fetched<T>>,
-    /// Outcome of the most recent refresh when it failed.
-    error: Option<DefiLlamaError>,
-    refresh_at: Option<Instant>,
-}
-
-impl<T> Default for Slot<T> {
-    fn default() -> Self {
-        Self {
-            value: None,
-            error: None,
-            refresh_at: None,
-        }
-    }
-}
-
-struct Snapshot<T> {
-    data: Arc<T>,
-    fetched_at: u64,
-    stale: bool,
-}
+type Slot<T> = proxy_cache::Slot<T, DefiLlamaError>;
 
 struct ProtocolEntry {
-    slot: Arc<Mutex<Slot<ProtocolTvl>>>,
+    slot: Arc<Slot<ProtocolTvl>>,
     last_used: Instant,
 }
 
@@ -496,10 +484,10 @@ struct Inner {
     client: reqwest::Client,
     base_url: reqwest::Url,
     config: DefiLlamaConfig,
-    downloads: Semaphore,
+    downloads: Downloads,
     /// Start times of the upstream requests made in the last minute.
     recent_requests: parking_lot::Mutex<VecDeque<Instant>>,
-    index: Mutex<Slot<ProtocolIndex>>,
+    index: Arc<Slot<ProtocolIndex>>,
     protocols: parking_lot::Mutex<HashMap<String, ProtocolEntry>>,
 }
 
@@ -530,75 +518,36 @@ impl DefiLlamaService {
             inner: Arc::new(Inner {
                 client,
                 base_url,
+                downloads: Downloads::new(UPSTREAM_CONCURRENCY, config.request_timeout),
                 config,
-                downloads: Semaphore::new(UPSTREAM_CONCURRENCY),
                 recent_requests: parking_lot::Mutex::new(VecDeque::new()),
-                index: Mutex::new(Slot::default()),
+                index: Arc::default(),
                 protocols: parking_lot::Mutex::new(HashMap::new()),
             }),
         })
     }
 
-    /// Returns the cached value, refreshing it first when its TTL has passed.
-    /// The slot lock is held across the refresh, so concurrent callers share
-    /// one upstream request. A failed refresh serves the previous value as
-    /// stale, except when DefiLlama says the protocol no longer exists.
-    async fn read<T>(
-        &self,
-        slot: &Mutex<Slot<T>>,
-        ttl: Duration,
-        fetch: impl Future<Output = Result<T, DefiLlamaError>>,
-    ) -> Result<Snapshot<T>, DefiLlamaError> {
-        let mut slot = slot.lock().await;
-        if slot.refresh_at.is_none_or(|at| Instant::now() >= at) {
-            match fetch.await {
-                Ok(value) => {
-                    slot.value = Some(Fetched {
-                        data: Arc::new(value),
-                        at: Instant::now(),
-                        wall_ms: now_ms(),
-                    });
-                    slot.error = None;
-                    slot.refresh_at = Some(Instant::now() + ttl);
-                }
-                Err(error) => {
-                    let backoff = self.inner.config.failure_backoff;
-                    let wait = match &error {
-                        DefiLlamaError::RateLimited {
-                            retry_after: Some(wait),
-                        } => (*wait).min(MAX_RETRY_AFTER).max(backoff),
-                        _ => backoff,
-                    };
-                    if matches!(error, DefiLlamaError::ProtocolNotFound(_)) {
-                        slot.value = None;
-                    }
-                    tracing::warn!(%error, "DefiLlama refresh failed");
-                    slot.refresh_at = Some(Instant::now() + wait);
-                    slot.error = Some(error);
-                }
-            }
-        }
-        match (&slot.value, &slot.error) {
-            (Some(value), error) if error.is_none() || value.at.elapsed() <= MAX_STALE => {
-                Ok(Snapshot {
-                    data: value.data.clone(),
-                    fetched_at: value.wall_ms,
-                    stale: error.is_some(),
-                })
-            }
-            (_, Some(error)) => Err(error.clone()),
-            (_, None) => Err(DefiLlamaError::Internal("empty DefiLlama cache".into())),
+    fn policy(&self, ttl: Duration) -> Policy {
+        Policy {
+            source: "DefiLlama",
+            ttl,
+            failure_backoff: self.inner.config.failure_backoff,
+            max_stale: MAX_STALE,
         }
     }
 
     async fn index(&self) -> Result<Snapshot<ProtocolIndex>, DefiLlamaError> {
-        let fetch = async {
-            let (status, body) = self.get(&["protocols"]).await?;
-            ensure_success(status)?;
-            parse(body, project_index).await
-        };
-        self.read(&self.inner.index, self.inner.config.protocols_ttl, fetch)
-            .await
+        let inner = &self.inner;
+        let policy = self.policy(inner.config.protocols_ttl);
+        proxy_cache::read(&inner.index, &inner.downloads, policy, "protocols", || {
+            let service = self.clone();
+            async move {
+                let (status, body) = service.get(&["protocols"]).await?;
+                ensure_success(status)?;
+                parse(body, project_index).await
+            }
+        })
+        .await
     }
 
     async fn protocol(&self, raw_slug: &str) -> Result<Snapshot<ProtocolTvl>, DefiLlamaError> {
@@ -610,21 +559,23 @@ impl DefiLlamaService {
             return Err(DefiLlamaError::ProtocolNotFound(slug));
         }
         let slot = self.protocol_slot(&slug);
-        let fetch = async {
-            let (status, body) = self.get(&["protocol", &slug]).await?;
-            // DefiLlama answers 400 "Protocol not found" for an unknown slug.
-            if matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND) {
-                return Err(DefiLlamaError::ProtocolNotFound(slug.clone()));
+        let policy = self.policy(self.inner.config.protocol_ttl);
+        proxy_cache::read(&slot, &self.inner.downloads, policy, &slug, || {
+            let (service, slug) = (self.clone(), slug.clone());
+            async move {
+                let (status, body) = service.get(&["protocol", &slug]).await?;
+                // DefiLlama answers 400 "Protocol not found" for an unknown slug.
+                if matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND) {
+                    return Err(DefiLlamaError::ProtocolNotFound(slug));
+                }
+                ensure_success(status)?;
+                parse(body, move |upstream| project_protocol(slug, upstream)).await
             }
-            ensure_success(status)?;
-            let slug = slug.clone();
-            parse(body, move |upstream| project_protocol(slug, upstream)).await
-        };
-        self.read(&slot, self.inner.config.protocol_ttl, fetch)
-            .await
+        })
+        .await
     }
 
-    fn protocol_slot(&self, slug: &str) -> Arc<Mutex<Slot<ProtocolTvl>>> {
+    fn protocol_slot(&self, slug: &str) -> Arc<Slot<ProtocolTvl>> {
         let mut entries = self.inner.protocols.lock();
         let now = Instant::now();
         if let Some(entry) = entries.get_mut(slug) {
@@ -643,7 +594,7 @@ impl DefiLlamaService {
                 entries.remove(&idle);
             }
         }
-        let slot = Arc::new(Mutex::new(Slot::default()));
+        let slot = Arc::<Slot<ProtocolTvl>>::default();
         entries.insert(
             slug.to_string(),
             ProtocolEntry {
@@ -682,12 +633,6 @@ impl DefiLlamaService {
             .map_err(|_| DefiLlamaError::Internal("DefiLlama base URL has no path".into()))?
             .pop_if_empty()
             .extend(segments);
-        let _download = self
-            .inner
-            .downloads
-            .acquire()
-            .await
-            .map_err(|_| DefiLlamaError::Internal("DefiLlama client is closed".into()))?;
         self.claim_request()?;
         let mut response = self
             .inner
@@ -717,12 +662,6 @@ impl DefiLlamaService {
         }
         Ok((status, body))
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn request_error(error: reqwest::Error) -> DefiLlamaError {
@@ -819,11 +758,11 @@ fn filter_value(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn cacheable(body: impl Serialize) -> Response {
+fn cacheable(body: impl Serialize, stale: bool) -> Response {
     let mut response = Json(body).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(CLIENT_CACHE_CONTROL),
+        proxy_cache::cache_control(CLIENT_CACHE_CONTROL, stale),
     );
     response
 }
@@ -876,14 +815,15 @@ async fn list_protocols(
             })
     };
     let matched: Vec<&ProtocolSummary> = index.data.rows.iter().filter(matches).collect();
-    Ok(cacheable(ProtocolsResponse {
+    let body = ProtocolsResponse {
         source: SOURCE,
         source_url: SITE_URL,
         fetched_at: index.fetched_at,
         stale: index.stale,
         total: matched.len(),
         protocols: matched.into_iter().take(limit).collect(),
-    }))
+    };
+    Ok(cacheable(body, index.stale))
 }
 
 async fn get_protocol(
@@ -894,7 +834,7 @@ async fn get_protocol(
     let Query(query) = query.map_err(|error| DefiLlamaError::Validation(error.body_text()))?;
     let protocol = service.protocol(&slug).await?;
     let data = &protocol.data;
-    Ok(cacheable(ProtocolResponse {
+    let body = ProtocolResponse {
         source: SOURCE,
         source_url: format!("{SITE_URL}/protocol/{}", data.info.slug),
         fetched_at: protocol.fetched_at,
@@ -905,7 +845,8 @@ async fn get_protocol(
         extra_tvls: &data.extra_tvls,
         tvl_history: &data.history,
         chain_tvl_history: query.chains.unwrap_or(false).then_some(&data.chain_history),
-    }))
+    };
+    Ok(cacheable(body, protocol.stale))
 }
 
 /// Routes carry their own state, so they merge into the main router as is.
@@ -914,7 +855,4 @@ pub fn router(service: DefiLlamaService) -> Router {
         .route("/v1/defillama/protocols", get(list_protocols))
         .route("/v1/defillama/protocol/:slug", get(get_protocol))
         .with_state(service)
-        // The full protocol list is about 3 MB of JSON and nothing in front of
-        // this server compresses.
-        .layer(CompressionLayer::new())
 }

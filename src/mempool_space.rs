@@ -9,7 +9,7 @@
 //! (and the `USD` field mempool.space puts on some block series) is dropped.
 //!
 //! Upstream load is bounded the same way as the DefiLlama proxy:
-//! - one refresh per cache key at a time, shared by every waiting caller;
+//! - one refresh per cache key at a time, shared by every caller;
 //! - a TTL per key (short for live data, long for charts), and a backoff after
 //!   a failed refresh;
 //! - a per-minute request budget across all keys;
@@ -19,9 +19,8 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    future::Future,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -33,8 +32,8 @@ use axum::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, Semaphore};
-use tower_http::compression::CompressionLayer;
+
+use crate::proxy_cache::{self, now_ms, Downloads, Policy, RefreshError, Snapshot};
 
 const DEFAULT_BASE_URL: &str = "https://mempool.space/api";
 const SOURCE: &str = "mempool.space";
@@ -45,7 +44,6 @@ const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// A failed refresh keeps serving the last good value, flagged `stale`, for at
 /// most this long.
 const MAX_STALE: Duration = Duration::from_secs(2 * 3600);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
 const UPSTREAM_CONCURRENCY: usize = 4;
 /// Fees, mempool, latest blocks, the current epoch, and 2h/24h series.
 const DEFAULT_LIVE_TTL: Duration = Duration::from_secs(30);
@@ -130,6 +128,23 @@ pub enum MempoolSpaceError {
     UpstreamData(String),
     #[error("{0}")]
     Internal(String),
+}
+
+impl RefreshError for MempoolSpaceError {
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after } => *retry_after,
+            _ => None,
+        }
+    }
+
+    fn is_definitive(&self) -> bool {
+        false
+    }
+
+    fn internal(message: String) -> Self {
+        Self::Internal(message)
+    }
 }
 
 impl IntoResponse for MempoolSpaceError {
@@ -1426,38 +1441,12 @@ fn project_pool_history(
 // Cache
 // ---------------------------------------------------------------------------
 
-struct Fetched<T> {
-    data: Arc<T>,
-    at: Instant,
-    wall_ms: u64,
-}
-
-struct Slot<T> {
-    value: Option<Fetched<T>>,
-    error: Option<MempoolSpaceError>,
-    refresh_at: Option<Instant>,
-}
-
-impl<T> Default for Slot<T> {
-    fn default() -> Self {
-        Self {
-            value: None,
-            error: None,
-            refresh_at: None,
-        }
-    }
-}
-
-struct Snapshot<T> {
-    data: Arc<T>,
-    fetched_at: u64,
-    stale: bool,
-}
+type Slot<T> = proxy_cache::Slot<T, MempoolSpaceError>;
 
 /// Slots by key. Keys come from fixed period lists or from pool slugs that
 /// are checked against the cached pool list first, so the map stays small.
 struct Keyed<T> {
-    slots: parking_lot::Mutex<HashMap<String, Arc<Mutex<Slot<T>>>>>,
+    slots: parking_lot::Mutex<HashMap<String, Arc<Slot<T>>>>,
 }
 
 impl<T> Default for Keyed<T> {
@@ -1469,7 +1458,7 @@ impl<T> Default for Keyed<T> {
 }
 
 impl<T> Keyed<T> {
-    fn slot(&self, key: &str) -> Arc<Mutex<Slot<T>>> {
+    fn slot(&self, key: &str) -> Arc<Slot<T>> {
         let mut slots = self.slots.lock();
         if let Some(slot) = slots.get(key) {
             return slot.clone();
@@ -1503,7 +1492,7 @@ struct Inner {
     client: reqwest::Client,
     base_url: reqwest::Url,
     config: MempoolSpaceConfig,
-    downloads: Semaphore,
+    downloads: Downloads,
     recent_requests: parking_lot::Mutex<VecDeque<Instant>>,
     caches: Caches,
 }
@@ -1534,8 +1523,8 @@ impl MempoolSpaceService {
             inner: Arc::new(Inner {
                 client,
                 base_url,
+                downloads: Downloads::new(UPSTREAM_CONCURRENCY, config.request_timeout),
                 config,
-                downloads: Semaphore::new(UPSTREAM_CONCURRENCY),
                 recent_requests: parking_lot::Mutex::new(VecDeque::new()),
                 caches: Caches::default(),
             }),
@@ -1549,76 +1538,36 @@ impl MempoolSpaceService {
         }
     }
 
-    /// Returns the cached value for `key`, refreshing it from `path` first
-    /// when its TTL has passed. The slot lock is held across the refresh, so
-    /// concurrent callers share one upstream request. A failed refresh serves
-    /// the previous value as stale for up to `MAX_STALE`.
+    /// Returns the cached value for `key`, refreshing it from `path` when its
+    /// TTL has passed.
     async fn load<U, T>(
         &self,
         cache: &Keyed<T>,
         key: &str,
         path: String,
         ttl: Duration,
-        project: fn(U) -> Result<T, MempoolSpaceError>,
+        project: impl FnOnce(U) -> Result<T, MempoolSpaceError> + Send + 'static,
     ) -> Result<Snapshot<T>, MempoolSpaceError>
     where
         U: DeserializeOwned + Send + 'static,
         T: Send + Sync + 'static,
     {
-        let slot = cache.slot(key);
-        let fetch = async {
-            let (status, body) = self.get(&path).await?;
-            ensure_success(status)?;
-            parse(body, project).await
+        let policy = Policy {
+            source: "mempool.space",
+            ttl,
+            failure_backoff: self.inner.config.failure_backoff,
+            max_stale: MAX_STALE,
         };
-        self.read(&slot, ttl, fetch).await
-    }
-
-    async fn read<T>(
-        &self,
-        slot: &Mutex<Slot<T>>,
-        ttl: Duration,
-        fetch: impl Future<Output = Result<T, MempoolSpaceError>>,
-    ) -> Result<Snapshot<T>, MempoolSpaceError> {
-        let mut slot = slot.lock().await;
-        if slot.refresh_at.is_none_or(|at| Instant::now() >= at) {
-            match fetch.await {
-                Ok(value) => {
-                    slot.value = Some(Fetched {
-                        data: Arc::new(value),
-                        at: Instant::now(),
-                        wall_ms: now_ms(),
-                    });
-                    slot.error = None;
-                    slot.refresh_at = Some(Instant::now() + ttl);
-                }
-                Err(error) => {
-                    let backoff = self.inner.config.failure_backoff;
-                    let wait = match &error {
-                        MempoolSpaceError::RateLimited {
-                            retry_after: Some(wait),
-                        } => (*wait).min(MAX_RETRY_AFTER).max(backoff),
-                        _ => backoff,
-                    };
-                    tracing::warn!(%error, "mempool.space refresh failed");
-                    slot.refresh_at = Some(Instant::now() + wait);
-                    slot.error = Some(error);
-                }
+        let slot = cache.slot(key);
+        proxy_cache::read(&slot, &self.inner.downloads, policy, &path, || {
+            let (service, path) = (self.clone(), path.clone());
+            async move {
+                let (status, body) = service.get(&path).await?;
+                ensure_success(status)?;
+                parse(body, project).await
             }
-        }
-        match (&slot.value, &slot.error) {
-            (Some(value), error) if error.is_none() || value.at.elapsed() <= MAX_STALE => {
-                Ok(Snapshot {
-                    data: value.data.clone(),
-                    fetched_at: value.wall_ms,
-                    stale: error.is_some(),
-                })
-            }
-            (_, Some(error)) => Err(error.clone()),
-            (_, None) => Err(MempoolSpaceError::Internal(
-                "empty mempool.space cache".into(),
-            )),
-        }
+        })
+        .await
     }
 
     async fn epoch(&self) -> Result<Snapshot<DifficultyEpoch>, MempoolSpaceError> {
@@ -1652,17 +1601,14 @@ impl MempoolSpaceService {
         window: &'static str,
         blocks: u64,
     ) -> Result<Snapshot<RewardWindow>, MempoolSpaceError> {
-        let c = &self.inner.caches;
-        let slot = c.reward_stats.slot(window);
-        let fetch = async {
-            let (status, body) = self
-                .get(&format!("v1/mining/reward-stats/{blocks}"))
-                .await?;
-            ensure_success(status)?;
-            let upstream: UpstreamRewardStats = parse(body, Ok).await?;
-            project_reward_stats(window, upstream)
-        };
-        self.read(&slot, self.inner.config.chart_ttl, fetch).await
+        self.load(
+            &self.inner.caches.reward_stats,
+            window,
+            format!("v1/mining/reward-stats/{blocks}"),
+            self.inner.config.chart_ttl,
+            move |upstream| project_reward_stats(window, upstream),
+        )
+        .await
     }
 
     async fn blocks(&self) -> Result<Snapshot<RecentBlocks>, MempoolSpaceError> {
@@ -1741,10 +1687,6 @@ impl MempoolSpaceService {
             .map_err(|_| MempoolSpaceError::Internal("mempool.space base URL has no path".into()))?
             .pop_if_empty()
             .extend(path.split('/'));
-        let _download =
-            self.inner.downloads.acquire().await.map_err(|_| {
-                MempoolSpaceError::Internal("mempool.space client is closed".into())
-            })?;
         self.claim_request()?;
         let mut response = self
             .inner
@@ -1776,12 +1718,6 @@ impl MempoolSpaceService {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
 fn request_error(error: reqwest::Error) -> MempoolSpaceError {
     MempoolSpaceError::UpstreamRequest(error.without_url().to_string())
 }
@@ -1801,7 +1737,7 @@ fn ensure_success(status: StatusCode) -> Result<(), MempoolSpaceError> {
 /// and the same runtime forwards realtime frames.
 async fn parse<U, T>(
     body: Vec<u8>,
-    project: fn(U) -> Result<T, MempoolSpaceError>,
+    project: impl FnOnce(U) -> Result<T, MempoolSpaceError> + Send + 'static,
 ) -> Result<T, MempoolSpaceError>
 where
     U: DeserializeOwned + Send + 'static,
@@ -1873,7 +1809,7 @@ fn respond<T: Serialize>(
     };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(cache_control),
+        proxy_cache::cache_control(cache_control, stale),
     );
     response
 }
@@ -2201,7 +2137,7 @@ async fn get_rewards(
     );
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(CHART_CACHE_CONTROL),
+        proxy_cache::cache_control(CHART_CACHE_CONTROL, stale),
     );
     Ok(response)
 }
@@ -2288,11 +2224,12 @@ async fn get_pool(
             project_pool_history,
         ),
     )?;
+    let stale = detail.stale || history.stale;
     let mut response = respond(
         "https://mempool.space/mining/pool",
         None,
         detail.fetched_at.min(history.fetched_at),
-        detail.stale || history.stale,
+        stale,
         &PoolBody {
             pool: &detail.data,
             hashrate_history: &history.data,
@@ -2300,7 +2237,7 @@ async fn get_pool(
     );
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(CHART_CACHE_CONTROL),
+        proxy_cache::cache_control(CHART_CACHE_CONTROL, stale),
     );
     Ok(response)
 }
@@ -2388,5 +2325,4 @@ pub fn router(service: MempoolSpaceService) -> Router {
         .route("/v1/bitcoin/mempool", get(get_mempool))
         .route("/v1/bitcoin/mempool/history", get(get_mempool_history))
         .with_state(service)
-        .layer(CompressionLayer::new())
 }

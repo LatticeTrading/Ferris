@@ -45,6 +45,18 @@ pub struct Catalog {
     ccxt_symbols: HashMap<String, usize>,
 }
 
+/// Why a symbol did not resolve. Only `Missing` can change with newer metadata.
+enum LookupError {
+    Missing(String),
+    Rejected(ExchangeError),
+}
+
+impl From<ExchangeError> for LookupError {
+    fn from(error: ExchangeError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
 impl Catalog {
     /// Convert loaded stock markets into an owned catalog.
     ///
@@ -121,13 +133,24 @@ impl Catalog {
         symbol: &str,
         params: &JsonValue,
     ) -> Result<&CatalogMarket, ExchangeError> {
+        self.lookup(symbol, params).map_err(|error| match error {
+            LookupError::Missing(message) => ExchangeError::BadSymbol(message),
+            LookupError::Rejected(error) => error,
+        })
+    }
+
+    /// Whether a well-formed selection names no loaded market, as a market
+    /// listed after this catalog was loaded does.
+    pub(super) fn lacks(&self, symbol: &str, params: &JsonValue) -> bool {
+        matches!(self.lookup(symbol, params), Err(LookupError::Missing(_)))
+    }
+
+    fn lookup(&self, symbol: &str, params: &JsonValue) -> Result<&CatalogMarket, LookupError> {
         let override_symbol =
             super::venues::dispatch!(self.venue, exchange => exchange::symbol_override(params))?;
         let symbol = override_symbol.as_deref().unwrap_or(symbol).trim();
         if symbol.is_empty() {
-            return Err(ExchangeError::BadSymbol(
-                "symbol cannot be empty".to_string(),
-            ));
+            return Err(ExchangeError::BadSymbol("symbol cannot be empty".to_string()).into());
         }
 
         let mut filter = ProductFilter::parse(params)?;
@@ -144,14 +167,15 @@ impl Catalog {
             return if filter.matches(entry) {
                 Ok(entry)
             } else {
-                Err(ExchangeError::BadSymbol(
-                    "market identity conflicts with parameters".into(),
-                ))
+                Err(
+                    ExchangeError::BadSymbol("market identity conflicts with parameters".into())
+                        .into(),
+                )
             };
         }
         filter.apply_data_default(self.venue);
         let Some(candidates) = self.aliases.get(symbol) else {
-            return Err(ExchangeError::BadSymbol(format!(
+            return Err(LookupError::Missing(format!(
                 "unknown {} symbol `{symbol}`",
                 self.venue.public_id()
             )));
@@ -163,14 +187,15 @@ impl Catalog {
             .filter(|entry| filter.matches(entry));
         match (matched.next(), matched.next()) {
             (Some(entry), None) => Ok(entry),
-            (None, _) => Err(ExchangeError::BadSymbol(format!(
+            (None, _) => Err(LookupError::Missing(format!(
                 "no {} market matches `{symbol}` with the requested parameters",
                 self.venue.public_id()
             ))),
             _ => Err(ExchangeError::BadSymbol(format!(
                 "ambiguous {} symbol `{symbol}`; use a catalog marketId or explicit product/settlement",
                 self.venue.public_id()
-            ))),
+            ))
+            .into()),
         }
     }
 

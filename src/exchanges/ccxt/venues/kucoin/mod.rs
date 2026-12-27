@@ -68,6 +68,9 @@ pub(in crate::exchanges::ccxt) fn configure(
     // 4.5.85 Dict-handle workaround used one and now waits for a second delta).
     // Stock still owns the snapshot and delta replay.
     value["options"]["watchOrderBook"] = json!({"snapshotDelay": 0});
+    // Stock (7.5) allows each core the full budget of 4,000 per 30 seconds.
+    // Snapshots, statistics polls and metadata loads share it.
+    value["rateLimit"] = json!(7.75);
     Ok(())
 }
 
@@ -128,6 +131,7 @@ pub(in crate::exchanges::ccxt) fn aliases(
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 pub(in crate::exchanges::ccxt) use super::defaults::{
     catalog_default, catalog_ttl, category, display_quote, raw_symbol, trading_metadata,
+    RATE_LIMIT_PAUSES,
 };
 
 /// KuCoin spot and perpetual display pairs share `BASE/QUOTE`, so a bare

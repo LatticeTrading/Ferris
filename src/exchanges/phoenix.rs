@@ -15,10 +15,13 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 use crate::{
-    exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    exchanges::{
+        catalog_cache::{CatalogCache, Fetched},
+        traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+    },
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
@@ -31,6 +34,7 @@ use crate::{
         RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
     },
     realtime::{
+        native::{PEER_SILENCE, PING_EVERY},
         DeliveryState, NativeRealtimeOwner, NativeSubscriptionPlan, Publication, RealtimeChannel,
         RealtimeReceiver, RealtimeSubscription, RealtimeTopic, RealtimeUpdate,
     },
@@ -40,6 +44,11 @@ const API: &str = "https://perp-api.phoenix.trade";
 const WS: &str = "wss://perp-api.phoenix.trade/v1/ws";
 const SOURCE: &str = "phoenix:v1/market/stats";
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// Prices and sizes arrive in human units, so a last good catalog only names
+/// markets; the bound keeps delistings and tick changes from going unseen.
+const CATALOG_MAX_AGE: Duration = Duration::from_secs(600);
+/// Same bound as the `stale_after_ms` of market stats.
+const OPEN_INTEREST_MAX_AGE: Duration = Duration::from_secs(90);
 const DEFAULT_LIMIT: usize = 100;
 const MAX_TRADE_LIMIT: usize = 10_000;
 const MAX_CANDLE_LIMIT: usize = 2_500;
@@ -49,7 +58,7 @@ pub struct PhoenixExchange {
     client: reqwest::Client,
     api: String,
     ws: String,
-    cache: Arc<Mutex<Option<(Instant, Arc<Vec<PhoenixMarket>>)>>>,
+    catalog: Arc<CatalogCache<Vec<PhoenixMarket>>>,
     stats_cache: Arc<Mutex<Option<(Instant, Arc<Vec<PhoenixStatsRow>>)>>>,
     mids: Arc<PhoenixMidCache>,
     live: PhoenixLiveHub,
@@ -185,7 +194,7 @@ impl PhoenixExchange {
             client,
             api,
             ws: ws.clone(),
-            cache: Arc::new(Mutex::new(None)),
+            catalog: Arc::new(CatalogCache::new(POLL_INTERVAL, CATALOG_MAX_AGE)),
             stats_cache: Arc::new(Mutex::new(None)),
             mids: Arc::new(PhoenixMidCache {
                 state: Mutex::new(MidState::default()),
@@ -237,6 +246,8 @@ impl PhoenixExchange {
         }
         drop(worker);
         loop {
+            // Created before the state check: `notify_waiters` reaches it even
+            // when the frame lands between the check and the await.
             let notified = self.mids.changed.notified();
             {
                 let state = self.mids.state.lock().await;
@@ -258,13 +269,10 @@ impl PhoenixExchange {
         }
     }
 
-    async fn markets(&self) -> Result<Arc<Vec<PhoenixMarket>>, ExchangeError> {
-        let mut cache = self.cache.lock().await;
-        if let Some((until, markets)) = cache.as_ref() {
-            if Instant::now() < *until {
-                return Ok(Arc::clone(markets));
-            }
-        }
+    async fn markets(&self) -> Result<Arc<Fetched<Vec<PhoenixMarket>>>, ExchangeError> {
+        self.catalog.get(|| self.clone().load_markets()).await
+    }
+    async fn load_markets(self) -> Result<Vec<PhoenixMarket>, ExchangeError> {
         let markets = self
             .get_json::<Vec<PhoenixMarket>>("/v1/view/exchange/markets", &[])
             .await?;
@@ -276,9 +284,11 @@ impl PhoenixExchange {
                 ));
             }
         }
-        let markets = Arc::new(markets);
-        *cache = Some((Instant::now() + POLL_INTERVAL, Arc::clone(&markets)));
         Ok(markets)
+    }
+    /// Stats publish the catalog's own open interest, so they never reuse an old one.
+    async fn current_markets(&self) -> Result<Arc<Fetched<Vec<PhoenixMarket>>>, ExchangeError> {
+        self.catalog.current(|| self.clone().load_markets()).await
     }
     async fn stats_snapshot(&self) -> Result<Arc<Vec<PhoenixStatsRow>>, ExchangeError> {
         {
@@ -289,7 +299,7 @@ impl PhoenixExchange {
                 }
             }
         }
-        let markets = self.markets().await?;
+        let markets = self.current_markets().await?;
         let rows = markets
             .iter()
             .filter(|market| active(&market.market_status))
@@ -313,19 +323,8 @@ impl PhoenixExchange {
     }
 
     async fn resolve(&self, input: &str) -> Result<PhoenixMarket, ExchangeError> {
-        let raw = input.trim();
-        let base = raw
-            .strip_suffix("/USD:USD")
-            .or_else(|| raw.strip_suffix("/USD"))
-            .unwrap_or(raw);
-        let base = base.strip_suffix("-PERP").unwrap_or(base);
-        let key = base.to_ascii_lowercase();
-        self.markets()
-            .await?
-            .iter()
-            .find(|m| m.symbol.to_ascii_lowercase() == key)
-            .cloned()
-            .ok_or_else(|| ExchangeError::BadSymbol(format!("unknown Phoenix market `{input}`")))
+        let markets = self.markets().await?;
+        find_market(&markets, input).cloned()
     }
     pub(crate) async fn subscribe_live(
         &self,
@@ -523,11 +522,70 @@ impl NativeRealtimeOwner for PhoenixExchange {
     }
 }
 
+fn find_market<'a>(
+    markets: &'a [PhoenixMarket],
+    input: &str,
+) -> Result<&'a PhoenixMarket, ExchangeError> {
+    let raw = input.trim();
+    let base = raw
+        .strip_suffix("/USD:USD")
+        .or_else(|| raw.strip_suffix("/USD"))
+        .unwrap_or(raw);
+    let base = base.strip_suffix("-PERP").unwrap_or(base);
+    let key = base.to_ascii_lowercase();
+    markets
+        .iter()
+        .find(|m| m.symbol.to_ascii_lowercase() == key)
+        .ok_or_else(|| ExchangeError::BadSymbol(format!("unknown Phoenix market `{input}`")))
+}
+
+/// Phoenix sockets live outside the native hub but die the same way.
+struct PhoenixSocket {
+    socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    ping: tokio::time::Interval,
+}
+
+impl PhoenixSocket {
+    async fn dial(ws: &str) -> Option<Self> {
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(10), connect_async(ws))
+            .await
+            .ok()?
+            .ok()?;
+        let start = tokio::time::Instant::now() + PING_EVERY;
+        Some(Self {
+            socket,
+            ping: tokio::time::interval_at(start, PING_EVERY),
+        })
+    }
+
+    async fn send(&mut self, message: Message) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), self.socket.send(message)).await,
+            Ok(Ok(()))
+        )
+    }
+
+    /// The next frame, or `None` once the socket is closed, broken or silent.
+    async fn next(&mut self) -> Option<Message> {
+        let silent = tokio::time::Instant::now() + PEER_SILENCE;
+        loop {
+            tokio::select! {
+                message = self.socket.next() => return message?.ok(),
+                _ = tokio::time::sleep_until(silent) => return None,
+                _ = self.ping.tick() => {
+                    if !self.send(Message::Ping(Vec::new())).await {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn spawn_mids_worker(cache: Arc<PhoenixMidCache>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let connection = connect_async(&cache.ws).await;
-            let Ok((mut socket, _)) = connection else {
+            let Some(mut socket) = PhoenixSocket::dial(&cache.ws).await else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
@@ -535,14 +593,10 @@ fn spawn_mids_worker(cache: Arc<PhoenixMidCache>) -> JoinHandle<()> {
                 "type": "subscribe",
                 "subscription": {"channel": "allMids"}
             });
-            if socket
-                .send(Message::Text(subscription.to_string()))
-                .await
-                .is_err()
-            {
+            if !socket.send(Message::Text(subscription.to_string())).await {
                 continue;
             }
-            while let Some(Ok(message)) = socket.next().await {
+            while let Some(message) = socket.next().await {
                 let Message::Text(text) = message else {
                     continue;
                 };
@@ -561,7 +615,7 @@ fn spawn_mids_worker(cache: Arc<PhoenixMidCache>) -> JoinHandle<()> {
                 state.received_at = Some(Instant::now());
                 state.received_wall = Some(received_wall);
                 drop(state);
-                cache.changed.notify_one();
+                cache.changed.notify_waiters();
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -595,9 +649,9 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
         }
         let connection = tokio::select! {
             _ = feed.released.notified() => return,
-            result = connect_async(&ws) => result,
+            socket = PhoenixSocket::dial(&ws) => socket,
         };
-        let Ok((mut socket, _)) = connection else {
+        let Some(mut socket) = connection else {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
@@ -609,12 +663,11 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
             }
             RealtimeChannel::Liquidations => unreachable!("rejected during preparation"),
         };
-        if socket
+        if !socket
             .send(Message::Text(
                 json!({"type":"subscribe", "subscription":subscription}).to_string(),
             ))
             .await
-            .is_err()
         {
             continue;
         }
@@ -623,7 +676,7 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
                 _ = feed.released.notified() => return,
                 message = socket.next() => message,
             };
-            let Some(Ok(message)) = message else {
+            let Some(message) = message else {
                 break;
             };
             let Message::Text(text) = message else {
@@ -658,6 +711,9 @@ async fn run_live_feed(ws: String, feed: Arc<PhoenixFeed>) {
             .load(std::sync::atomic::Ordering::Acquire)
             != 0
         {
+            let _ = feed.sender.send(Publication::new(RealtimeUpdate::Error(
+                "Phoenix websocket lost; reconnecting".into(),
+            )));
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
@@ -895,11 +951,12 @@ impl MarketDataExchange for PhoenixExchange {
         } else {
             let mut selected = Vec::with_capacity(requested.len());
             for symbol in requested {
-                selected.push(self.resolve(&symbol).await?);
+                selected.push(find_market(&markets, &symbol)?.clone());
             }
             selected
         };
         let (mids, timestamp) = self.all_mids().await?;
+        let open_interest_fresh = markets.at.elapsed() <= OPEN_INTEREST_MAX_AGE;
         let datetime =
             chrono::DateTime::from_timestamp_millis(timestamp as i64).map(|t| t.to_rfc3339());
         let mut result = Vec::with_capacity(selected.len());
@@ -908,6 +965,7 @@ impl MarketDataExchange for PhoenixExchange {
             let open_interest = market
                 .stats_snapshot
                 .as_ref()
+                .filter(|_| open_interest_fresh)
                 .and_then(|snapshot| snapshot.open_interest_base_lots.as_deref())
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|value| value.is_finite() && *value >= 0.0);
@@ -1081,7 +1139,7 @@ impl MarketStatsSource for PhoenixExchange {
         let received_at = Instant::now();
         let wall = now_millis();
         let rows = self.stats_snapshot().await?;
-        let markets = self.markets().await?;
+        let markets = self.current_markets().await?;
         let mut result = Vec::with_capacity(rows.len());
         let mut field_received_at = HashMap::new();
         for row in rows.iter() {
@@ -1497,6 +1555,97 @@ mod tests {
             HashMap::from([("BTC".into(), 100.5)])
         );
         assert!(parse_all_mids(&json!({"channel":"trades", "mids":{"BTC":1.0}})).is_none());
+    }
+
+    #[tokio::test]
+    async fn one_all_mids_frame_answers_every_waiting_caller() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws = format!("ws://{}", listener.local_addr().unwrap());
+        let (send_frame, frame_due) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.next().await.unwrap().unwrap(); // subscription
+            frame_due.await.unwrap();
+            socket
+                .send(Message::Text(
+                    json!({"channel":"allMids","mids":{"SOL":100.5}}).to_string(),
+                ))
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let exchange = PhoenixExchange::with_urls("http://127.0.0.1:1", ws).unwrap();
+        let mut callers = futures_util::future::join_all((0..20).map(|_| exchange.all_mids()));
+        // Every caller is parked before the only frame is sent.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut callers)
+                .await
+                .is_err()
+        );
+        send_frame.send(()).unwrap();
+        let results = tokio::time::timeout(Duration::from_secs(3), callers)
+            .await
+            .expect("a waiter missed the frame");
+        for result in results {
+            assert_eq!(result.unwrap().0["SOL"], 100.5);
+        }
+        exchange.shutdown_live().await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_catalog_is_shared_then_covered_by_the_last_good_one() {
+        use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let down = Arc::new(AtomicBool::new(true));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let (fail, count) = (down.clone(), requests.clone());
+        let app = Router::new().route(
+            "/v1/view/exchange/markets",
+            get(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let fail = fail.load(Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if fail {
+                        return StatusCode::TOO_MANY_REQUESTS.into_response();
+                    }
+                    Json(json!([{
+                        "symbol":"SOL","assetId":0,"marketStatus":"active","tickSize":100,
+                        "baseLotsDecimals":2,"makerFee":0.0,"takerFee":0.0,
+                        "statsSnapshot":{"openInterestBaseLots":"5"}
+                    }]))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let e = PhoenixExchange::with_urls(api, "ws://127.0.0.1:1").unwrap();
+
+        let cold = futures_util::future::join_all((0..20).map(|_| e.resolve("SOL"))).await;
+        assert!(cold.iter().all(Result::is_err));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        let later = |secs| async move {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(secs)).await;
+            tokio::time::resume();
+        };
+        down.store(false, Ordering::SeqCst);
+        later(6).await;
+        e.resolve("SOL").await.unwrap();
+        down.store(true, Ordering::SeqCst);
+        later(31).await;
+        let covered = futures_util::future::join_all((0..20).map(|_| e.resolve("SOL"))).await;
+        assert!(covered.iter().all(Result::is_ok));
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        // Old open interest is not a new observation.
+        assert!(e.current_markets().await.is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        server.abort();
     }
 
     #[test]

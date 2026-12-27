@@ -18,6 +18,7 @@ use crate::{
 
 use super::scope_error;
 
+mod l2;
 pub(in crate::exchanges::ccxt) mod rest;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;
@@ -53,6 +54,11 @@ pub(in crate::exchanges::ccxt) fn configure(
     // HIP3 market parsing needs the stock currency cache for collateral names.
     value["has"] = json!({"fetchCurrencies": true});
     value["options"]["fetchMarkets"]["hip3"]["limit"] = json!(HIP3_DEX_LIMIT);
+    // Stock paces each core as if it had the per-minute budget to itself, at
+    // costs of 2, 4 and 10 for these. Snapshots leave room for the statistics
+    // polls and metadata loads that run beside them.
+    value["api"]["public"]["post"]["info"]["byType"] =
+        json!({"l2Book": 3, "candleSnapshot": 5, "recentTrades": 15});
     let base = config.hyperliquid_base_url.trim_end_matches('/');
     let ws = if let Some(host) = base.strip_prefix("https://") {
         format!("wss://{host}/ws")
@@ -127,8 +133,8 @@ pub(in crate::exchanges::ccxt) fn identity(
 ///
 /// Perpetuals (native and HIP3 deployer-prefixed) use the catalog native name
 /// (`info.name`, e.g. `BTC` or `xyz:XYZ100`); spot uses the stock market id.
-/// These are the exact strings stock itself sends for `l2Book`,
-/// `candleSnapshot`, `recentTrades` and the Pro subscription `coin`, so request
+/// These are the exact strings stock itself sends for `l2Book` (the `l2` feed
+/// takes the same ones), `candleSnapshot`, `recentTrades` and the Pro subscription `coin`, so request
 /// construction never re-derives a handle from display text and two deployers
 /// listing the same asset stay isolated.
 pub(in crate::exchanges::ccxt) fn native_coin(
@@ -185,7 +191,7 @@ fn hyperliquid_spot_index(raw_info: &JsonValue) -> Option<String> {
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, category, data_default, display_quote, trading_metadata,
+    catalog_default, category, data_default, display_quote, trading_metadata, RATE_LIMIT_PAUSES,
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

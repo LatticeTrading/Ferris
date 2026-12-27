@@ -10,7 +10,7 @@ use crate::{
         ccxt::{
             catalog::CatalogMarket,
             stream::{
-                control::{Controlled, Incoming, Protocol, Subscription, UnsubscribeMode},
+                control::{Controlled, Protocol, UnsubscribeMode},
                 params::field,
                 LiveChannel, LiveSpec,
             },
@@ -150,35 +150,8 @@ impl Protocol for KucoinControl {
     // method discards keepAlive on a temporary Value; ws_client ignores it.
     const HEARTBEAT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(5));
 
-    fn ping(core: &mut Self::Core) -> Value {
-        core.ping(Value::Null)
-    }
-
-    fn pong(message: &Value) -> Option<String> {
-        (ccxt::value::get_value_k(message, "type").as_str() == Some("pong"))
-            .then(|| {
-                ccxt::value::get_value_k(message, "id")
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .flatten()
-    }
-
-    fn subscription(spec: &LiveSpec, _: &Value) -> Result<Subscription, ExchangeError> {
-        // KuCoin uses stock unsubscribe; this identity is never retired.
-        Ok(Subscription {
-            topic: spec.hash.clone(),
-            hash: spec.hash.clone(),
-            snapshot_required: false,
-        })
-    }
-
-    fn unsubscribe(_: &str) -> Value {
-        Value::Null
-    }
-
-    fn incoming(_: &Value) -> Incoming {
-        Incoming::Other
+    fn ping(core: &mut Self::Core) -> Option<Value> {
+        Some(core.ping(Value::Null))
     }
 
     /// KuCoin's dynamic dispatcher exposes the single-delta handler, while the

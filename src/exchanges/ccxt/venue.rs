@@ -111,7 +111,13 @@ impl ProviderConfig {
         Ok(Self { value, catalog_ttl })
     }
 
-    /// Age at which this venue's loaded metadata is reloaded on demand.
+    /// The one limit stock applies to a whole HTTP call, connecting included.
+    pub(super) fn request_timeout(&self) -> std::time::Duration {
+        let millis = self.value["timeout"].as_u64();
+        std::time::Duration::from_millis(millis.expect("validated CCXT request timeout"))
+    }
+
+    /// Age at which the next request for this venue's metadata refreshes it.
     pub(super) fn catalog_ttl(&self) -> std::time::Duration {
         self.catalog_ttl
     }
@@ -142,7 +148,7 @@ impl ProviderConfig {
 }
 
 mod provider;
-pub(super) use provider::{exchange_error, Provider};
+pub(super) use provider::{exchange_error, MarketState, Provider};
 
 #[cfg(test)]
 mod tests;

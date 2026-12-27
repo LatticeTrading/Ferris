@@ -14,7 +14,7 @@ use axum::{
 use ferris_market_data_backend::{
     config::Config,
     exchanges::{
-        ccxt::{CcxtExchange, CcxtService, Venue},
+        ccxt::{CatalogScope, CcxtExchange, CcxtService, Venue},
         registry::ExchangeRegistry,
     },
     realtime::{
@@ -53,6 +53,8 @@ struct Mock {
     ws_url: Arc<Mutex<String>>,
     stats_mode: Arc<AtomicUsize>,
     expanded_catalog: Arc<std::sync::atomic::AtomicBool>,
+    /// Contract multiplier in thousandths.
+    multiplier: Arc<AtomicUsize>,
     block_bullet: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -85,6 +87,7 @@ async fn http(State(mock): State<Mock>, uri: Uri) -> axum::response::Response {
         }]})
     } else if path == "/api/v1/contracts/active" {
         let mut rows = vec![contract()];
+        rows[0]["multiplier"] = json!(mock.multiplier.load(Ordering::SeqCst) as f64 / 1_000.0);
         if mock.expanded_catalog.load(Ordering::SeqCst) {
             let mut inverse = contract();
             inverse["symbol"] = json!("XBTUSDM");
@@ -232,6 +235,7 @@ impl Harness {
             ws_url: Arc::new(Mutex::new(format!("ws://{addr}/ws"))),
             stats_mode: Arc::default(),
             expanded_catalog: Arc::default(),
+            multiplier: Arc::new(AtomicUsize::new(1)),
             block_bullet: Arc::default(),
         };
         let app = Router::new()
@@ -265,7 +269,8 @@ impl Harness {
             nado_archive_base_url: "http://127.0.0.1:1".into(),
             nado_ws_url: "ws://127.0.0.1:1".into(),
         };
-        let service = CcxtService::start(&config).unwrap();
+        // Feeds are released as soon as their last viewer leaves.
+        let service = CcxtService::start_with_linger(&config, Duration::ZERO).unwrap();
         let realtime = RealtimeService::new(service.clone());
         let mut registry = ExchangeRegistry::new();
         registry.register(Arc::new(CcxtExchange::new(Venue::Kucoin, service.clone())));

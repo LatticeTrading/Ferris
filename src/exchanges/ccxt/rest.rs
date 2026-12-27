@@ -32,12 +32,14 @@ pub(super) enum Operation {
     Book,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum SnapshotRequest {
     Trades(FetchTradesParams),
     Ohlcv(FetchOhlcvParams),
     Book(FetchOrderBookParams),
 }
 
+#[derive(Clone)]
 pub(super) enum SnapshotResponse {
     Trades(Vec<CcxtTrade>),
     Ohlcv(Vec<CcxtOhlcv>),
@@ -45,7 +47,7 @@ pub(super) enum SnapshotResponse {
 }
 
 impl SnapshotRequest {
-    fn operation(&self) -> Operation {
+    pub(super) fn operation(&self) -> Operation {
         match self {
             Self::Trades(_) => Operation::Trades,
             Self::Ohlcv(_) => Operation::Ohlcv,
@@ -53,11 +55,37 @@ impl SnapshotRequest {
         }
     }
 
-    fn params(&self) -> &JsonValue {
+    pub(super) fn symbol(&self) -> &str {
+        match self {
+            Self::Trades(request) => &request.symbol,
+            Self::Ohlcv(request) => &request.symbol,
+            Self::Book(request) => &request.symbol,
+        }
+    }
+
+    pub(super) fn params(&self) -> &JsonValue {
         match self {
             Self::Trades(request) => &request.params,
             Self::Ohlcv(request) => &request.params,
             Self::Book(request) => &request.params,
+        }
+    }
+
+    /// Stock's limiter may keep the next request waiting for several seconds
+    /// after one of these (Aster and Binance charge by the number of rows).
+    pub(super) fn is_large(&self) -> bool {
+        match self {
+            Self::Trades(_) => false,
+            Self::Ohlcv(request) => request.limit.is_some_and(|limit| limit >= 500),
+            Self::Book(request) => request
+                .limit
+                .map(|limit| limit as u64)
+                .or_else(|| {
+                    integer_param(&request.params, &["levels", "depth", "limit"])
+                        .ok()
+                        .flatten()
+                })
+                .is_some_and(|limit| limit > 100),
         }
     }
 
@@ -159,7 +187,7 @@ pub(super) async fn fetch_snapshot(
     provider: &mut Provider,
     catalog: &Catalog,
     catalog_timestamp: u64,
-    request: SnapshotRequest,
+    request: &SnapshotRequest,
 ) -> Result<SnapshotResponse, ExchangeError> {
     match request {
         SnapshotRequest::Trades(request) => {

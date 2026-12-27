@@ -29,7 +29,7 @@ fn snapshot(generation: u64, ids: &[u64]) -> Arc<CatalogSnapshot> {
     })
 }
 
-fn config() -> Config {
+pub(in crate::exchanges::ccxt) fn config() -> Config {
     Config {
         host: "127.0.0.1".into(),
         port: 0,
@@ -57,7 +57,7 @@ fn config() -> Config {
     }
 }
 
-pub(super) fn provider_config(venue: Venue) -> ProviderConfig {
+pub(in crate::exchanges::ccxt) fn provider_config(venue: Venue) -> ProviderConfig {
     ProviderConfig::new(venue, &config()).unwrap()
 }
 

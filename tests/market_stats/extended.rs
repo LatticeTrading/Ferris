@@ -413,8 +413,12 @@ async fn extended_numeric_members_preserve_null_zero_and_invalid_boundaries() {
 #[tokio::test]
 async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     let (mock, upstream, up_stop, up_task) = server().await;
+    let service = super::ccxt_service(super::Venue::Extended, &upstream, 2_000);
     let source: Arc<dyn ferris_market_data_backend::exchanges::traits::MarketDataExchange> =
-        super::ccxt_stats_exchange(super::Venue::Extended, &upstream, 2_000);
+        Arc::new(super::CcxtExchange::new(
+            super::Venue::Extended,
+            service.clone(),
+        ));
     let (base, state, stop, task) = super::backend(source).await;
     let client = reqwest::Client::new();
     let btc = id("BTC-USD");
@@ -476,6 +480,10 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     let retained = selected.markets[&btc]["fields"]["volume24h"].clone();
     let receipt = retained["receivedTimestamp"].clone();
     mock.markets.write().await.status = StatusCode::BAD_GATEWAY;
+    super::reload_catalog(&service, super::Venue::Extended)
+        .await
+        .err()
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(31)).await;
     let failed = super::ws_delta(&mut all_socket, &mut all).await;
     super::ws_delta(&mut selected_socket, &mut selected).await;
@@ -498,6 +506,9 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
 
     // Recovery and an authoritative removal.
     mock.markets(markets()).await;
+    super::reload_catalog(&service, super::Venue::Extended)
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(31)).await;
     super::ws_delta(&mut all_socket, &mut all).await;
     super::ws_delta(&mut selected_socket, &mut selected).await;
@@ -507,6 +518,9 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
         "available"
     );
     mock.markets(vec![market("ALT-USD", "ALT", "USD")]).await;
+    super::reload_catalog(&service, super::Venue::Extended)
+        .await
+        .unwrap();
     super::after_receipt(&all.markets[&id("ALT-USD")]["fields"]["funding"]["receivedTimestamp"])
         .await;
     tokio::time::sleep(Duration::from_secs(31)).await;

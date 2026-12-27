@@ -11,9 +11,21 @@
 //! opaque catalog marketIds, client-side window filtering, missing values and
 //! the supported depth/limit boundaries.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
-use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+use axum::{
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::post,
+    Json, Router,
+};
 use ferris_market_data_backend::{
     config::Config,
     exchanges::{
@@ -158,6 +170,7 @@ fn candles(coin: &str) -> Value {
 fn book(coin: &str) -> Value {
     let bid = match coin {
         "BTC" => 60000.0,
+        "NEW" => 3.0,
         "abc:BTC" => 100.0,
         "xyz:BTC" => 200.0,
         "@1" => 5.0,
@@ -176,19 +189,46 @@ fn book(coin: &str) -> Value {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    Refuse,
+    Hang,
+}
+
 #[derive(Clone, Default)]
 struct Mock {
     calls: Arc<Mutex<Vec<Value>>>,
+    /// Fault answered to every request of one kind.
+    fault: Arc<Mutex<Option<(&'static str, Fault)>>>,
+    /// Serve one deployer instead of all, which makes a load short.
+    one_deployer: bool,
+    /// List `NEW` on the primary DEX.
+    listed: Arc<AtomicBool>,
 }
 
-async fn info(State(mock): State<Mock>, Json(request): Json<Value>) -> Json<Value> {
+async fn info(State(mock): State<Mock>, Json(request): Json<Value>) -> Response {
     mock.calls.lock().await.push(request.clone());
     let kind = request["type"].as_str().unwrap_or_default();
+    let fault = *mock.fault.lock().await;
+    match fault {
+        Some((faulted, Fault::Refuse)) if faulted == kind => {
+            return StatusCode::TOO_MANY_REQUESTS.into_response()
+        }
+        Some((faulted, Fault::Hang)) if faulted == kind => std::future::pending().await,
+        _ => {}
+    }
     let body = match kind {
         "spotMeta" => spot_meta(),
         "spotMetaAndAssetCtxs" => json!([spot_meta(), [ctx("0.1"), ctx("0.2")]]),
+        "perpDexs" if mock.one_deployer => json!([null, {"name": "xyz"}]),
         "perpDexs" => perp_dexs(),
         "metaAndAssetCtxs" => match request["dex"].as_str() {
+            None if mock.listed.load(Ordering::Relaxed) => {
+                let mut meta = primary_meta();
+                let universe = meta["universe"].as_array_mut().unwrap();
+                universe.push(json!({"name": "NEW", "szDecimals": 1}));
+                json!([meta, [ctx("60000"), ctx("1"), ctx("3")]])
+            }
             None => json!([primary_meta(), [ctx("60000"), ctx("1")]]),
             Some(dex) => json!([dex_meta(dex), [ctx("100")]]),
         },
@@ -197,7 +237,7 @@ async fn info(State(mock): State<Mock>, Json(request): Json<Value>) -> Json<Valu
         "l2Book" => book(request["coin"].as_str().unwrap_or_default()),
         other => panic!("unexpected Hyperliquid info request `{other}`: {request}"),
     };
-    Json(body)
+    Json(body).into_response()
 }
 
 struct Harness {
@@ -213,7 +253,10 @@ impl Harness {
     }
 
     async fn start_with_catalog_ttl(hyperliquid_catalog_ttl_ms: u64) -> Self {
-        let mock = Mock::default();
+        Self::start_with(Mock::default(), hyperliquid_catalog_ttl_ms).await
+    }
+
+    async fn start_with(mock: Mock, hyperliquid_catalog_ttl_ms: u64) -> Self {
         let upstream = Router::new()
             .route("/info", post(info))
             .with_state(mock.clone());
@@ -300,6 +343,16 @@ impl Harness {
             .filter(|call| call["type"] == kind)
             .cloned()
             .collect()
+    }
+
+    async fn wait_calls(&self, kind: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.calls(kind).await.len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("fewer than {count} `{kind}` requests"));
     }
 
     async fn stop(self) {
@@ -819,7 +872,7 @@ async fn hyperliquid_books_route_primary_hip3_and_spot_with_depth_bounds() {
 /// One catalog load asks `perpDexs` exactly once, so its call count is the
 /// number of metadata loads the owner performed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn hyperliquid_catalog_is_reloaded_only_after_its_configured_ttl() {
+async fn hyperliquid_catalog_is_refreshed_only_after_its_configured_ttl() {
     let book = json!({"symbol": "BTC/USDC:USDC", "limit": 1});
 
     // Within the TTL every snapshot reuses the loaded metadata.
@@ -837,16 +890,117 @@ async fn hyperliquid_catalog_is_reloaded_only_after_its_configured_ttl() {
     assert_eq!(h.calls("l2Book").await.len(), 2);
     h.stop().await;
 
-    // Once it has expired, the next snapshot reloads it on demand, once.
+    // Once it has expired, the next snapshot starts one refresh behind itself.
     let h = Harness::start_with_catalog_ttl(500).await;
     h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
     assert_eq!(h.calls("perpDexs").await.len(), 1);
     tokio::time::sleep(Duration::from_millis(700)).await;
     h.post("fetchOrderBook", book, StatusCode::OK).await;
-    assert_eq!(
-        h.calls("perpDexs").await.len(),
-        2,
-        "expired metadata must be reloaded by the next request"
+    h.wait_calls("perpDexs", 2).await;
+    h.stop().await;
+}
+
+const SHORT_TTL: u64 = 300;
+
+fn short_load() -> Mock {
+    Mock {
+        one_deployer: true,
+        ..Mock::default()
+    }
+}
+
+/// Books must come from the catalog in memory while its refresh gets nowhere,
+/// and a failed refresh must not be repeated by the requests that follow it.
+/// Every load starts with one Ferris `spotMeta`, so that is what is faulted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_books_are_served_while_the_catalog_refresh_hangs_or_fails() {
+    let book = json!({"symbol": "BTC/USDC:USDC", "limit": 1});
+    for fault in [Fault::Hang, Fault::Refuse] {
+        let h = Harness::start_with(short_load(), SHORT_TTL).await;
+        let before = h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+        *h.mock.fault.lock().await = Some(("spotMeta", fault));
+        let loaded = h.calls("spotMeta").await.len();
+        tokio::time::sleep(Duration::from_millis(SHORT_TTL)).await;
+        for _ in 0..3 {
+            // Below the 2 s upstream timeout: nothing waited for the hang.
+            let after = tokio::time::timeout(
+                Duration::from_millis(1_500),
+                h.post("fetchOrderBook", book.clone(), StatusCode::OK),
+            )
+            .await
+            .expect("a book must not wait for metadata");
+            assert_eq!(after, before);
+        }
+        h.wait_calls("spotMeta", loaded + 1).await;
+        if fault == Fault::Refuse {
+            h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+            assert_eq!(h.calls("spotMeta").await.len(), loaded + 1);
+            // The catalog endpoint is about metadata itself: it reports the
+            // failure instead of presenting expired rows as current.
+            h.post("fetchMarkets", json!({}), StatusCode::BAD_GATEWAY)
+                .await;
+            *h.mock.fault.lock().await = None;
+            h.post("fetchMarkets", json!({}), StatusCode::OK).await;
+        }
+        h.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_failed_data_call_does_not_reload_metadata() {
+    let h = Harness::start_with(short_load(), 600_000).await;
+    let book = json!({"symbol": "BTC/USDC:USDC", "limit": 1});
+    h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+    let loaded = h.calls("spotMeta").await.len();
+    for fault in [Fault::Refuse, Fault::Hang] {
+        *h.mock.fault.lock().await = Some(("l2Book", fault));
+        h.post("fetchOrderBook", book.clone(), StatusCode::BAD_GATEWAY)
+            .await;
+        *h.mock.fault.lock().await = None;
+        h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+    }
+    assert_eq!(h.calls("spotMeta").await.len(), loaded);
+    assert_eq!(h.calls("l2Book").await.len(), 5);
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_unknown_symbol_waits_for_one_refresh_of_an_old_catalog() {
+    // Long enough for the requests below, short enough to wait for once.
+    let h = Harness::start_with(short_load(), 2_000).await;
+    let listing = json!({"symbol": "NEW/USDC:USDC", "limit": 1});
+    h.post("fetchOrderBook", listing.clone(), StatusCode::BAD_REQUEST)
+        .await;
+    h.mock.listed.store(true, Ordering::Relaxed);
+    h.post("fetchOrderBook", listing.clone(), StatusCode::BAD_REQUEST)
+        .await;
+    assert_eq!(h.calls("perpDexs").await.len(), 1);
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (first, second) = tokio::join!(
+        h.post("fetchOrderBook", listing.clone(), StatusCode::OK),
+        h.post("fetchOrderBook", listing, StatusCode::OK)
     );
+    assert_eq!(first["symbol"], "NEW/USDC:USDC");
+    assert_eq!(first, second);
+    assert_eq!(h.calls("perpDexs").await.len(), 2);
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_shutdown_cancels_a_background_refresh() {
+    let h = Harness::start_with(short_load(), SHORT_TTL).await;
+    let book = json!({"symbol": "BTC/USDC:USDC", "limit": 1});
+    h.post("fetchOrderBook", book.clone(), StatusCode::OK).await;
+    let loaded = h.calls("spotMeta").await.len();
+    *h.mock.fault.lock().await = Some(("spotMeta", Fault::Hang));
+    tokio::time::sleep(Duration::from_millis(SHORT_TTL)).await;
+    h.post("fetchOrderBook", book, StatusCode::OK).await;
+    h.wait_calls("spotMeta", loaded + 1).await;
+    // Well below the 2 s the held request would otherwise take.
+    tokio::time::timeout(Duration::from_secs(1), h.service.shutdown())
+        .await
+        .expect("shutdown must not wait for the refresh")
+        .unwrap();
     h.stop().await;
 }
