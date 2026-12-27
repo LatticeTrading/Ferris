@@ -13,6 +13,8 @@
 //!   `RECORDER_PATH`.
 //! - With neither, there is no file and no job.
 //!
+//! The minute rounds that fill it are in [`rounds`].
+//!
 //! Nothing here stops the server: a folder that cannot be used is logged, and
 //! the recorder is off.
 
@@ -38,6 +40,7 @@ mod live;
 mod log;
 mod market;
 pub mod read;
+pub mod rounds;
 mod routes;
 pub mod store;
 #[cfg(test)]

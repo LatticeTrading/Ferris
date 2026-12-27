@@ -6,9 +6,12 @@ use std::{collections::HashMap, sync::Arc};
 use rusqlite::{params, Connection, Row};
 
 use super::{Reading, RoundRow};
-use crate::models::{
-    MarketStatsField, MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow,
-    MarketStatsValue, UnifiedMarketType,
+use crate::{
+    coins::{self, CoinOf},
+    models::{
+        AssetClass, MarketStatsField, MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow,
+        MarketStatsValue, UnifiedMarketType,
+    },
 };
 
 /// What a stored amount counts. It is kept as it was received and converted
@@ -41,6 +44,8 @@ pub struct Identity {
     pub base: String,
     pub quote: String,
     pub settle: Option<String>,
+    /// Decides the coin only; it is not stored.
+    pub asset_class: Option<AssetClass>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,30 +90,16 @@ fn own_coin(coin: &str, identity: &Identity) -> String {
     }
 }
 
+/// A coin's key without the mark that tells it from a namesake.
+fn ticker(coin: &str) -> &str {
+    let coin = coin.split('@').next().unwrap_or(coin);
+    coin.strip_suffix(".stock").unwrap_or(coin)
+}
+
 /// Whether `stored` is a key the price check gave a market of `coin`.
 fn is_own_coin(stored: &str, coin: &str, identity: &Identity) -> bool {
     let own = own_coin(coin, identity);
     stored == own || stored == own_coin(&own, identity)
-}
-
-/// The coin of a market and how many of it one unit is.
-pub(super) fn coin_of(identity: &Identity) -> (String, f64) {
-    // Native ids keep what `base` loses: `kPEPE`, and a builder's `xyz:`.
-    let name = match identity.exchange.as_str() {
-        "hyperliquid" => identity.native_id.rsplit(':').next().unwrap_or(""),
-        _ => identity.base.as_str(),
-    };
-    if let Some(rest) = name.strip_prefix('k') {
-        if rest.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return (rest.into(), 1_000.0);
-        }
-    }
-    for (units, count) in [("1000000", 1e6), ("10000", 1e4), ("1000", 1e3)] {
-        if let Some(rest) = name.strip_prefix(units) {
-            return (rest.into(), count);
-        }
-    }
-    (name.into(), 1.0)
 }
 
 const DOLLARS: [&str; 4] = ["USD", "USDT", "USDC", "USDT0"];
@@ -248,6 +239,7 @@ impl RoundRow {
                 base: market.base.clone(),
                 quote: market.quote.clone(),
                 settle: ids.settle.clone(),
+                asset_class: market.asset_class,
             },
             // Statistics count one side. For KuCoin that could not be settled:
             // neither its documentation nor its numbers say.
@@ -360,6 +352,7 @@ fn market(row: &Row) -> rusqlite::Result<Market> {
             base: row.get(6)?,
             quote: row.get(7)?,
             settle: row.get(8)?,
+            asset_class: None,
         },
         coin: row.get(9)?,
         coin_units: row.get(10)?,
@@ -431,14 +424,33 @@ pub(super) fn described(
     next_id: u32,
     at: i64,
 ) -> Option<Market> {
-    let (coin, coin_units) = coin_of(&row.identity);
+    let identity = Identity {
+        asset_class: None,
+        ..row.identity.clone()
+    };
+    let CoinOf {
+        coin,
+        units: coin_units,
+    } = coins::of(
+        &identity.exchange,
+        &identity.native_id,
+        &identity.base,
+        row.identity.asset_class,
+    );
     let unit = |amount: &Option<Amount>, stored: Option<Unit>, preferred| {
         stored.or_else(|| Some(amount.as_ref()?.pick(None, preferred)?.0))
     };
     let market = Market {
         id: known.map_or(next_id, |known| known.id),
         coin: match known {
-            Some(known) if is_own_coin(&known.coin, &coin, &row.identity) => known.coin.clone(),
+            Some(known) if is_own_coin(&known.coin, &coin, &identity) => known.coin.clone(),
+            // The exchange named the class before and does not this time: the
+            // market did not become another one.
+            Some(known)
+                if row.identity.asset_class.is_none() && ticker(&known.coin) == ticker(&coin) =>
+            {
+                known.coin.clone()
+            }
             _ => coin,
         },
         coin_units,
@@ -457,7 +469,7 @@ pub(super) fn described(
             _ => row.oi_sides,
         },
         first_seen: known.map_or(at, |known| known.first_seen),
-        identity: row.identity.clone(),
+        identity,
     };
     (known != Some(&market)).then_some(market)
 }

@@ -69,6 +69,7 @@ fn row(exchange: &str, base: &str, mark: f64, coins: f64, received_at: i64) -> R
             base: base.into(),
             quote: "USDT".into(),
             settle: Some("USDT".into()),
+            asset_class: None,
         },
         oi_sides: Sides::One,
         open_interest: Some(Amount {

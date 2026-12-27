@@ -74,6 +74,11 @@ impl AppState {
         }
     }
 
+    /// What viewers' statistics are read from.
+    pub fn market_stats(&self) -> &MarketStatsCoordinator {
+        &self.market_stats
+    }
+
     pub async fn shutdown_market_stats(&self) {
         self.market_stats.shutdown().await;
     }

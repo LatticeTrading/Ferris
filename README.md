@@ -736,7 +736,7 @@ Default statistics enumerate active USDⓈ-M perpetuals. Explicit `category: "in
 
 **Open interest of options requires selected `marketIds`** (up to 100 inputs). An all-market request for options containing `openInterest` returns HTTP 400 / `VALIDATION_ERROR`; a WS command returns the corresponding error frame. Overlapping HTTP/WS selections share one per-market stock `fetchOpenInterest` observation and polling deadline. Inactive selections do not issue an OI call.
 
-Stock `fetchTickers`, `fetchFundingRates`, and `fetchFundingIntervals` supply last/volume and perpetual funding/mark/index. Options use `fetchMarkPrices` for mark and stock implicit `eapiPublicGetIndex`, shared once per catalog underlying, for index. Ticker `exercisePrice` becomes a settlement estimate near expiry and is not used as index. Funding retains its raw decimal string, `currentUnclassified` kind, `decimalFraction` unit, and positive native `nextFundingTime`. The funding-interval endpoint reports exceptions; a market without qualified interval metadata keeps null intervals/equivalents, not an assumed eight hours. Last-settled funding and funding history are unsupported.
+Stock `fetchTickers`, `fetchFundingRates`, and `fetchFundingIntervals` supply last/volume and perpetual funding/mark/index. Options use `fetchMarkPrices` for mark and stock implicit `eapiPublicGetIndex`, shared once per catalog underlying, for index. Ticker `exercisePrice` becomes a settlement estimate near expiry and is not used as index. Funding retains its raw decimal string, `currentUnclassified` kind, `decimalFraction` unit, and positive native `nextFundingTime`. The interval of a USD-M market comes from the funding-interval endpoint, which lists every perpetual; one it leaves out keeps null intervals/equivalents. COIN-M lists only contracts whose interval was changed, so a perpetual missing there settles every eight hours. If the list cannot be read, intervals and equivalents are null. Last-settled funding and funding history are unsupported.
 
 Bulk acquisition polls every 30 seconds; each observation expires after 90 seconds. Catalog metadata is shared with the other CCXT endpoints. `BINANCE_BASE_URL` defaults to `https://fapi.binance.com`; a custom gateway must serve every requested product's stock path. See the [numeric unit table](#numeric-statistics-units) before interpreting derivative amounts.
 
@@ -1621,6 +1621,8 @@ Ferris can keep the past of every perpetual and dated future: open interest, mar
 | both | Rounds, totals and markets come from `RECORDER_READ`. The jobs named in `RECORDER_JOBS` write their own tables to `RECORDER_PATH`. |
 | `RECORDER_JOBS=<names>` | The jobs that may run, comma-separated (default: all): `rounds`, `past`, `funding`, `ratios`, `books`, `closes`, `liquidations`, `apps`, `network`. An unknown name stops the start. |
 
+Each exchange has its place in the first 40 seconds of every minute. Its round takes what a viewer's statistics poll brought in the 45 seconds before, or else asks the exchange itself, as one poll does; it never counts as a viewer. Lighter and Hyperliquid send their values over a socket that stays open, so they cost no requests. Open interest on Binance and Aster comes from the sweep described under `/v1/fetchMarketStats`, which then runs all the time: 60 seconds apart for Binance's 80 largest markets, 5 minutes for the others. Binance COIN-M is asked every 5 minutes. A value is stored once, in the minute of the first round after it was received, so a figure that has not been read again leaves its minute empty. An exchange that refuses a request for its rate is asked half as often for an hour. A failed round leaves only that exchange's minute empty.
+
 The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
@@ -1778,6 +1780,7 @@ Defaults:
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
+- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. So far the recorder skips an exchange named here)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)
