@@ -2050,7 +2050,7 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | Parameter | Meaning |
 |---|---|
 | `exchange`, `marketId` | As `fetchMarkets` gives them. |
-| `metric` | `funding`, `openInterest`, `premium`, `liquidations`. `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions` and `marginPositions` are known names that answer `501` so far. |
+| `metric` | `funding`, `openInterest`, `premium`, `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions`, `marginPositions`, `liquidations`. |
 | `interval` | `5m`, `15m`, `1h`, `4h` or `1d`. Required, except for `funding`, which refuses it. |
 | `until` | ms, exclusive. Default: now. |
 | `limit` | 1 to 1,500, default 500. |
@@ -2079,6 +2079,8 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | `funding` | `ratePercent`, `intervalMs`, `annualizedPercent` | What was settled at that time, percent of the position, positive when longs pay. The interval is the time since the settlement before, `null` for the first one; the rate a year is simple. |
 | `openInterest` | `amount`, `value` | One side, in the base, and in the quote. An exchange that gives only one of them leaves the other `null`. |
 | `premium` | `premiumPercent` | `method` says over what: `mark` is the mark price over the index, as in the statistics; `markOverSpot` the mark over the spot price (Bitfinex, Phoenix); `impact` the price of a larger order over the oracle's, averaged over the hour (Hyperliquid). |
+| `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions` | `longPercent` | The share that is long; short is 100 less it. Of all accounts, of the exchange's top accounts, and of the positions of those. |
+| `marginPositions` | `long`, `short` | Open on margin in a spot pair, in the base. |
 | `liquidations` | `long`, `short`, `total`, `count` | What was closed by force in the bucket, in the quote: longs, shorts, both. Read from what [`GET /v1/liquidations`](#get-v1liquidations) stores: Binance USD-M and Bybit since the recorder's first day, Bitfinex since 2019-07-28, Nado since 2025-11-17 (at `5m` and `15m` since the recorder's first day). A bucket without liquidations is 0. One in which the recorder was not reading is `null`, or has what was seen in the rest of it and makes `partial` true. `partial` is always true for Binance, which leaves some out. `long`, `short` and `count` are `null` on Nado. |
 
 | Exchange | Funding since | Open interest | Premium |
@@ -2097,7 +2099,13 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | TxFlow | the recorder | the recorder | the recorder |
 | Variational | the recorder | the recorder | none |
 
-A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Those of Variational and TxFlow are read from the table the job `funding` of the [recorder](#recorder) fills, each with the interval the market had then; without that job they are empty and `stale`. Variational's swaps (`…-SWAP`) answer `501`: they pay at 17:00 New York time from Monday to Friday, and Ferris stores no payments of them. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
+| Exchange | Long/short ratios | Margin positions |
+|---|---|---|
+| Binance | all three: 30 days, then what the recorder's job `ratios` kept. COIN-M counts all contracts of a pair together | none |
+| Bybit | all accounts, since 2020-08-04; none for its contracts in USDC | none |
+| Bitfinex | none | spot pairs: `1h` and longer since 2021-02-22, `5m` and `15m` since 2016-11-06, 20 days a request |
+
+The others publish neither and answer `501`. A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Those of Variational and TxFlow are read from the table the job `funding` of the [recorder](#recorder) fills, each with the interval the market had then; without that job they are empty and `stale`. Variational's swaps (`…-SWAP`) answer `501`: they pay at 17:00 New York time from Monday to Friday, and Ferris stores no payments of them. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
 
 A page whose last bucket has ended is kept for 24 hours, the newest one until its next bucket, 60 seconds at least, and only 60 seconds if it holds the running bucket; at most 2,000 pages in all. Each exchange gets at most a fifth of its published limit from this route. Binance's `/futures/data` shares the budget of the recorder, and Hyperliquid's requests are refused only while all of `HYPERLIQUID_WEIGHT` is spent. A refusal by Ferris's own limits is not kept: the next request tries again.
 
@@ -2236,6 +2244,8 @@ A day's file also holds what other modules keep of that day and cannot fetch aga
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
 Each value stands at the time it was true. When a longer interval than a minute is read, one from before recording is the end of the bucket before its mark, as it is in the exchange's own history. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+
+**Binance's long/short ratios** (job `ratios`). Binance drops them after 30 days, so each of the three series of every contract is fetched once a day, at 5 minutes, into the table `long_short`. The first start takes the 30 days there are: about 45,000 requests at 40 a minute, 19 hours, the oldest days of all markets first. It waits while the job `past` fetches from Binance, because both have the same limit. What an answer lacks is asked for once more a day later. A server that was down for less than 30 days misses nothing.
 
 **Daily closes** (job `closes`). 1,000 daily closes of every dollar perpetual of a coin on Binance USD-M, Bybit and Hyperliquid itself, for the series `market.breadth-…`; and for each exchange somebody asked `GET /v1/correlations` about in the last 7 days, 366 of its 150 most traded perpetuals, which go first. All fetched through `fetchOHLCV`: once, and from then on the new day at 00:10 UTC. New listings are looked for every hour. One request at a time and at most 5 a second: Binance 96 a minute for 1,000 closes each (a fifth of its limit, about 9 minutes for all), Bitfinex 6 a minute, Lighter 12, Nado and Phoenix 24, TxFlow 60, Apex 120, Extended 200. Hyperliquid's come out of what its weight leaves for one-time loads, about 19 minutes for 150 markets of 366 closes and 90 for all of 1,000. The backups leave them out.
 
@@ -2734,7 +2744,7 @@ Defaults:
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
 - `TREASURY_BASE_URL` (default: `https://home.treasury.gov`; the US Treasury's yield curves, for the `us.yield.*`, `us.real-yield.*`, `us.spread.*` and `us.breakeven.10y` series of `/v1/series`)
-- `NEWYORKFED_BASE_URL` (default: `https://markets.newyorkfed.org`), `FISCALDATA_BASE_URL` (default: `https://api.fiscaldata.treasury.gov/services/api/fiscal_service`) and `FEDERALRESERVE_BASE_URL` (default: `https://www.federalreserve.gov`): the Fed's rates and reverse repo, the Treasury's account, and the Fed's balance sheet and broad dollar index, for the other `us.*` series of `/v1/series`
+- `NEWYORKFED_BASE_URL` (default: `https://markets.newyorkfed.org`), `FISCALDATA_BASE_URL` (default: `https://api.fiscaldata.treasury.gov/services/api/fiscal_service`) and `FEDERALRESERVE_BASE_URL` (default: `https://www.federalreserve.gov`): the Fed's rates and reverse repo, the Treasury's account, and the Fed's balance sheet and broad dollar index, for the other `us.*` series of `/v1/series`. The last also has the Fed's [events](#events)
 - `CFTC_BASE_URL` (default: `https://publicreporting.cftc.gov`; who holds CME's bitcoin and ether futures, for the `asset.btc.cme-*` and `asset.eth.cme-*` series of `/v1/series`)
 - `DERIBIT_BASE_URL` (default: `https://www.deribit.com/api/v2`; options and volatility. Those of Bybit use `BYBIT_BASE_URL`, those of Binance `https://eapi.binance.com` unless `BINANCE_BASE_URL` names a gateway)
 - `GECKOTERMINAL_BASE_URL` (default: `https://api.geckoterminal.com/api/v2`)
@@ -2751,7 +2761,7 @@ Defaults:
 - `ETHBEAT_BASE_URL` (default: `https://api.ethbeat.org/v1`; value secured by layer 2s and their transactions in `/v1/series`)
 - `EVENTS` (default: unset; `1` reads the sources of [events](#events) and the [status of exchanges](#get-v1exchange-status))
 - `NOTICES_OFF` (default: empty; exchanges whose notices are left out of the events, by id and separated by commas, such as `bybit,kucoin`)
-- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`; the sources of [events](#events))
+- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`; sources of [events](#events))
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)

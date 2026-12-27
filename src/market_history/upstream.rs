@@ -14,7 +14,7 @@ use super::{join::Row, HistoryError};
 use crate::{
     config::Config,
     exchanges::{
-        budget::{Budget, BINANCE_FUTURES_DATA},
+        budget::{is_refusal, Budget, BINANCE_FUTURES_DATA},
         phoenix,
     },
     hyperliquid::{self, budget::Refused},
@@ -185,7 +185,7 @@ impl Upstream {
             ours: false,
         };
         let (status, wait, text) = self.send(name, request).await?;
-        if matches!(status, 403 | 418 | 429) || (status >= 400 && text.contains("ratelimit")) {
+        if is_refusal(status, &text) {
             return Err(refused(wait));
         }
         budget.answered();

@@ -57,6 +57,7 @@ mod premium;
 mod settled;
 pub(crate) mod upstream;
 
+pub use long_short::Ratios;
 pub(crate) use market::Listing;
 pub(crate) use offer::{about, capabilities};
 pub use settled::Settlements;

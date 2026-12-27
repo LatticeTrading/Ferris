@@ -8,8 +8,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{
-    liquidations, offer::Offer, open_interest, premium, HistoryError, Market, MarketHistory,
-    Upstream, Values,
+    liquidations, long_short, margin_positions, offer::Offer, open_interest, premium, HistoryError,
+    Market, MarketHistory, Upstream, Values,
 };
 use crate::{
     models::HistoryMetric,
@@ -135,6 +135,10 @@ fn feed(metric: HistoryMetric, market: &Market, step: i64) -> Option<Feed> {
     match metric {
         HistoryMetric::OpenInterest => open_interest::feed(market, step),
         HistoryMetric::Premium => premium::feed(market, step),
+        HistoryMetric::LongShortAccounts
+        | HistoryMetric::LongShortTopAccounts
+        | HistoryMetric::LongShortTopPositions => long_short::feed(metric, market, step),
+        HistoryMetric::MarginPositions => Some(margin_positions::feed(step)),
         _ => None,
     }
 }
@@ -148,6 +152,11 @@ async fn recorded(
     match metric {
         HistoryMetric::OpenInterest => open_interest::recorded(recorder, market, span).await,
         HistoryMetric::Premium => premium::recorded(recorder, market, span).await,
+        HistoryMetric::LongShortAccounts
+        | HistoryMetric::LongShortTopAccounts
+        | HistoryMetric::LongShortTopPositions => {
+            long_short::recorded(metric, recorder, market, span).await
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -339,7 +348,14 @@ impl MarketHistory {
             for row in recorded(wanted.metric, recorder, market, span).await? {
                 points.entry(row.time).or_insert((row.values, By::Recorder));
             }
-            since = self.recorded_since(market, offer).await?;
+            since = match wanted.metric {
+                HistoryMetric::LongShortAccounts
+                | HistoryMetric::LongShortTopAccounts
+                | HistoryMetric::LongShortTopPositions => {
+                    long_short::recorded_since(wanted.metric, recorder, market).await?
+                }
+                _ => self.recorded_since(market, offer).await?,
+            };
             series.available_from = match (series.available_from, since) {
                 (known, None) => known,
                 (None, Some(_)) if own.is_some() => None,
