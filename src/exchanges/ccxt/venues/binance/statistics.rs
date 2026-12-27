@@ -35,6 +35,7 @@ const BINANCE_INTERVALS: &str = "binance:ccxt:fetchFundingIntervals";
 const BINANCE_MARK: &str = "binance:ccxt:fetchMarkPrices";
 const BINANCE_OPTION_INDEX: &str = "binance:ccxt:eapiPublicGetIndex";
 const BINANCE_OI: &str = "binance:ccxt:fetchOpenInterest";
+const COIN_M_FUNDING_INTERVAL_MS: u64 = 8 * 3_600_000;
 
 pub(in crate::exchanges::ccxt) async fn acquire(
     provider: &mut Provider,
@@ -111,7 +112,16 @@ pub(in crate::exchanges::ccxt) fn observe(
     let quote = entry.market.quote.as_str();
     let ticker = data.row(BINANCE_TICKERS, entry);
     let funding = data.row(BINANCE_FUNDING, entry);
-    let interval_ms = data.interval(entry);
+    let interval_ms = data.interval(entry).or_else(|| {
+        // COIN-M lists only the contracts whose interval was changed: the list
+        // was empty on 2026-12-27, and all 20 perpetuals had settled every
+        // 8 hours. USD-M lists those with 8 hours as well, so there a missing
+        // one is unknown.
+        let unchanged = data.intervals.is_some()
+            && entry.inverse == Some(true)
+            && entry.market.market_type == UnifiedMarketType::Perp;
+        unchanged.then_some(COIN_M_FUNDING_INTERVAL_MS)
+    });
     let mark = data.row(BINANCE_MARK, entry);
     match name {
         MarketStatsFieldName::LastPrice => price_field(
