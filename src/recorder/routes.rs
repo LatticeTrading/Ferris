@@ -50,7 +50,7 @@ const COLUMNS: [&str; 21] = [
 ];
 
 #[derive(Debug, thiserror::Error)]
-enum RouteError {
+pub(crate) enum RouteError {
     #[error("{0}")]
     Validation(String),
     #[error("Exchange '{0}' is not supported")]
