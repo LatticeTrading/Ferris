@@ -11,7 +11,7 @@
 //! as an exact one, and a coin only where it is written as a ticker, so a
 //! notice about "multiple contracts" names none.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, Weekday};
@@ -214,7 +214,8 @@ impl Lighter {
         name: "Lighter",
         url: "https://lighter.xyz",
         every: Duration::from_secs(60),
-        reach: Reach::Past,
+        // The reply is the whole list, so what left it was withdrawn.
+        reach: Reach::Ahead,
     };
 
     pub fn from_env() -> Result<Self, SourceError> {
@@ -254,21 +255,28 @@ impl Reader for Lighter {
 
     async fn read(&self) -> Result<Vec<Record>, SourceError> {
         let reply: LighterReply = fetch(self.client.get(self.url.clone())).await?;
-        let notices = reply.announcements.into_iter().filter_map(|notice| {
+        // Newest first. Two can be of one second and there is no id, so they are
+        // counted from the oldest: a later one leaves their numbers alone. The
+        // text is not in the id, because a corrected notice is the same one.
+        let mut same_second: HashMap<u64, u32> = HashMap::new();
+        let notices = reply.announcements.into_iter().rev().filter_map(|notice| {
             let LighterNotice {
                 title,
                 content,
                 created_at,
             } = serde_json::from_value(notice).ok()?;
+            let count = same_second.entry(created_at).or_default();
+            *count += 1;
             if is_left_out(&title) {
                 return None;
             }
-            // Two can be of one second, and there is no id.
-            let hash = fingerprint(&[&title, &content]) & 0xffff;
             let notice = Notice {
                 source: Self::SOURCE.id,
                 exchange: "lighterxyz",
-                id: format!("{created_at}:{hash:04x}"),
+                id: match count {
+                    1 => created_at.to_string(),
+                    count => format!("{created_at}:{count}"),
+                },
                 topic: Self::topic(&title),
                 title: &title,
                 published_at: created_at * 1000,
@@ -378,8 +386,11 @@ impl Reader for Bybit {
                 else {
                     continue;
                 };
-                // Its address is all that tells one from another.
-                let id = format!("{:016x}", fingerprint(&[&notice.url]));
+                // Its address is all that tells one from another. It ends in
+                // `…-title--bltf662314c211a8616/`, and the title may change.
+                let address = notice.url.split('?').next().unwrap_or_default();
+                let own = address.rsplit("--").next().unwrap_or_default();
+                let id = format!("{:016x}", fingerprint(&[own.trim_end_matches('/')]));
                 let record = Notice {
                     source: Self::SOURCE.id,
                     exchange: "bybit",
