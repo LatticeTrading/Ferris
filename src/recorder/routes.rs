@@ -526,7 +526,7 @@ async fn get_exchanges(
             *number = number.map(six_digits);
         }
     }
-    let stale = is_stale(figures.recorded_at);
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
     Ok(cached(
         json!({
             "source": SOURCE,
