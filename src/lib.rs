@@ -6,6 +6,7 @@ pub mod dex_pools;
 pub mod errors;
 pub mod ethos;
 pub mod events;
+pub mod exchange_status;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;

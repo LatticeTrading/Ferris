@@ -100,6 +100,9 @@ pub(super) struct Market {
     pub mark: f64,
     /// One side, in dollars.
     pub open_interest: f64,
+    /// Longs and shorts, where they are not equal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -306,10 +309,11 @@ impl VenueState {
         let Some(last) = entry.reading.replace(new.clone()) else {
             return;
         };
+        // Where one can be long and short at once, what is left of the two.
         let size = |reading: &Reading, market: &str| {
-            let mut positions = reading.positions.iter();
-            let position = positions.find(|position| position.market == market);
-            position.map_or(0.0, |position| position.size)
+            let positions = reading.positions.iter();
+            let of_market = positions.filter(|position| position.market == market);
+            of_market.fold(0.0, |sum, position| sum + position.size)
         };
         let after = last.read_at;
         let markets: HashSet<&str> = (last.positions.iter())

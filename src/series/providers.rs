@@ -16,6 +16,7 @@ mod federalreserve;
 mod fiscaldata;
 mod hacker_news;
 mod hyperliquid;
+mod korea;
 mod mempool;
 mod newyorkfed;
 mod past;
@@ -35,6 +36,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(ethbeat::Ethbeat::new(deps)?),
         Box::new(coinmetrics::CoinMetrics::new(deps)?),
         Box::new(coinbase::Coinbase::new(deps)?),
+        Box::new(korea::Korea::new(deps)?),
         Box::new(explore21::Explore21::new(deps)?),
         Box::new(recorder::Recorded::new(deps)),
         Box::new(mempool::Mempool::new(deps)),

@@ -9,6 +9,7 @@ use ferris_market_data_backend::{
     census::{
         self,
         hyperliquid::HyperliquidWallets,
+        jupiter::{Jupiter, JupiterConfig},
         lighter::{Lighter, LighterConfig},
         trades::Trades,
         Census, CensusConfig,
@@ -18,6 +19,7 @@ use ferris_market_data_backend::{
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
     events::{self, Events},
+    exchange_status::{self, ExchangeStatus},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
         phoenix::PhoenixExchange,
@@ -165,6 +167,8 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
+    let jupiter = Jupiter::new(JupiterConfig::from_env().context("invalid Jupiter settings")?)
+        .context("failed to start Jupiter's census")?;
     let trades = Trades::new(
         &config.hyperliquid_base_url,
         ccxt.hyperliquid_contexts().clone(),
@@ -179,15 +183,19 @@ async fn main() -> anyhow::Result<()> {
         hyperliquid_stats.clone(),
     )
     .context("failed to prepare Hyperliquid's census")?;
-    let mut venues: Vec<Arc<dyn census::Venue>> = vec![Arc::new(wallets)];
-    if let Some(path) = &census_config.path {
-        let folder = path.parent().unwrap_or(std::path::Path::new("")).into();
-        let lighter = LighterConfig::from_env(&config, folder).and_then(Lighter::new);
-        venues.push(Arc::new(
-            lighter.context("failed to prepare Lighter's census")?,
-        ));
-    }
-    let census = Census::start(census_config, venues, hyperliquid::budget().clone()).await;
+    let state_folder = census_config
+        .path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    let lighter = LighterConfig::from_env(&config, state_folder.unwrap_or("".as_ref()).into())
+        .and_then(Lighter::new)
+        .context("failed to prepare Lighter's census")?;
+    let census = Census::start(
+        census_config,
+        vec![Arc::new(wallets), Arc::new(lighter), Arc::new(jupiter)],
+        hyperliquid::budget().clone(),
+    )
+    .await;
     let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
     apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
         .context("failed to start reading Hyperliquid's apps")?;
@@ -200,6 +208,9 @@ async fn main() -> anyhow::Result<()> {
     let events = Events::from_env(&recorder, registry.clone(), &outcomes)
         .await
         .context("failed to start the events")?;
+    let exchange_status = ExchangeStatus::start(&events, &recorder, registry.clone())
+        .await
+        .context("failed to start the exchanges' status")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -231,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(series::router(series))
         .merge(census::router(census.clone()))
         .merge(events::router(events.clone()))
+        .merge(exchange_status::router(exchange_status.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(
             recorder.clone(),
@@ -283,6 +295,7 @@ async fn main() -> anyhow::Result<()> {
     past.stop().await;
     settlements.stop().await;
     rounds.stop().await;
+    exchange_status.stop();
     events.stop().await;
     recorder.stop().await;
     state
