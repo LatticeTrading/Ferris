@@ -1,0 +1,222 @@
+{
+ "peggedAssets": [
+  {
+   "id": "1",
+   "symbol": "USDT",
+   "pegType": "peggedUSD",
+   "chainCirculating": {
+    "Ethereum": {
+     "current": {
+      "peggedUSD": 64715099537.14454
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 64710924842.386734
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 64917767029.91692
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 65421936014.52559
+     }
+    },
+    "OP Mainnet": {
+     "current": {
+      "peggedUSD": 359844089.42644876
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 368336160.86849046
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 362052953.1964627
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 273411589.9111457
+     }
+    },
+    "BSC": {
+     "current": {
+      "peggedUSD": 9038264168.908018
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 9038208391.857985
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 9177185038.456802
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 9177182151.605593
+     }
+    },
+    "Avalanche": {
+     "current": {
+      "peggedUSD": 242512833.74464235
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 242524865.30428854
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 257511900.8164689
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 325740500.4896311
+     }
+    },
+    "Moonbeam": {
+     "current": {
+      "peggedUSD": 0
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 0
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 0
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 0
+     }
+    },
+    "X Layer": {
+     "current": {
+      "peggedUSD": 71811694.08189008
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 78064608.38130853
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 115612219.67677917
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 148022674.10333362
+     }
+    },
+    "Hyperliquid L1": {
+     "current": {
+      "peggedUSD": 41782765.47192575
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 42050943.28501946
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 40430293.1445608
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 50964448.192443475
+     }
+    },
+    "Solana": {
+     "current": {
+      "peggedUSD": 1838337965.8033323
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 1838337966.0579255
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 1958237881.9459462
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 1893197755.7374299
+     }
+    }
+   }
+  },
+  {
+   "id": "214",
+   "symbol": "USDX",
+   "pegType": "peggedUSD",
+   "chainCirculating": {
+    "BSC": {
+     "current": {
+      "peggedUSD": 528473467.5204725
+     },
+     "circulatingPrevDay": {},
+     "circulatingPrevWeek": {},
+     "circulatingPrevMonth": {}
+    },
+    "Ethereum": {
+     "current": {
+      "peggedUSD": 35949671.89970767
+     },
+     "circulatingPrevDay": {},
+     "circulatingPrevWeek": {},
+     "circulatingPrevMonth": {}
+    }
+   }
+  },
+  {
+   "id": "263",
+   "symbol": "USDX",
+   "pegType": "peggedUSD",
+   "chainCirculating": {
+    "Ethereum": {
+     "current": {
+      "peggedUSD": 149883.30036874095
+     },
+     "circulatingPrevDay": {
+      "peggedUSD": 149883.30036874095
+     },
+     "circulatingPrevWeek": {
+      "peggedUSD": 149883.30036874095
+     },
+     "circulatingPrevMonth": {
+      "peggedUSD": 149883.30036874095
+     }
+    }
+   }
+  },
+  {
+   "id": "42",
+   "symbol": "USDX",
+   "pegType": "peggedUSD",
+   "chainCirculating": {}
+  },
+  {
+   "id": "50",
+   "symbol": "EURC",
+   "pegType": "peggedEUR",
+   "chainCirculating": {
+    "Ethereum": {
+     "current": {
+      "peggedEUR": 320768306.33238155
+     },
+     "circulatingPrevDay": {
+      "peggedEUR": 319948023.725461
+     },
+     "circulatingPrevWeek": {
+      "peggedEUR": 317242348.20757765
+     },
+     "circulatingPrevMonth": {
+      "peggedEUR": 339126012.82764345
+     }
+    },
+    "Avalanche": {
+     "current": {
+      "peggedEUR": 2021221.8301532408
+     },
+     "circulatingPrevDay": {
+      "peggedEUR": 2021221.8301532408
+     },
+     "circulatingPrevWeek": {
+      "peggedEUR": 1963070.3770975
+     },
+     "circulatingPrevMonth": {
+      "peggedEUR": 3873076.712478333
+     }
+    },
+    "Solana": {
+     "current": {
+      "peggedEUR": 97981503.81124635
+     },
+     "circulatingPrevDay": {
+      "peggedEUR": 101190097.54269823
+     },
+     "circulatingPrevWeek": {
+      "peggedEUR": 93703653.76444556
+     },
+     "circulatingPrevMonth": {
+      "peggedEUR": 74694140.52904692
+     }
+    }
+   }
+  }
+ ]
+}
