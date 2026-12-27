@@ -964,3 +964,89 @@ fn a_ticker_of_two_assets_keeps_its_key_while_the_class_is_missing() {
         assert_eq!(bench.coin("bybit:CVX"), coin, "minute {minutes}");
     }
 }
+
+#[test]
+fn totals_compare_only_exchanges_that_were_recorded_a_day_ago() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let tuesday = MONDAY + DAY;
+    let market = |exchange: &str, base: &str, mark, oi, funding: Option<f64>, at| {
+        let mut row = row(exchange, base, mark, at);
+        row.open_interest = coins(oi, at);
+        row.volume = Some(Amount {
+            coins: None,
+            dollars: Some(1_000.0),
+            received_at: at,
+        });
+        row.funding = funding.map(|value| Reading {
+            value,
+            received_at: at,
+        });
+        row
+    };
+    let monday = MONDAY + 30 * MINUTE;
+    let now = tuesday + 30 * MINUTE;
+    bench.record(
+        monday,
+        vec![
+            market("bybit", "BTC", 100.0, 10.0, None, monday),
+            market("bybit", "GONE", 1.0, 1_000.0, None, monday),
+        ],
+    );
+    bench.record(
+        monday,
+        vec![market("nado", "BTC", 100.0, 500.0, None, monday)],
+    );
+    bench.engine.tick(monday + TICK_AT);
+    let early = bench.figures().totals.clone();
+    assert_eq!((early.oi_change_24h, early.coins.len()), (None, 2));
+
+    let mut dated = market("bybit", "BTC", 110.0, 5.0, Some(500.0), now);
+    dated.identity.market_id = "dated".into();
+    dated.identity.native_id = "dated".into();
+    dated.identity.market_type = UnifiedMarketType::Future;
+    let btc = market("bybit", "BTC", 110.0, 20.0, Some(10.0), now);
+    let new = market("bybit", "NEW", 1.0, 700.0, None, now);
+    bench.record(now, vec![btc, dated, new]);
+    // Recorded for the first time, and it would pass for growth.
+    bench.record(
+        now,
+        vec![market("kucoin", "BTC", 110.0, 60.0, Some(2.0), now)],
+    );
+    let mut no_oi = market("txflow", "BTC", 110.0, 1.0, Some(900.0), now);
+    no_oi.open_interest = None;
+    bench.record(now, vec![no_oi]);
+    bench.engine.tick(now + TICK_AT);
+    bench.engine.tick(now + TICK_AT);
+    let totals = bench.figures().totals.clone();
+
+    // Bybit alone: 25 × 110 + 700 against 10 × 100 + 1,000.
+    close(totals.oi_change_24h, 72.5);
+    assert_eq!(totals.silent, ["nado"]);
+    close(totals.all.oi_usd, 85.0 * 110.0 + 700.0);
+    assert_eq!(totals.all.markets, 5);
+    let names: Vec<_> = totals.exchanges.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(names, ["kucoin", "bybit", "txflow"]);
+    assert_eq!(totals.exchanges[0].oi_change_24h, None);
+    close(totals.exchanges[1].oi_change_24h, 72.5);
+    assert_eq!(totals.exchanges[2].total.oi_usd, None);
+    assert_eq!(totals.exchanges[2].largest, None);
+
+    let btc = &totals.coins[0];
+    assert_eq!((btc.key.as_str(), btc.exchanges), ("BTC", 3));
+    close(btc.oi_change_24h, 175.0);
+    // (20 × 10 + 60 × 2) ÷ 80: neither the dated future nor the market
+    // without open interest counts.
+    close(btc.total.funding, 4.0);
+    let member = |exchange: &str, weight, apr| Funding {
+        exchange: exchange.into(),
+        weight,
+        apr,
+    };
+    let members = [member("kucoin", 75.0, 2.0), member("bybit", 25.0, 10.0)];
+    assert_eq!(btc.funding, members);
+    let largest = btc.largest.as_ref().unwrap();
+    assert_eq!(largest.identity.exchange, "kucoin");
+    assert_eq!(totals.coins[1].key, "NEW");
+    assert_eq!(totals.coins[1].oi_change_24h, None);
+}
