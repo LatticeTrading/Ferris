@@ -89,8 +89,8 @@ struct Routes {
     exchanges: BTreeSet<String>,
 }
 
-fn is_stale(recorded_at: Option<i64>) -> bool {
-    recorded_at.is_none_or(|at| now_ms() as i64 - at >= STALE_AFTER)
+pub(super) fn is_stale(recorded_at: Option<i64>, now: i64) -> bool {
+    recorded_at.is_none_or(|at| now - at >= STALE_AFTER)
 }
 
 fn cached(body: impl Serialize, stale: bool) -> Response {
@@ -124,7 +124,7 @@ async fn get_recorder(
 ) -> Result<Response, RouteError> {
     let figures = routes.recorder.figures().await?;
     query.map_err(|error| RouteError::Validation(error.body_text()))?;
-    let stale = is_stale(figures.recorded_at);
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
     let exchanges: Vec<_> = figures
         .exchanges
         .iter()
@@ -245,7 +245,7 @@ async fn get_markets(
         })
         .map(Row)
         .collect();
-    let stale = is_stale(figures.recorded_at);
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
     Ok(cached(
         MarketsResponse {
             source: SOURCE,
@@ -412,7 +412,7 @@ async fn get_totals(
                 .collect()
         }
     };
-    let stale = is_stale(figures.recorded_at);
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
     Ok(cached(
         json!({
             "source": SOURCE,

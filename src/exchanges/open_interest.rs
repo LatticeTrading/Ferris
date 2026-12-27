@@ -391,11 +391,16 @@ impl Inner {
 
 /// A number or its text, not negative.
 pub(crate) fn number(value: &Value) -> Option<f64> {
+    signed(value).filter(|number| *number >= 0.0)
+}
+
+/// A number or its text.
+pub(crate) fn signed(value: &Value) -> Option<f64> {
     match value {
         Value::String(text) => text.parse().ok(),
         value => value.as_f64(),
     }
-    .filter(|number: &f64| number.is_finite() && *number >= 0.0)
+    .filter(|number: &f64| number.is_finite())
 }
 
 #[cfg(test)]

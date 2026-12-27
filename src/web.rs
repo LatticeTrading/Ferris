@@ -34,19 +34,21 @@ use tracing::warn;
 use crate::{
     errors::ApiError,
     exchanges::{registry::ExchangeRegistry, traits::ExchangeError},
+    market_history,
     market_stats::{projection_key, MarketStatsCoordinator},
     models::{
         CapabilitiesResponse, CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade,
-        ExchangeCapabilities, FeatureCapability, FetchMarketStatsRequest, FetchMarketsParams,
-        FetchMarketsRequest, FetchMarketsResponse, FetchOhlcvRequest, FetchOrderBookRequest,
-        FetchTickersRequest, FetchTradesRequest, HealthResponse, MarketStatsCapabilities,
-        MarketStatsSnapshot, MarketStatsTopic, UpdateMode,
+        ExchangeCapabilities, FetchMarketStatsRequest, FetchMarketsParams, FetchMarketsRequest,
+        FetchMarketsResponse, FetchOhlcvRequest, FetchOrderBookRequest, FetchTickersRequest,
+        FetchTradesRequest, HealthResponse, MarketStatsCapabilities, MarketStatsSnapshot,
+        MarketStatsTopic, UpdateMode,
     },
     orderbook::{top, BookAmountMode},
     realtime::{
         EncodedPayloads, RealtimeChannel, RealtimeReceiver, RealtimeService, RealtimeTopic,
         RealtimeUpdate,
     },
+    recorder::Recorder,
 };
 
 mod book_updates;
@@ -62,6 +64,8 @@ pub struct AppState {
     realtime: RealtimeService,
     market_stats: MarketStatsCoordinator,
     sockets: watch::Sender<SocketLifecycle>,
+    /// For what the capabilities say of the past.
+    recorder: Option<Recorder>,
 }
 
 impl AppState {
@@ -71,6 +75,14 @@ impl AppState {
             exchange_registry,
             realtime,
             sockets: watch::channel(SocketLifecycle::default()).0,
+            recorder: None,
+        }
+    }
+
+    pub fn with_recorder(self, recorder: Recorder) -> Self {
+        Self {
+            recorder: Some(recorder),
+            ..self
         }
     }
 
@@ -212,10 +224,7 @@ pub async fn capabilities(State(state): State<AppState>) -> Json<CapabilitiesRes
                 exchange: id.to_string(),
                 features,
                 market_stats,
-                funding_rate_history: FeatureCapability {
-                    state: CapabilityState::Unsupported,
-                    reason: Some("adapter-not-implemented".to_string()),
-                },
+                history: market_history::capabilities(id, state.recorder.as_ref()),
                 realtime_limits: exchange.realtime_limits(),
             })
         })

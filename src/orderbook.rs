@@ -205,6 +205,20 @@ impl BookPolicy {
         (notional.is_finite() && notional >= 0.0).then_some(notional)
     }
 
+    /// `amount` native units in the base and in the quote, each where it needs
+    /// no price: a linear contract is a number of coins, an inverse one a
+    /// number of dollars.
+    pub(crate) fn base_and_quote(&self, amount: f64) -> (Option<f64>, Option<f64>) {
+        match (self.unit, self.rule.as_ref()) {
+            (AmountUnit::Base, Some(BaseRule::Identity)) => (Some(amount), None),
+            (AmountUnit::Contracts, Some(BaseRule::Contract { size, inverse })) => match inverse {
+                true => (None, Some(amount * size)),
+                false => (Some(amount * size), None),
+            },
+            _ => (None, None),
+        }
+    }
+
     pub(crate) fn with_liquidity(mut self, kind: LiquidityKind, timestamp: u64) -> Self {
         self.liquidity = kind;
         self.liquidity_timestamp = Some(timestamp);
