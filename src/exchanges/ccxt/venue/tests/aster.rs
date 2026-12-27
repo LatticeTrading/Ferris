@@ -141,6 +141,16 @@ fn frame(channel: RealtimeChannel, last: u64, n: u64) -> Value {
     }
 }
 
+/// Returns once everything sent before has been taken in: the connection is
+/// read in order, so a trade that arrives has all of it behind it.
+async fn taken_in(peer: &Peer, trades: &mut RealtimeSubscription, n: u64) {
+    peer.send(frame(RealtimeChannel::Trades, 0, n));
+    let RealtimeUpdate::Trades(rows) = next(&mut trades.receiver).await else {
+        panic!("a trades viewer received another update");
+    };
+    assert_eq!(rows[0].id.as_deref(), Some(n.to_string().as_str()));
+}
+
 /// The frame `n` of `channel` reaches its viewer, and is the next thing it sees.
 async fn delivers(
     peer: &Peer,
@@ -354,6 +364,19 @@ async fn a_deep_book_follows_its_changes_through_a_gap_and_a_reconnect() {
     rest.permits.forget_permits(1_000);
     let prepared = fixture
         .prepare_with(
+            RealtimeChannel::Trades,
+            "BTC/USDT:USDT",
+            json!({"type": "swap"}),
+        )
+        .await
+        .unwrap();
+    let mut trades = fixture.hub.subscribe(prepared).await.unwrap();
+    peer.until("the trades", |peer| {
+        peer.topics("SUBSCRIBE").contains(&STREAMS[1].to_string())
+    })
+    .await;
+    let prepared = fixture
+        .prepare_with(
             RealtimeChannel::OrderBook,
             "BTC/USDT:USDT",
             json!({"limit": 5_000}),
@@ -370,6 +393,7 @@ async fn a_deep_book_follows_its_changes_through_a_gap_and_a_reconnect() {
     change(80, 90, "5000", "3");
     change(90, 100, "4999", "0");
     change(100, 110, "4998", "8");
+    taken_in(&peer, &mut trades, 1).await;
     quiet(&mut viewer.receiver, "changes without a REST book").await;
     rest.permits.add_permits(1);
     let book = next_book(&mut viewer).await;
@@ -392,6 +416,8 @@ async fn a_deep_book_follows_its_changes_through_a_gap_and_a_reconnect() {
     rest.until_asked(3).await;
     *rest.book.lock() = deep(135, "4");
     change(140, 150, "4997", "6");
+    // Without this the REST book can overtake the change, and is shown first.
+    taken_in(&peer, &mut trades, 2).await;
     rest.permits.add_permits(1);
     let book = next_book(&mut viewer).await;
     assert_eq!(book.nonce, Some(150));
@@ -415,7 +441,7 @@ async fn a_deep_book_follows_its_changes_through_a_gap_and_a_reconnect() {
     let book = next_book(&mut viewer).await;
     assert_eq!((book.nonce, book.bids[0]), (Some(500), (5_000.0, 9.0)));
 
-    drop(viewer);
+    drop((viewer, trades));
     fixture.hub.shutdown().await.unwrap();
     peer.task.abort();
     rest.task.abort();

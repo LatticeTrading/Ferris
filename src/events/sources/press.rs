@@ -61,7 +61,7 @@ impl Press {
 
     /// The SEC only where the operator says how to be reached.
     pub(super) fn from_env() -> Result<Vec<Self>, SourceError> {
-        let site = base_url("FEDERAL_RESERVE_BASE_URL", federal_reserve::SITE);
+        let site = base_url("FEDERALRESERVE_BASE_URL", federal_reserve::SITE);
         let mut feeds = vec![Self::federal_reserve(&site)?];
         if contact().is_some() {
             feeds.push(Self::sec(&base_url("SEC_BASE_URL", SEC_SITE))?);

@@ -690,6 +690,58 @@ fn a_price_that_disagrees_for_an_hour_makes_a_coin_of_its_own() {
     }
 }
 
+/// A round of 13:00 saw its value after 13:00; what was fetched for 13:00 is how
+/// the bucket before ended.
+#[test]
+fn a_fetched_mark_ends_the_bucket_before_it() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    for at in [7, 10] {
+        let mut btc = row("binance", "BTC", 1.0, minute(at));
+        btc.open_interest = coins(100.0 + at as f64, minute(at));
+        bench.record(minute(at), vec![btc]);
+    }
+    let (id, oi) = (bench.id("binance:BTC"), Field::OpenInterest);
+    // Sunday 23:50 to Monday 00:05, in a packed day and the running one.
+    let marks: Vec<_> = (-2..=1).map(|n| (minute(5 * n), n as f64)).collect();
+    bench.engine.fill(id, oi, &marks, minute(11)).unwrap();
+    let read = |from: i64, until: i64, step: i64| -> Vec<(i64, f64)> {
+        let span = Span {
+            from: minute(from),
+            until: minute(until),
+            step: step * MINUTE,
+        };
+        let points = bench.history("binance:BTC", oi, In::Stored, span);
+        let at = |point: &Point| (point.time - MONDAY) / MINUTE;
+        points
+            .iter()
+            .map(|point| (at(point), point.value))
+            .collect()
+    };
+    let bars = [
+        (-15, -2.0),
+        (-10, -1.0),
+        (-5, 0.0),
+        (0, 1.0),
+        (5, 107.0),
+        (10, 110.0),
+    ];
+    assert_eq!(read(-15, 15, 5), bars);
+    // Two pages meet without losing or repeating one.
+    assert_eq!([read(-15, 0, 5), read(0, 15, 5)].concat(), bars);
+    assert_eq!(read(-60, 60, 60), [(-60, 0.0), (0, 110.0)]);
+    // By the minute they stand where they are stored.
+    let minutes = [
+        (-10, -2.0),
+        (-5, -1.0),
+        (0, 0.0),
+        (5, 1.0),
+        (7, 107.0),
+        (10, 110.0),
+    ];
+    assert_eq!(read(-15, 15, 1), minutes);
+}
+
 #[test]
 fn a_fetched_past_only_fills_empty_minutes() {
     let folder = Folder::new();
