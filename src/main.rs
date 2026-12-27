@@ -17,6 +17,7 @@ use ferris_market_data_backend::{
         Census, CensusConfig,
     },
     config::Config,
+    contract::{self, Contracts},
     correlations,
     daily_closes::DailyCloses,
     defillama::{self, DefiLlamaService},
@@ -245,6 +246,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(correlations::router(registry.clone(), closes.clone()))
         .merge(sectors::router(registry.clone()))
         .merge(impact::router(registry.clone()))
+        .merge(contract::router(Contracts::new(
+            market_history.clone(),
+            state.market_stats().clone(),
+        )))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
         .merge(network::router(network))
