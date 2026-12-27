@@ -126,7 +126,7 @@ fn every_large_market_has_one_minute_an_hour_and_the_majors_twelve() {
     let mut read: BTreeMap<u32, usize> = BTreeMap::new();
     let mut most = 0;
     for minute in 29_973_600..29_973_660 {
-        let due = due(&figures, "binance", 3, minute);
+        let due = due(&figures, "binance", 3, minute..=minute);
         most = most.max(due.len());
         for row in due {
             *read.entry(row.market.id).or_default() += 1;
@@ -135,6 +135,9 @@ fn every_large_market_has_one_minute_an_hour_and_the_majors_twelve() {
     assert_eq!((read[&1], read[&2], read[&3]), (12, 1, 12));
     assert_eq!((read.get(&4), read.get(&5)), (None, None));
     assert!((10..310).all(|id| read[&id] == 1));
+    // Minutes that were missed are made up for, each market once.
+    let late = due(&figures, "binance", 3, 29_973_600..=29_973_659);
+    assert_eq!(late.len(), read.len());
     // 301 in 60 minutes is 5 each.
     assert!(most <= 9, "{most}");
 }

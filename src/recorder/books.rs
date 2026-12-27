@@ -6,9 +6,9 @@
 //! nothing. BTC, ETH and SOL are read every 5 minutes on every exchange. Once
 //! an hour the one-minute BTC volumes of the exchanges are compared.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Duration};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::{sync::broadcast::error::RecvError, task::JoinHandle};
 
 use super::{
@@ -55,6 +55,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const TRIES: u8 = 3;
 /// After an exchange refused a request for its rate.
 const PAUSE: i64 = 10 * MINUTE;
+/// Minutes that passed while the exchange was slow, or paused, are made up for.
+const LATE: i64 = 15;
 /// A minute's books start within this time of it.
 const WITHIN: Duration = Duration::from_secs(45);
 /// Longest wait for a place in Hyperliquid's budget.
@@ -151,12 +153,12 @@ fn minute_of(id: u32) -> i64 {
     (i64::from(id.wrapping_mul(2_654_435_769)) * 60) >> 32
 }
 
-/// Markets whose book is due in this minute.
+/// Markets whose book is due in one of these minutes.
 fn due<'a>(
     figures: &'a Figures,
     exchange: &str,
     place: i64,
-    minute: i64,
+    minutes: RangeInclusive<i64>,
 ) -> Vec<&'a MarketFigures> {
     let majors = MAJORS.map(|coin| main_market(&figures.markets, exchange, coin));
     let is_major = |row: &MarketFigures| {
@@ -168,10 +170,14 @@ fn due<'a>(
     let others = figures.markets.iter().filter(|row| {
         row.market.identity.exchange == exchange
             && row.oi_usd.is_some_and(|oi| oi >= DEPTH_MIN_OI_USD)
-            && minute_of(row.market.id) == minute.rem_euclid(60)
+            && minutes
+                .clone()
+                .any(|minute| minute.rem_euclid(60) == minute_of(row.market.id))
             && !is_major(row)
     });
-    let majors_due = (minute - place).rem_euclid(MAJORS_EVERY) == 0;
+    let majors_due = minutes
+        .clone()
+        .any(|minute| (minute - place).rem_euclid(MAJORS_EVERY) == 0);
     let majors = majors.iter().flatten().copied().filter(|_| majors_due);
     majors.chain(others).collect()
 }
@@ -189,6 +195,7 @@ impl Reader {
         let id = self.exchange.id();
         let mut again: Vec<(MarketFigures, u8)> = Vec::new();
         let mut paused_until = i64::MIN;
+        let mut done: Option<i64> = None;
         loop {
             let (slot, wait) = next_round(now_ms() as i64, 3_000 + self.place * 500);
             tokio::time::sleep(wait).await;
@@ -198,14 +205,21 @@ impl Reader {
             if slot < paused_until {
                 continue;
             }
-            let mut markets: Vec<_> = due(&figures, id, self.place, slot / MINUTE)
-                .into_iter()
-                .map(|row| (row.clone(), 1))
-                .collect();
-            markets.append(&mut again);
+            let minute = slot / MINUTE;
+            let first = done.map_or(minute, |done| (done + 1).max(minute - LATE));
+            done = Some(minute);
+            let mut markets: VecDeque<_> = again.drain(..).collect();
+            for row in due(&figures, id, self.place, first..=minute) {
+                if !markets
+                    .iter()
+                    .any(|(old, _)| old.market.id == row.market.id)
+                {
+                    markets.push_back((row.clone(), 1));
+                }
+            }
             let gap = WITHIN / (markets.len() as u32).max(1);
             let mut books = Vec::with_capacity(markets.len());
-            for (row, tries) in markets {
+            while let Some((row, tries)) = markets.pop_front() {
                 let started = tokio::time::Instant::now();
                 match self.read(&row, slot).await {
                     Ok(book) => books.push(book),
@@ -219,6 +233,8 @@ impl Reader {
                                 "books wait: refused for the rate"
                             );
                             paused_until = slot + PAUSE;
+                            again.push((row, tries));
+                            again.extend(markets);
                             break;
                         }
                         tracing::debug!(market, error, tries, "a book was not read");
@@ -265,7 +281,7 @@ impl Reader {
         if let Some(live) = &self.live {
             return in_time(first_live(live, market, self.levels)).await;
         }
-        let mut request = impact::book_request(handle(market), &json!({}), self.levels);
+        let mut request = impact::book_request(handle(market), &profile(market), self.levels);
         if let Some(figures) = figures {
             request.params["nSigFigs"] = figures.into();
         }
@@ -306,6 +322,19 @@ async fn first_live(
                 return Err(ExchangeError::UpstreamConnection("the feed ended".into()));
             }
         }
+    }
+}
+
+/// Contracts margined in their own coin have lists of their own.
+fn profile(market: &Market) -> Value {
+    let identity = &market.identity;
+    if identity.settle.as_ref() != Some(&identity.base) {
+        return json!({});
+    }
+    match identity.exchange.as_str() {
+        "binance" => json!({"subType": "inverse"}),
+        "bybit" => json!({"category": "inverse"}),
+        _ => json!({}),
     }
 }
 
