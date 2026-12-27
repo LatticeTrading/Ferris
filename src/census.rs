@@ -24,11 +24,13 @@ use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
 use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
 
+pub mod hyperliquid;
 pub mod jupiter;
 mod routes;
 mod state;
 #[cfg(test)]
 mod tests;
+pub mod trades;
 
 pub use routes::router;
 pub use state::{Account, ExactChange, Liquidation, MarginMode, Position};
@@ -132,7 +134,8 @@ impl Handle {
         self.with(|venue| venue.trade(change));
     }
 
-    /// `open_interest_usd` is one side.
+    /// `open_interest_usd` is one side. All numbers handed over here have to be
+    /// finite: the file cannot hold others.
     pub fn market(&self, id: &str, base: &str, mark: f64, open_interest_usd: f64) {
         self.set_market(
             id,

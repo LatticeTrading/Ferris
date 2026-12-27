@@ -145,6 +145,24 @@ struct Open {
     change: Change,
 }
 
+impl Open {
+    /// Trades that were missed come late, after newer ones: time decides which
+    /// end of the change `new` is.
+    fn join(&mut self, new: Change) {
+        let change = &mut self.change;
+        if new.after < change.after {
+            change.from = new.from;
+            change.after = new.after;
+        }
+        if new.before >= change.before {
+            change.to = new.to;
+            change.mark = new.mark;
+            change.before = new.before;
+        }
+        self.since = self.since.min(new.before);
+    }
+}
+
 /// Longs and shorts of some positions, in dollars.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct Sides {
@@ -341,12 +359,25 @@ impl VenueState {
         let same = open
             .iter()
             .position(|open| open.change.market == market && open.change.liquidated == liquidated);
+        let new = Change {
+            key: key.into(),
+            market: market.into(),
+            from,
+            to,
+            liquidated,
+            mark,
+            after,
+            before,
+        };
         if let Some(place) = same {
-            if before - open[place].since < MERGED_WITHIN {
-                let change = &mut open[place].change;
-                change.to = to;
-                change.mark = mark;
-                change.before = change.before.max(before);
+            let age = before - open[place].since;
+            if age.abs() < MERGED_WITHIN {
+                open[place].join(new);
+                return;
+            }
+            if age < 0 {
+                // It came late, and what is open is another one.
+                keep(&mut self.changes, new);
                 return;
             }
             let ended = open.swap_remove(place);
@@ -354,16 +385,7 @@ impl VenueState {
         }
         open.push(Open {
             since: before,
-            change: Change {
-                key: key.into(),
-                market: market.into(),
-                from,
-                to,
-                liquidated,
-                mark,
-                after,
-                before,
-            },
+            change: new,
         });
     }
 

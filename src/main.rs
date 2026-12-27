@@ -8,7 +8,9 @@ use axum::{
 use ferris_market_data_backend::{
     census::{
         self,
+        hyperliquid::HyperliquidWallets,
         jupiter::{Jupiter, JupiterConfig},
+        trades::Trades,
         Census, CensusConfig,
     },
     config::Config,
@@ -164,9 +166,23 @@ async fn main() -> anyhow::Result<()> {
     network::record::start(&recorder, &network);
     let jupiter = Jupiter::new(JupiterConfig::from_env().context("invalid Jupiter settings")?)
         .context("failed to start Jupiter's census")?;
+    let trades = Trades::new(
+        &config.hyperliquid_base_url,
+        ccxt.hyperliquid_contexts().clone(),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to prepare Hyperliquid's trades")?;
+    let wallets = HyperliquidWallets::new(
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+        hyperliquid_stats.clone(),
+    )
+    .context("failed to prepare Hyperliquid's census")?;
     let census = Census::start(
         census_config,
-        vec![Arc::new(jupiter)],
+        vec![Arc::new(wallets), Arc::new(jupiter)],
         hyperliquid::budget().clone(),
     )
     .await;
