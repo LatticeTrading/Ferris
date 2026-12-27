@@ -121,7 +121,7 @@ async fn kept_shares_are_read_back_by_the_last_of_each_bucket() {
     assert!(none.unwrap().is_empty());
 
     let store = recorder.store(true).unwrap();
-    store.create(kept::SCHEMA).await.unwrap();
+    kept::create(&store).await.unwrap();
     let id = recorder.market(ID).unwrap().id;
     let midnight = T - 8 * HOUR;
     let pages = [
@@ -130,7 +130,7 @@ async fn kept_shares_are_read_back_by_the_last_of_each_bucket() {
     ];
     for page in pages {
         store
-            .write(move |db| kept::write(db, id, Kind::Accounts, &page, T))
+            .write(move |db| kept::write(db, id, Kind::Accounts, &page, T, T))
             .await
             .unwrap();
     }

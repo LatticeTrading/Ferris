@@ -949,7 +949,8 @@ async fn binance_ratios_are_kept_before_binance_drops_them() {
             for day in [today - 41, today - 40] {
                 let data: Vec<u8> = (0..288).flat_map(|_| 6_170_u16.to_le_bytes()).collect();
                 db.execute(
-                    "INSERT INTO long_short (market, kind, day, data) VALUES (?1, 0, ?2, ?3)",
+                    "INSERT INTO long_short (market, kind, day, data, written)
+                     VALUES (?1, 0, ?2, ?3, ?2)",
                     (market, day, data),
                 )?;
             }

@@ -49,7 +49,10 @@ use crate::{
     },
 };
 
-use super::budget::{weight, Budget};
+use super::{
+    budget::{weight, Budget},
+    info::number,
+};
 
 const CHANNEL: &str = "allDexsAssetCtxs";
 const NAMES: &str = "allPerpMetas";
@@ -120,14 +123,6 @@ impl Context {
     pub(crate) fn raw(&self) -> &Value {
         &self.0
     }
-}
-
-fn number(raw: &Value, key: &str) -> Option<f64> {
-    let number = match raw.get(key)? {
-        Value::String(text) => text.parse().ok()?,
-        other => other.as_f64()?,
-    };
-    f64::is_finite(number).then_some(number)
 }
 
 /// The values of one message.

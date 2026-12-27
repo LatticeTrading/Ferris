@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 use crate::{
     market_history::join::floor,
     models::HistoryMetric,
-    recorder::{read::Span, Job, Recorder, StoreError, DAY, MINUTE},
+    recorder::{read::Span, Job, Keep, Recorder, Store, StoreError, DAY, MINUTE},
 };
 
 /// Between two values, ms.
@@ -18,7 +18,7 @@ const A_DAY: usize = (DAY / STEP) as usize;
 const HUNDREDTHS: f64 = 100.0;
 const MISSING: u16 = u16::MAX;
 
-pub(super) const SCHEMA: &str = "
+const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS long_short (
     market INTEGER NOT NULL,  -- market.id
     kind INTEGER NOT NULL,    -- 0 all accounts, 1 top accounts, 2 top positions
@@ -26,8 +26,12 @@ CREATE TABLE IF NOT EXISTS long_short (
     -- For each 5 minutes of the day the share that was long at their end:
     -- hundredths of a percent, 16 bits, the low byte first; 65535 is unknown.
     data BLOB NOT NULL,
+    -- The day of the last change, since 1970. A daily backup holds the rows of
+    -- its day by this: most values of a day come only on the next one.
+    written INTEGER NOT NULL,
     PRIMARY KEY (market, kind, day)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS long_short_written ON long_short (written);
 CREATE TABLE IF NOT EXISTS long_short_fill (
     market INTEGER NOT NULL,
     kind INTEGER NOT NULL,
@@ -35,6 +39,17 @@ CREATE TABLE IF NOT EXISTS long_short_fill (
     PRIMARY KEY (market, kind)
 ) WITHOUT ROWID;
 ";
+
+/// Makes the tables and puts the shares into the daily backup. What was asked
+/// for is not in it: after a restore the job goes through the 30 days again.
+pub(super) async fn create(store: &Store) -> Result<(), StoreError> {
+    store.create(SCHEMA).await?;
+    let written = Keep::Daily {
+        column: "written",
+        unit: DAY,
+    };
+    store.keep("long_short", written).await
+}
 
 /// The numbers are part of the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,13 +96,14 @@ fn shares(day: i64, data: &[u8]) -> impl DoubleEndedIterator<Item = Share> + '_ 
 }
 
 /// Stores values beside those there are, and that everything before `until`
-/// was asked for.
+/// was asked for. `now` in ms.
 pub(super) fn write(
     db: &Transaction,
     market: u32,
     kind: Kind,
     new: &[Share],
     until: i64,
+    now: i64,
 ) -> rusqlite::Result<()> {
     let mut days: BTreeMap<i64, Vec<Share>> = BTreeMap::new();
     for share in new {
@@ -99,7 +115,8 @@ pub(super) fn write(
         "SELECT data FROM long_short WHERE market = ?1 AND kind = ?2 AND day = ?3",
     )?;
     let mut insert = db.prepare_cached(
-        "INSERT OR REPLACE INTO long_short (market, kind, day, data) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT OR REPLACE INTO long_short (market, kind, day, data, written)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     for (day, new) in days {
         let key = (market, kind as u8, day);
@@ -111,7 +128,7 @@ pub(super) fn write(
             let value = (share * HUNDREDTHS).round() as u16;
             data[at..at + 2].copy_from_slice(&value.to_le_bytes());
         }
-        insert.execute((market, kind as u8, day, data))?;
+        insert.execute((market, kind as u8, day, data, now.div_euclid(DAY)))?;
     }
     db.prepare_cached(
         "INSERT OR REPLACE INTO long_short_fill (market, kind, until) VALUES (?1, ?2, ?3)",

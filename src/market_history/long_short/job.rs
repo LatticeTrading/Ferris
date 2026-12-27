@@ -123,7 +123,7 @@ async fn work(
     let recorder = &history.inner.recorder;
     let upstream = history.inner.upstream.at(Pace::Background);
     let store = recorder.store(true)?;
-    store.create(kept::SCHEMA).await?;
+    kept::create(&store).await?;
     let filled = store.read(kept::filled).await?;
     let mut series: BTreeMap<Key, Series> = BTreeMap::new();
     let mut in_a_row = 0;
@@ -164,7 +164,7 @@ async fn work(
                 in_a_row = 0;
                 let (market, kind) = key;
                 store
-                    .write(move |db| kept::write(db, market, kind, &shares, until))
+                    .write(move |db| kept::write(db, market, kind, &shares, until, now))
                     .await?;
                 one.until = Some(until);
             }

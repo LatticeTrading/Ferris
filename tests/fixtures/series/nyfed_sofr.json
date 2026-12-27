@@ -1,0 +1,54 @@
+{
+ "refRates": [
+  {
+   "effectiveDate": "2026-12-23",
+   "type": "SOFR",
+   "percentRate": 4.19,
+   "percentPercentile1": 4.12,
+   "percentPercentile25": 4.17,
+   "percentPercentile75": 4.25,
+   "percentPercentile99": 4.27,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2026-12-22",
+   "type": "SOFR",
+   "percentRate": 4.17,
+   "percentPercentile1": 4.12,
+   "percentPercentile25": 4.15,
+   "percentPercentile75": 4.23,
+   "percentPercentile99": 4.25,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2026-12-10",
+   "type": "SOFR",
+   "percentRate": 4.15,
+   "percentPercentile1": 3.95,
+   "percentPercentile25": 4.13,
+   "percentPercentile75": 4.21,
+   "percentPercentile99": 4.23,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2026-12-09",
+   "type": "SOFR",
+   "percentRate": 3.91,
+   "percentPercentile1": 3.85,
+   "percentPercentile25": 3.89,
+   "percentPercentile75": 3.96,
+   "percentPercentile99": 3.99,
+   "revisionIndicator": ""
+  },
+  {
+   "effectiveDate": "2018-04-02",
+   "type": "SOFR",
+   "percentRate": 1.8,
+   "percentPercentile1": 1.25,
+   "percentPercentile25": 1.77,
+   "percentPercentile75": 1.89,
+   "percentPercentile99": 2.25,
+   "revisionIndicator": ""
+  }
+ ]
+}

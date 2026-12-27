@@ -28,7 +28,11 @@ use super::{
 };
 use crate::{
     config::Config,
-    exchanges::{registry::ExchangeRegistry, traits::MarketDataExchange},
+    exchanges::{
+        budget::{refusal, Ban},
+        registry::ExchangeRegistry,
+        traits::MarketDataExchange,
+    },
     models::{FetchMarketStatsParams, MarketStatsRow},
     proxy_cache::now_ms,
 };
@@ -152,7 +156,8 @@ struct Fetcher {
 impl Fetcher {
     fn new(recorder: Recorder, source: Source) -> Result<Self, StoreError> {
         let store = recorder.store(true)?;
-        let http = Http::new(&source).map_err(|error| StoreError::Io(error.to_string()))?;
+        let ban = recorder.ban(source.id);
+        let http = Http::new(&source, ban).map_err(|error| StoreError::Io(error.to_string()))?;
         Ok(Self {
             recorder,
             store,
@@ -172,7 +177,9 @@ impl Fetcher {
     /// `seen` is what [`Fetcher::newest`] said before this process recorded. A
     /// later round more than `GAP` away shows a gap.
     async fn run(self, exchange: Arc<dyn MarketDataExchange>, mut seen: Vec<i64>) {
+        let ban = self.recorder.ban(self.source.id);
         loop {
+            ban.over().await;
             match self.list(&*exchange).await {
                 Ok(targets) => {
                     let day = tokio::time::timeout(LIST_EVERY, self.work(targets, &mut seen)).await;
@@ -196,10 +203,11 @@ impl Fetcher {
     /// The exchange's markets, the largest first. Its answer is a round as
     /// well: without one the recorder does not know the markets.
     async fn list(&self, exchange: &dyn MarketDataExchange) -> Result<Vec<Target>, String> {
+        let ban = self.recorder.ban(self.source.id);
         let mut rows = Vec::new();
         let mut sizes = Vec::new();
         for params in &self.source.lists {
-            for row in statistics(exchange, params).await? {
+            for row in statistics(exchange, params, &ban).await? {
                 if let Some(recorded) = RoundRow::from_stats(&row) {
                     rows.push(recorded);
                     sizes.push(row.market.contract_size);
@@ -423,13 +431,15 @@ impl Fetcher {
                 let Some(newest) = live.open_interest_at.get(id).copied() else {
                     continue;
                 };
-                let before = std::mem::replace(&mut seen[id], newest);
+                let before = seen[id];
                 let start = before + MINUTE;
                 // An hourly past has nothing for a gap between two full hours.
                 let step = self.source.step(newest, now_ms() as i64);
                 let has_mark = (newest - 1).div_euclid(step) * step >= start;
                 if before > 0 && newest - before > GAP && has_mark {
                     gaps.push((start, newest, target.clone()));
+                } else {
+                    seen[id] = newest;
                 }
             }
         }
@@ -458,6 +468,10 @@ impl Fetcher {
                     .collect::<rusqlite::Result<Vec<bool>>>()
             })
             .await?;
+        // Not before: a gap that could not be noted is found again.
+        for (_, until, target) in &gaps {
+            seen[target.id as usize] = *until;
+        }
         let mut spans: Vec<((i64, i64), Vec<Target>)> = Vec::new();
         for ((start, until, target), _) in gaps.into_iter().zip(noted).filter(|(_, noted)| *noted) {
             match spans.iter_mut().find(|(span, _)| *span == (start, until)) {
@@ -598,6 +612,7 @@ impl Task {
 async fn statistics(
     exchange: &dyn MarketDataExchange,
     params: &Value,
+    ban: &Ban,
 ) -> Result<Vec<MarketStatsRow>, String> {
     let source = exchange
         .market_stats_source()
@@ -607,9 +622,24 @@ async fn statistics(
         open_interest_market_ids: Vec::new(),
         include_bulk: true,
     });
+    let note = |message: &str| {
+        if let Some(refused) = refusal(message).filter(|refused| refused.is_ban) {
+            ban.banned(refused.retry_after);
+        }
+    };
     match tokio::time::timeout(LIST_TIMEOUT, answer).await {
-        Ok(Ok(snapshot)) => Ok(snapshot.rows),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Ok(snapshot)) => {
+            snapshot
+                .source_failures
+                .iter()
+                .for_each(|failure| note(&failure.message));
+            Ok(snapshot.rows)
+        }
+        Ok(Err(error)) => {
+            let message = error.to_string();
+            note(&message);
+            Err(message)
+        }
         Err(_) => Err("no answer in time".into()),
     }
 }
