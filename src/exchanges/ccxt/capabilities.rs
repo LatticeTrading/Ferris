@@ -66,7 +66,11 @@ pub(super) fn liquidations(
     use super::stream::LiquidationSource::*;
     use crate::models::CapabilityState;
     use UnifiedMarketType::{Future, Perp};
-    const RETENTION: &str = "A new subscriber first receives up to 100 rows the shared topic still retains; there is no durable history.";
+    const RETAINED: &str =
+        "A new subscriber first receives up to 100 rows the shared topic still retains;";
+    const RECORDED: &str =
+        "older ones are at `GET /v1/liquidations`, from the day a server with a recorder first ran.";
+    const NOT_RECORDED: &str = "there is no durable history.";
     let supported = |products: Vec<UnifiedMarketType>, scope| {
         RealtimeCapability::supported(products, scope, RealtimeMode::Websocket, None)
     };
@@ -74,19 +78,19 @@ pub(super) fn liquidations(
         AllMarkets => supported(vec![Future, Perp], MarketScope::AllMarkets).disclosed(
             CapabilityState::Partial,
             format!(
-                "One all-market stream for USD-M contracts; omit `symbol` and filter rows by `marketId`. COIN-M is not qualified. The venue publishes at most the latest liquidation order per symbol per second, so rows and totals undercount. `price` is the order's average fill price, `amount` its filled quantity. {RETENTION}"
+                "One all-market stream for USD-M contracts; omit `symbol` and filter rows by `marketId`. COIN-M is not qualified. The venue publishes at most the latest liquidation order per symbol per second, so rows and totals undercount. `price` is the order's average fill price, `amount` its filled quantity. {RETAINED} {RECORDED}"
             ),
         ),
         PerMarket => supported(vec![Future, Perp], MarketScope::MarketSpecific).disclosed(
             CapabilityState::Supported,
             format!(
-                "One upstream topic per subscribed market on the category's shared public connection; the venue has no all-market stream. Rows arrive in 500 ms batches. `price` is the bankruptcy price of the liquidated position, not an execution price. {RETENTION}"
+                "One upstream topic per subscribed market on the category's shared public connection; the venue has no all-market stream. Rows arrive in 500 ms batches. `price` is the bankruptcy price of the liquidated position, not an execution price. {RETAINED} {RECORDED}"
             ),
         ),
         TradePrints => supported(vec![Perp], MarketScope::MarketSpecific).disclosed(
             CapabilityState::Supported,
             format!(
-                "Venue-flagged prints (`liquidation`, `deleverage`) of the market's shared trades stream; subscribing adds no upstream stream when trades are already running. {RETENTION}"
+                "Venue-flagged prints (`liquidation`, `deleverage`) of the market's shared trades stream; subscribing adds no upstream stream when trades are already running. {RETAINED} {NOT_RECORDED}"
             ),
         ),
         Unsupported(reason) => RealtimeCapability::unsupported(

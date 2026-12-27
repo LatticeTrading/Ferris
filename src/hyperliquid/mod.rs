@@ -1,11 +1,16 @@
 //! What every reader of Hyperliquid shares: one socket with the values of all
-//! perpetuals ([`contexts`]) and one account of the requests and connections
-//! this process spends of the address's limits ([`budget`]).
+//! perpetuals ([`contexts`]), one account of the requests and connections
+//! this process spends of the address's limits ([`budget`]) and one way to ask
+//! ([`info`]). [`network`] serves Hyperliquid's own business,
+//! [`outcomes`] its outcome markets.
 
 use crate::exchanges::traits::ExchangeError;
 
 pub mod budget;
 pub mod contexts;
+pub mod info;
+pub mod network;
+pub mod outcomes;
 
 pub use budget::budget;
 pub use contexts::Contexts;

@@ -8,6 +8,7 @@ use axum::{
 use ferris_market_data_backend::{
     config::Config,
     defillama::{self, DefiLlamaService},
+    dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
@@ -17,9 +18,14 @@ use ferris_market_data_backend::{
         variational::VariationalExchange,
     },
     fear_greed::{self, FearGreedService},
-    hyperliquid::{self, budget::Limits},
+    hyperliquid::{
+        self,
+        budget::Limits,
+        network::{self, NetworkConfig, NetworkService},
+        outcomes::{self, OutcomesConfig, OutcomesService},
+    },
     hyperliquid_stats::{self, HyperliquidStats},
-    impact,
+    impact, liquidation_history,
     market_history::{self, MarketHistory},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
@@ -103,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;
+    liquidation_history::start(&recorder, &ccxt, &realtime, &config);
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
@@ -125,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start the market history")?;
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
+    let dex_pools = DexPoolsService::from_env(registry.clone())
+        .context("failed to start GeckoTerminal client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
     let hyperliquid_stats =
@@ -141,6 +150,19 @@ async fn main() -> anyhow::Result<()> {
     })
     .context("failed to start the series")?;
 
+    let network = NetworkService::new(
+        NetworkConfig::new(&config.hyperliquid_base_url),
+        hyperliquid::budget().clone(),
+        defillama.clone(),
+    )
+    .context("failed to start Hyperliquid's own figures")?;
+    network::record::start(&recorder, &network);
+    let outcomes = OutcomesService::new(
+        OutcomesConfig::new(&config.hyperliquid_base_url),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to start Hyperliquid's outcome markets")?;
+
     let app = Router::new()
         .route("/healthz", get(web::health))
         .route("/v1/fetchTrades", post(web::fetch_trades))
@@ -155,12 +177,19 @@ async fn main() -> anyhow::Result<()> {
         .merge(impact::router(registry))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
+        .merge(network::router(network))
+        .merge(outcomes::router(outcomes))
+        .merge(dex_pools::router(dex_pools))
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
+        .merge(liquidation_history::router(
+            recorder.clone(),
+            exchanges.clone(),
+        ))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
         // compresses towards browsers, but the way to it, and clients that go

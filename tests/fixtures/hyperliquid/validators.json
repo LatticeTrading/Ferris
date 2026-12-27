@@ -1,0 +1,154 @@
+[
+ {
+  "validator": "0x000000000056f99d36b6f2e0c51fd41496bbacb8",
+  "signer": "0x6010ee1fee0fa32b36dfb9bc2c98263354355201",
+  "name": "ValiDAO",
+  "description": "",
+  "nRecentBlocks": 1,
+  "stake": 640478249392165,
+  "isJailed": false,
+  "unjailableAfter": null,
+  "isActive": true,
+  "commission": "0.04",
+  "stats": [
+   [
+    "day",
+    {
+     "uptimeFraction": "1.0",
+     "predictedApr": "0.0215047256",
+     "nSamples": 1440
+    }
+   ],
+   [
+    "week",
+    {
+     "uptimeFraction": "1.0",
+     "predictedApr": "0.0215047256",
+     "nSamples": 10080
+    }
+   ],
+   [
+    "month",
+    {
+     "uptimeFraction": "0.9992824074",
+     "predictedApr": "0.021489294",
+     "nSamples": 43200
+    }
+   ]
+  ]
+ },
+ {
+  "validator": "0x15458aed3c7a49b215fbfa863c6ff550c31e1a31",
+  "signer": "0x21d50a1c2e70b2b4b25516c744da7f1de760b2ec",
+  "name": "B-Harvest",
+  "description": "",
+  "nRecentBlocks": 2,
+  "stake": 514077909038480,
+  "isJailed": false,
+  "unjailableAfter": null,
+  "isActive": true,
+  "commission": "0.05",
+  "stats": [
+   [
+    "day",
+    {
+     "uptimeFraction": "1.0",
+     "predictedApr": "0.021280718",
+     "nSamples": 1440
+    }
+   ],
+   [
+    "week",
+    {
+     "uptimeFraction": "1.0",
+     "predictedApr": "0.021280718",
+     "nSamples": 10080
+    }
+   ],
+   [
+    "month",
+    {
+     "uptimeFraction": "1.0",
+     "predictedApr": "0.021280718",
+     "nSamples": 43200
+    }
+   ]
+  ]
+ },
+ {
+  "validator": "0x68e6b8995d0ea3ebe829bd66e9437eaf536aff9c",
+  "signer": "0x68e6b8995d0ea3ebe829bd66e9437eaf536aff9c",
+  "name": "HyperCN X hlscan",
+  "description": "",
+  "nRecentBlocks": 0,
+  "stake": 10300000000,
+  "isJailed": true,
+  "unjailableAfter": 0,
+  "isActive": false,
+  "commission": "0.01",
+  "stats": [
+   [
+    "day",
+    {
+     "uptimeFraction": "0.0",
+     "predictedApr": "0.0",
+     "nSamples": 1440
+    }
+   ],
+   [
+    "week",
+    {
+     "uptimeFraction": "0.0",
+     "predictedApr": "0.0",
+     "nSamples": 10080
+    }
+   ],
+   [
+    "month",
+    {
+     "uptimeFraction": "0.0",
+     "predictedApr": "0.0",
+     "nSamples": 43200
+    }
+   ]
+  ]
+ },
+ {
+  "validator": "0x950f8dd5e5030e1fa6ad2cdc4295809d185925d0",
+  "signer": "0xfd500a196d432e1b2231a01001b982bfa31cafb1",
+  "name": "Meria",
+  "description": "",
+  "nRecentBlocks": 0,
+  "stake": 127559751782,
+  "isJailed": false,
+  "unjailableAfter": null,
+  "isActive": false,
+  "commission": "0.029",
+  "stats": [
+   [
+    "day",
+    {
+     "uptimeFraction": "0.0",
+     "predictedApr": "0.0",
+     "nSamples": 1440
+    }
+   ],
+   [
+    "week",
+    {
+     "uptimeFraction": "0.0",
+     "predictedApr": "0.0",
+     "nSamples": 10080
+    }
+   ],
+   [
+    "month",
+    {
+     "uptimeFraction": "0.0",
+     "predictedApr": "0.0",
+     "nSamples": 43200
+    }
+   ]
+  ]
+ }
+]
