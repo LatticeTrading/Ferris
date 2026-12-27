@@ -1181,6 +1181,37 @@ About ninety rates to hold against a perpetual's funding: staked ETH, SOL and HY
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `defillama`.
 
+### Hyperliquid as a business
+
+#### `GET /v1/hyperliquid/network`
+
+The Assistance Fund that buys HYPE with the trading fees, HYPE's supply and staking, the listing auctions, and the revenue as DefiLlama counts it. No parameters.
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798344000000, "stale": false, "failed": [],
+  "assistanceFund": { "hype": 50569664.85, "costUsd": 1543516155.47, "bought24hUsd": 659250.59 },
+  "supply": { "circulating": 300393728.56, "total": 998509215.84 },
+  "staking": { "hype": 438290873.46, "aprPercent": 2.15, "validators": 35, "active": 27, "jailed": 6 },
+  "revenue": { "source": "defillama", "day": 1798243200000, "dayUsd": 1320612, "days30Usd": 84930006 },
+  "auctions": [
+    { "kind": "perp", "startedAt": 1798322400000, "durationMs": 111600000,
+      "startHype": 1205.95568, "currentHype": 1064.587005 },
+    { "kind": "spot", "startedAt": 1798322400000, "durationMs": 111600000,
+      "startHype": 500, "currentHype": 500 }
+  ]
+}
+```
+
+- `costUsd` is what Hyperliquid counts the fund's HYPE to have cost. `bought24hUsd` adds up what it paid in the last 24 hours.
+- More HYPE is staked than circulates, because holders of coins that do not circulate stake too: a share must be one of `total`. `staking.hype` counts every validator, `aprPercent` is the active ones' daily figure weighted by stake, in percent.
+- `revenue.day` is the start of the last full UTC day. `days30Usd` ends with it, and is `null` if DefiLlama lacks one of the days.
+- An auction's price falls evenly to 500 HYPE until somebody pays it. `currentHype` is the price when it was asked.
+- Each figure is a request of its own. The auctions are kept for 2 minutes, the revenue for `DEFILLAMA_CACHE_TTL_SECONDS`, the others for 10 minutes. After a failure the last copy is served with `stale: true`, an auction for 10 minutes and the rest for 6 hours; after that the member is `null` and named in `failed`. `fetchedAt` is the oldest part's. Only when nothing at all could be read is the answer an error: `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`; `503 SOURCE_OFF` when `SOURCES_OFF` names `hyperliquid`.
+
+The recorder's job `network` stores the fund's balance and the staked HYPE once a day, soon after midnight UTC, as `asset.hype.assistance-fund` and `asset.hype.staked` of `/v1/series`. Hyperliquid has no past of either.
+
 ### Bitcoin network data (mempool.space)
 
 Bitcoin network statistics from the free [mempool.space REST API](https://mempool.space/docs/api/rest), served from this backend so the frontend never calls mempool.space itself: difficulty and its adjustments, hashrate, mining pools, miner revenue, block fee/reward/fee-rate/size history, fee estimates, the mempool and its history, and the latest blocks. Price data is deliberately not proxied (no `/prices`, and the `USD` field on block series is dropped).

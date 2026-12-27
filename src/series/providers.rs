@@ -9,6 +9,7 @@ mod fear_greed;
 mod federalreserve;
 mod fiscaldata;
 mod newyorkfed;
+mod hyperliquid;
 mod treasury;
 
 /// Their order is the order of the app's list.
@@ -16,6 +17,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
     Ok(vec![
         Box::new(fear_greed::FearGreed::new(deps)),
         Box::new(defillama::DefiLlama::new(deps)),
+        Box::new(hyperliquid::Hyperliquid::new(deps)),
         Box::new(treasury::Treasury::new(deps)?),
         Box::new(newyorkfed::NewYorkFed::new(deps)?),
         Box::new(fiscaldata::FiscalData::new(deps)?),
