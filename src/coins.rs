@@ -405,6 +405,8 @@ mod tests {
                 "TSLA",
             ),
             ("bybit", "PUMPFUNUSDT", "PUMPFUN", Some(Crypto), "PUMP"),
+            ("variational", "ALLORA-PERP", "ALLORA", None, "ALLO"),
+            ("binance", "ALLOUSDT", "ALLO", Some(Crypto), "ALLO"),
             (
                 "kucoin",
                 "ALTUSDTM",
@@ -467,6 +469,8 @@ mod tests {
             ("phoenix", "kBONK", "kBONK"),
             ("nado", "38", "KPEPE"),
             ("variational", "LIGHTER-PERP", "LIGHTER"),
+            ("variational", "ALLORA-PERP", "ALLORA"),
+            ("bitfinex", "tALGF0:USTF0", "ALG"),
             ("bitfinex", "tTONF0:USTF0", "TON"),
             ("bybit", "BTC-15JAN27-30000-C-USDT", "BTC"),
             ("hyperliquid", "@142", "BTC"),
@@ -505,6 +509,7 @@ mod tests {
             ("nado", "9", "EURUSD", Fx, "EUR"),
             ("variational", "OPENAI-PERP", "OPENAI", PreIpo, "OPENAI"),
             ("nado", "9", "BBX", Stock, "BB.stock"),
+            ("variational", "VISA-PERP", "VISA", Stock, "V"),
         ] {
             let found = class_of(exchange, native, base, Perp);
             assert_eq!(found, Some(class), "{exchange} {base}");
