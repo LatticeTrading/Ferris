@@ -152,7 +152,8 @@ fn patch(name: MarketStatsFieldName, at: Instant) -> RealtimeUpdate {
 
 #[tokio::test(start_paused = true)]
 async fn disabled_live_paths_and_bulk_oi_do_not_create_demand_calls() {
-    for venue in Venue::ALL.into_iter().filter(|v| *v != Venue::Lighter) {
+    let polled = |venue: &Venue| statistics_profile::live_statistics(*venue).is_none();
+    for venue in Venue::ALL.into_iter().filter(polled) {
         let (coordinator, mut source, mut live) = fixture_for(venue);
         let mut subscribe = Box::pin(coordinator.subscribe(request_for(
             venue,

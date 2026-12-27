@@ -57,7 +57,7 @@ async fn info(State(upstream): State<Arc<Upstream>>, Json(request): Json<Value>)
         std::future::pending::<()>().await;
     }
     let context = json!({"funding": "0.0001", "markPx": "60000", "oraclePx": "60000",
-        "dayNtlVlm": "10", "openInterest": "1", "prevDayPx": "59000"});
+        "dayNtlVlm": "10", "openInterest": "1", "prevDayPx": "59000", "coin": "PURR/USDC"});
     let spot = json!({
         "tokens": [
             {"index": 0, "name": "USDC", "szDecimals": 8},
@@ -237,9 +237,10 @@ async fn subscriptions_catalogs_and_statistics_do_not_wait_for_a_hung_rest_call(
         .await
         .expect("a catalog read waited for REST")
         .unwrap();
-    // The second poll reloads the catalog beside the hung call.
-    let loaded = h.upstream.sent("metaAndAssetCtxs");
-    for reloads in 0..2 {
+    // Each poll asks for the spot values and loads no catalog.
+    let sent = |kind| h.upstream.sent(kind);
+    let (loaded, asked) = (sent("metaAndAssetCtxs"), sent("spotMetaAndAssetCtxs"));
+    for polls in 1..=2 {
         let statistics = timeout(Duration::from_secs(10), h.statistics())
             .await
             .expect("statistics waited for REST")
@@ -247,7 +248,8 @@ async fn subscriptions_catalogs_and_statistics_do_not_wait_for_a_hung_rest_call(
             .unwrap();
         assert!(statistics.source_failures.is_empty());
         assert!(!statistics.rows.is_empty());
-        assert_eq!(h.upstream.sent("metaAndAssetCtxs"), loaded + reloads);
+        assert_eq!(sent("spotMetaAndAssetCtxs"), asked + polls);
+        assert_eq!(sent("metaAndAssetCtxs"), loaded);
     }
     h.stop().await;
 }
@@ -255,12 +257,10 @@ async fn subscriptions_catalogs_and_statistics_do_not_wait_for_a_hung_rest_call(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn books_do_not_wait_for_a_statistics_poll() {
     let h = Harness::start().await;
-    // The first poll reads the loaded catalog, the next one needs a new load.
-    h.statistics().await.unwrap().unwrap();
-    h.hang("metaAndAssetCtxs");
-    let loaded = h.upstream.sent("metaAndAssetCtxs");
+    h.hang("spotMetaAndAssetCtxs");
+    let sent = h.upstream.sent("spotMetaAndAssetCtxs");
     let _poll = h.statistics();
-    h.upstream.wait_sent("metaAndAssetCtxs", loaded + 1).await;
+    h.upstream.wait_sent("spotMetaAndAssetCtxs", sent + 1).await;
     // Nor until the poll's cost is worked off, half a second for each request.
     let asked = Instant::now();
     prompt(h.book(), "a book").await;
@@ -274,14 +274,13 @@ async fn books_do_not_wait_for_a_statistics_poll() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_cancels_everything_under_way() {
     let h = Harness::start().await;
-    h.statistics().await.unwrap().unwrap();
     h.hang("candleSnapshot");
     let candles = [h.candle(), h.candle()];
     h.upstream.wait_sent("candleSnapshot", 2).await;
-    h.hang("metaAndAssetCtxs");
-    let loaded = h.upstream.sent("metaAndAssetCtxs");
+    h.hang("spotMetaAndAssetCtxs");
+    let sent = h.upstream.sent("spotMetaAndAssetCtxs");
     let statistics = h.statistics();
-    h.upstream.wait_sent("metaAndAssetCtxs", loaded + 1).await;
+    h.upstream.wait_sent("spotMetaAndAssetCtxs", sent + 1).await;
     let service = h.service.clone();
     let reload = tokio::spawn(async move {
         let loaded = service
