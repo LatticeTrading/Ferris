@@ -1,0 +1,276 @@
+{
+ "total24h": 5136475725.679999,
+ "protocols": [
+  {
+   "name": "PumpSwap",
+   "slug": "pumpswap",
+   "category": "Dexs",
+   "protocolType": "protocol",
+   "chains": [
+    "Solana"
+   ],
+   "total24h": 196410322,
+   "total30d": 4187559284,
+   "change_7d": 94.68,
+   "breakdown24h": {
+    "solana": {
+     "PumpSwap": 196410322
+    }
+   },
+   "breakdown30d": {
+    "solana": {
+     "PumpSwap": 4187559284
+    }
+   }
+  },
+  {
+   "name": "BisonFi",
+   "slug": "bisonfi",
+   "category": "Dexs",
+   "protocolType": "protocol",
+   "chains": [
+    "Solana"
+   ],
+   "total24h": 107913529,
+   "total30d": 4053778518,
+   "change_7d": 1.38,
+   "breakdown24h": {
+    "solana": {
+     "BisonFi": 107913529
+    }
+   },
+   "breakdown30d": {
+    "solana": {
+     "BisonFi": 4053778518
+    }
+   }
+  },
+  {
+   "name": "Hyperliquid Spot Orderbook",
+   "slug": "hyperliquid-spot-orderbook",
+   "category": "Dexs",
+   "protocolType": "protocol",
+   "chains": [
+    "Hyperliquid L1"
+   ],
+   "total24h": 65420010,
+   "total30d": 5151711468,
+   "change_7d": -28.58,
+   "breakdown24h": {
+    "hyperliquid": {
+     "Hyperliquid Spot Orderbook": 65420010
+    }
+   },
+   "breakdown30d": {
+    "hyperliquid": {
+     "Hyperliquid Spot Orderbook": 5151711468
+    }
+   }
+  },
+  {
+   "name": "Unit",
+   "slug": "unit",
+   "category": "Bridge",
+   "protocolType": "protocol",
+   "chains": [
+    "Hyperliquid L1"
+   ],
+   "total24h": 35875104,
+   "total30d": 2898500904,
+   "change_7d": -32.98,
+   "doublecounted": true,
+   "breakdown24h": {
+    "hyperliquid": {
+     "Unit": 35875104
+    }
+   },
+   "breakdown30d": {
+    "hyperliquid": {
+     "Unit": 2898500904
+    }
+   }
+  },
+  {
+   "name": "EtherFi Cash Liquid",
+   "slug": "etherfi-cash-liquid",
+   "category": "Crypto Card Issuer",
+   "protocolType": "protocol",
+   "chains": [
+    "Scroll",
+    "OP Mainnet"
+   ],
+   "total24h": 4018080,
+   "total30d": 156421830,
+   "change_7d": -17.82,
+   "breakdown24h": {
+    "optimism": {
+     "EtherFi Cash Liquid": 3837443
+    }
+   },
+   "breakdown30d": {
+    "optimism": {
+     "EtherFi Cash Liquid": 156421830
+    }
+   }
+  },
+  {
+   "name": "Uniswap V3",
+   "slug": "uniswap-v3",
+   "category": "Dexs",
+   "protocolType": "protocol",
+   "chains": [
+    "Ethereum",
+    "Arbitrum",
+    "OP Mainnet",
+    "Polygon",
+    "Celo",
+    "ZKsync Era",
+    "Sei",
+    "Taiko",
+    "Scroll",
+    "Rootstock",
+    "Filecoin",
+    "Boba",
+    "Moonbeam",
+    "Manta",
+    "Mantle",
+    "Linea",
+    "BSC",
+    "Avalanche",
+    "Base",
+    "Zora",
+    "Polygon zkEVM",
+    "Blast",
+    "Gnosis",
+    "BOB",
+    "Lisk",
+    "Corn",
+    "Unichain",
+    "Hemi",
+    "Saga",
+    "LightLink",
+    "GOAT",
+    "XDC",
+    "Lens",
+    "Telos",
+    "World Chain",
+    "Nibiru",
+    "Plasma",
+    "Monad",
+    "Etherlink",
+    "Sonic",
+    "X Layer",
+    "Robinhood Chain",
+    "Ink",
+    "Tempo",
+    "0G",
+    "Arc",
+    "Redbelly",
+    "Elysium"
+   ],
+   "total24h": 281314543,
+   "total30d": 25034972558,
+   "change_7d": -53.74,
+   "breakdown24h": {
+    "bsc": {
+     "Uniswap V3": 26793343
+    },
+    "xlayer": {
+     "Uniswap V3": 6018149
+    },
+    "optimism": {
+     "Uniswap V3": 957511
+    },
+    "ethereum": {
+     "Uniswap V3": 122721554
+    },
+    "avax": {
+     "Uniswap V3": 1624583
+    }
+   },
+   "breakdown30d": {
+    "avax": {
+     "Uniswap V3": 122174257
+    },
+    "bsc": {
+     "Uniswap V3": 1235706159
+    },
+    "xlayer": {
+     "Uniswap V3": 516297835
+    },
+    "optimism": {
+     "Uniswap V3": 97634400
+    },
+    "ethereum": {
+     "Uniswap V3": 9613557562
+    }
+   }
+  },
+  {
+   "name": "Pharaoh V3",
+   "slug": "pharaoh-v3",
+   "category": "Dexs",
+   "protocolType": "protocol",
+   "chains": [
+    "Avalanche"
+   ],
+   "total24h": 13937241,
+   "total30d": 701417767,
+   "change_7d": -36.36,
+   "breakdown24h": {
+    "avax": {
+     "Pharaoh V3": 17692873
+    }
+   },
+   "breakdown30d": {
+    "avax": {
+     "Pharaoh V3": 701417767
+    }
+   }
+  },
+  {
+   "name": "Kalshi",
+   "slug": "kalshi",
+   "category": "Prediction Market",
+   "protocolType": "protocol",
+   "chains": [
+    "Off Chain"
+   ],
+   "total24h": 706422381,
+   "total30d": 19553070855,
+   "change_7d": -0.34,
+   "breakdown24h": {
+    "off_chain": {
+     "Kalshi": 706422381
+    }
+   },
+   "breakdown30d": {
+    "off_chain": {
+     "Kalshi": 19553070855
+    }
+   }
+  },
+  {
+   "name": "pump.fun",
+   "slug": "pump.fun",
+   "category": "Launchpad",
+   "protocolType": "protocol",
+   "chains": [
+    "Solana"
+   ],
+   "total24h": 74348038,
+   "total30d": 2379001150,
+   "change_7d": -0.83,
+   "breakdown24h": {
+    "solana": {
+     "pump.fun": 74348038
+    }
+   },
+   "breakdown30d": {
+    "solana": {
+     "pump.fun": 2379001150
+    }
+   }
+  }
+ ]
+}
