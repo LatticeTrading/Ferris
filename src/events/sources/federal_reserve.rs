@@ -4,8 +4,9 @@
 //! [`Calendar`] reads two of its pages:
 //!
 //! - `/monetarypolicy/fomccalendars.htm` has the meetings of this and the next
-//!   year and of five before. A decision comes on the last day at 14:00 in New
-//!   York.
+//!   year and of five before, with links to what came of them: whether there
+//!   was a press conference, and when the minutes were released. A decision
+//!   comes on the last day at 14:00 in New York.
 //! - `/json/calendar.json` has minutes, press conferences and speeches with
 //!   their times, since 2017 and a few weeks ahead. It begins with a byte-order
 //!   mark, its texts are HTML inside JSON, and rows without a month are left
@@ -72,11 +73,13 @@ impl Reader for Calendar {
         let page = endpoint(&self.base, &["monetarypolicy", "fomccalendars.htm"])?;
         let page = fetch_text(self.client.get(page)).await?;
         let now = now_ms();
-        let mut records = decisions(&meetings(&page)?, now);
+        let meetings = meetings(&page)?;
+        let mut records = decisions(&meetings, now);
         let since = records.iter().filter_map(|record| record.at).min();
         if !records.iter().any(|record| record.at > Some(now)) {
             return Err(SourceError::Data("no meeting ahead".into()));
         }
+        records.extend(meetings.iter().flat_map(followed));
         let calendar = endpoint(&self.base, &["json", "calendar.json"])?;
         let calendar: Dates = fetch(self.client.get(calendar)).await?;
         let dates = calendar.events.into_iter();
@@ -96,49 +99,82 @@ impl Reader for Calendar {
     }
 }
 
-/// The last days of the scheduled meetings, in order.
-fn meetings(page: &str) -> Result<Vec<NaiveDate>, SourceError> {
-    let mut days = Vec::new();
+/// A scheduled meeting.
+struct Meeting {
+    last_day: NaiveDate,
+    /// `December 8-9`
+    days: String,
+    /// The page of its press conference, once there was one.
+    conference: Option<String>,
+    /// Date and page of its minutes, once they are out.
+    minutes: Option<(NaiveDate, String)>,
+}
+
+/// In order.
+fn meetings(page: &str) -> Result<Vec<Meeting>, SourceError> {
+    let mut all = Vec::new();
     let mut sections = page.split(" FOMC Meetings</a>");
     let year_of = |section: &str| section.get(section.len().checked_sub(4)?..)?.parse().ok();
     let mut year: Option<i32> = sections.next().and_then(year_of);
     for section in sections {
         let of = year.ok_or_else(|| SourceError::Data("a year is missing".into()))?;
-        let months = text::between(section, "fomc-meeting__month", "</div>");
-        let dates = text::between(section, "fomc-meeting__date", "</div>");
-        for (month, date) in months.zip(dates) {
-            let inner = |cell: &str| text::plain(cell.split_once('>').map_or("", |(_, t)| t));
-            let (month, date) = (inner(month), inner(date));
+        for meeting in section.split("fomc-meeting__month").skip(1) {
+            let inner = |cell: Option<&str>| {
+                let text = cell.and_then(|cell| cell.split_once('>'));
+                text::plain(text.map_or("", |(_, text)| text))
+            };
+            let month = inner(meeting.split("</div>").next());
+            let date = inner(text::between(meeting, "fomc-meeting__date", "</div>").next());
             // `22 (notation vote)`, `(unscheduled)`, `(cancelled)`
             if date.contains('(') {
                 continue;
             }
             // `Apr/May`, `30-1`; a star marks one with projections.
+            let date = date.trim_end_matches('*');
             let last_month = month.rsplit('/').next().and_then(time::month);
-            let last_day = date.trim_end_matches('*').rsplit('-').next();
+            let last_day = date.rsplit('-').next();
             let last_day = last_day.and_then(|day| day.trim().parse().ok());
             let day = last_month
                 .zip(last_day)
                 .and_then(|(month, day)| NaiveDate::from_ymd_opt(of, month, day))
                 .ok_or_else(|| SourceError::Data(format!("not a meeting: {month} {date} {of}")))?;
-            days.push(day);
+            let days = match (month.split_once('/'), date.split_once('-')) {
+                (Some((first, last)), Some((from, to))) => format!("{first} {from} - {last} {to}"),
+                _ => format!("{month} {date}"),
+            };
+            let link = |part: &str| {
+                let mut links = text::between(meeting, "<a href=\"", "\"");
+                links.find(|link| link.contains(part) && link.ends_with(".htm"))
+            };
+            let released = text::between(meeting, "(Released ", ")").next();
+            let minutes = released.and_then(time::date).zip(link("fomcminutes"));
+            all.push(Meeting {
+                last_day: day,
+                days,
+                // `fomcpresconf20261209.htm`, once `fomcpressconf`
+                conference: link("conf20").map(|link| format!("{SITE}{link}")),
+                minutes: minutes.map(|(date, link)| (date, format!("{SITE}{link}"))),
+            });
         }
         year = year_of(section);
     }
-    days.sort_unstable();
-    Ok(days)
+    all.sort_unstable_by_key(|meeting| meeting.last_day);
+    Ok(all)
 }
 
-fn decisions(meetings: &[NaiveDate], now: u64) -> Vec<Record> {
-    let two = NaiveTime::from_hms_opt(14, 0, 0).unwrap_or_default();
+fn afternoon(day: NaiveDate, hour: u32, minute: u32) -> Option<u64> {
+    time::new_york(day, NaiveTime::from_hms_opt(hour, minute, 0)?)
+}
+
+fn decisions(meetings: &[Meeting], now: u64) -> Vec<Record> {
     let mut before = None;
-    let decision = |day: &NaiveDate| {
-        let at = time::new_york(*day, two);
+    let decision = |meeting: &Meeting| {
+        let at = afternoon(meeting.last_day, 14, 0);
         // "Each meeting date is tentative until confirmed at the meeting
         // immediately preceding it."
         let tentative = before.is_some_and(|before| before > now);
         before = at;
-        let id = format!("fed:decision:{}", day.format("%Y-%m"));
+        let id = format!("fed:decision:{}", meeting.last_day.format("%Y-%m"));
         Record {
             topic: Some("decision".into()),
             importance: Importance::High,
@@ -149,6 +185,45 @@ fn decisions(meetings: &[NaiveDate], now: u64) -> Vec<Record> {
         }
     };
     meetings.iter().map(decision).collect()
+}
+
+fn fed(id: String, topic: &'static str, importance: Importance, title: String) -> Record {
+    Record {
+        topic: Some(topic.into()),
+        importance,
+        ..Record::new(id, ID, Kind::Fed, title)
+    }
+}
+
+fn minutes_of(days: &str) -> String {
+    format!("Fed minutes, meeting of {days}")
+}
+
+/// The press conference and the minutes of a meeting that is over, with the
+/// ids they had in the other page.
+fn followed(meeting: &Meeting) -> Vec<Record> {
+    let conference = meeting.conference.as_ref().map(|page| Record {
+        // `calendar.json` has the times since September 2025: always 14:30.
+        at: afternoon(meeting.last_day, 14, 30),
+        url: Some(page.clone()),
+        ..fed(
+            format!("fed:press-conference:{}", meeting.last_day),
+            "press-conference",
+            Importance::Medium,
+            "Fed press conference".into(),
+        )
+    });
+    let minutes = meeting.minutes.as_ref().map(|(date, page)| Record {
+        at: afternoon(*date, 14, 0),
+        url: Some(page.clone()),
+        ..fed(
+            format!("fed:minutes:{date}"),
+            "minutes",
+            Importance::Medium,
+            minutes_of(&meeting.days),
+        )
+    });
+    conference.into_iter().chain(minutes).collect()
 }
 
 #[derive(Deserialize)]
@@ -180,19 +255,12 @@ fn dated(row: Row) -> Vec<Record> {
     let plain = |html: &str| text::plain(&text::decoded(html));
     let title = plain(&row.title);
     let about = plain(&row.description);
-    let fed = |topic: &'static str, importance, title: String| {
-        let mut record = Record::new(topic.into(), ID, Kind::Fed, title);
-        record.topic = Some(topic.into());
-        record.importance = importance;
-        record
-    };
+    let fed = |topic, importance, title| fed(String::from(topic), topic, importance, title);
     let record = match (row.kind.as_str(), title.as_str()) {
         // The decisions come from the other page, which has them for a year.
         ("FOMC", "FOMC Minutes") => {
             let meeting = about.strip_prefix("Meeting of ");
-            let title = meeting.map_or("Fed minutes".into(), |meeting| {
-                format!("Fed minutes, meeting of {meeting}")
-            });
+            let title = meeting.map_or("Fed minutes".into(), minutes_of);
             fed("minutes", Importance::Medium, title)
         }
         ("FOMC", "FOMC Press Conference") => fed(
@@ -251,7 +319,8 @@ mod tests {
     #[test]
     fn a_decision_comes_on_the_last_day_and_unscheduled_ones_are_no_meetings() {
         let days = meetings(PAGE).unwrap();
-        let days: Vec<_> = days.iter().map(NaiveDate::to_string).collect();
+        let days = days.iter().map(|meeting| meeting.last_day.to_string());
+        let days: Vec<_> = days.collect();
         assert_eq!(
             days,
             [
@@ -265,6 +334,28 @@ mod tests {
                 "2027-03-17"
             ]
         );
+    }
+
+    #[test]
+    fn what_followed_a_meeting_is_known_from_its_links() {
+        let meetings = meetings(PAGE).unwrap();
+        let events: Vec<_> = meetings.iter().flat_map(followed).collect();
+        let find = |id: &str| events.iter().find(|event| event.id == id).unwrap();
+        let minutes = find("fed:minutes:2026-02-18");
+        assert_eq!(minutes.title, "Fed minutes, meeting of January 27-28");
+        // 14:00 in New York, and 14:30 for the conference.
+        assert_eq!(minutes.at, Some(1_771_441_200_000));
+        assert_eq!(
+            minutes.url.as_deref(),
+            Some("https://www.federalreserve.gov/monetarypolicy/fomcminutes20260128.htm")
+        );
+        let conference = find("fed:press-conference:2026-01-28");
+        assert_eq!(conference.at, Some(1_769_628_600_000));
+        let titles: Vec<_> = events.iter().map(|event| &*event.title).collect();
+        assert!(titles.contains(&"Fed minutes, meeting of Apr 30 - May 1"));
+        // Of December's meeting they are not out, and 2027 is ahead.
+        let last = &meetings[4..];
+        assert_eq!(last.iter().flat_map(followed).count(), 1);
     }
 
     #[test]
