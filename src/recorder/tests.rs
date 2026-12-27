@@ -350,6 +350,7 @@ impl Stats<'_> {
                 market_type: UnifiedMarketType::Perp,
                 asset_class: None,
                 expiry: None,
+                fees: None,
                 active: true,
                 min_order_size: None,
                 tick_size: None,

@@ -27,7 +27,7 @@ use crate::{
     models::{
         CapabilityState, FetchMarketStatsParams, MarketStatsField, MarketStatsFieldName,
         MarketStatsFieldState, MarketStatsRow, MarketStatsSourceFailure, MarketStatsValue,
-        UnifiedMarketType,
+        UnifiedMarket, UnifiedMarketType,
     },
 };
 
@@ -117,7 +117,10 @@ pub(super) async fn fetch_statistics(
             field_received_at.insert(identity.market_id.clone(), receipts);
         }
         rows.push(MarketStatsRow {
-            market: entry.market.clone(),
+            market: UnifiedMarket {
+                fees: None,
+                ..entry.market.clone()
+            },
             fields,
         });
     }

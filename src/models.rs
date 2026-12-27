@@ -368,6 +368,9 @@ pub struct UnifiedMarket {
     pub tick_size: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract_size: Option<f64>,
+    /// In the catalog alone; statistics rows omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fees: Option<Fees>,
     pub info: UnifiedMarketInfo,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MarketIdentity>,
@@ -982,6 +985,45 @@ pub struct MarketStatsWsCapability {
     pub max_subscriptions_per_connection: usize,
 }
 
+/// Basic-tier rates in basis points of a trade's value. `None`, sent as null,
+/// where the rate is not known; 0 is free, and below 0 the exchange pays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fees {
+    pub taker_bps: Option<f64>,
+    pub maker_bps: Option<f64>,
+}
+
+impl Fees {
+    pub const fn bps(taker: f64, maker: f64) -> Self {
+        Self {
+            taker_bps: Some(taker),
+            maker_bps: Some(maker),
+        }
+    }
+
+    /// From rates where 0.001 is 0.1%.
+    pub fn of_fractions(taker: Option<f64>, maker: Option<f64>) -> Self {
+        Self {
+            taker_bps: taker,
+            maker_bps: maker,
+        }
+        .times(10_000.0)
+    }
+
+    pub fn times(self, factor: f64) -> Self {
+        // 0.00055 × 10,000 is not quite 5.5.
+        let times = |bps: Option<f64>| {
+            let bps = (bps? * factor * 1e6).round() / 1e6;
+            bps.is_finite().then_some(bps)
+        };
+        Self {
+            taker_bps: times(self.taker_bps),
+            maker_bps: times(self.maker_bps),
+        }
+    }
+}
+
 fn default_exchange() -> String {
     "hyperliquid".to_string()
 }
@@ -1001,6 +1043,7 @@ mod tests {
             quote: "USDC".to_string(),
             market_type: UnifiedMarketType::Perp,
             expiry: None,
+            fees: None,
             asset_class: None,
             active: true,
             min_order_size: None,

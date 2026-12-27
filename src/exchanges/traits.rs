@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use super::open_interest::Sweep;
+use crate::impact::{self, Impact, ImpactError};
 use crate::market_stats::MarketStatsSourceSnapshot;
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, ExchangeDataCapabilities,
@@ -117,6 +118,14 @@ pub trait MarketDataExchange: Send + Sync {
         &self,
         params: FetchOrderBookParams,
     ) -> Result<CcxtOrderBook, ExchangeError>;
+    /// What market orders of a few sizes cost now. `params` are those of
+    /// [`Self::fetch_order_book`].
+    async fn fetch_impact(&self, symbol: &str, params: &Value) -> Result<Impact, ImpactError> {
+        let book = self
+            .fetch_order_book(impact::book_request(symbol, params, None))
+            .await?;
+        Impact::of_book(&book)
+    }
     async fn fetch_markets(
         &self,
         params: FetchMarketsParams,

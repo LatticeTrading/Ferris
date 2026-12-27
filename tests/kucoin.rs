@@ -16,6 +16,7 @@ use ferris_market_data_backend::{
     exchanges::{
         ccxt::{CatalogScope, CcxtExchange, CcxtService, Venue},
         registry::ExchangeRegistry,
+        traits::MarketDataExchange,
     },
     realtime::{
         RealtimeChannel, RealtimeService, RealtimeSubscription, RealtimeTopic, RealtimeUpdate,
@@ -470,6 +471,14 @@ async fn catalog_rest_bounds_and_bulk_stats() {
         .await;
     assert_eq!(b["bids"], json!([[67190.0, 2.0], [67189.0, 3.0]]));
     assert_eq!(b["nonce"], 1);
+    // Those are contracts of 0.001 BTC. As coins, 1 for sale would fill 50,000
+    // dollars; as what they are, not even 1,000.
+    let exchange = CcxtExchange::new(Venue::Kucoin, h.service.clone());
+    let impact = exchange.fetch_impact(PERP, &Value::Null).await.unwrap();
+    assert_eq!(impact.mid, 67191.0);
+    assert_eq!((impact.buy_bps, impact.sell_bps), ([None; 6], [None; 6]));
+    let spot = exchange.fetch_impact(SPOT_NATIVE, &Value::Null).await;
+    assert!(spot.unwrap().buy_bps[0].is_some());
 
     let c = h
         .post(

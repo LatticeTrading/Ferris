@@ -253,6 +253,7 @@ mod tests {
                 quote: "USDC".into(),
                 market_type: UnifiedMarketType::Perp,
                 expiry: None,
+                fees: None,
                 asset_class: None,
                 active: true,
                 min_order_size: None,
