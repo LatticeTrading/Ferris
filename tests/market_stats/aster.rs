@@ -1,11 +1,11 @@
 //! Aster stock statistics tests. The swap profile acquires the futures catalog
 //! plus `/fapi/v3/ticker/24hr`, `/fapi/v3/premiumIndex` and
-//! `/fapi/v3/fundingInfo`; open interest has no stock method at all.
+//! `/fapi/v3/fundingInfo`; open interest is read market by market.
 
 use axum::{
     extract::State,
     http::{Request, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     Router,
 };
 use ferris_market_data_backend::{
@@ -168,6 +168,13 @@ fn funding_intervals() -> Value {
 }
 
 async fn handler(State(mock): State<AsterMock>, request: Request<axum::body::Body>) -> Response {
+    if request.uri().path() == "/fapi/v1/openInterest" {
+        let symbol = &query(request.uri().query())["symbol"];
+        return axum::Json(
+            json!({"symbol":symbol,"openInterest":"5497.270","time":1700000000123u64}),
+        )
+        .into_response();
+    }
     // Bulk acquisition may carry a product selector, never a symbol filter.
     let query = query(request.uri().query());
     assert!(
@@ -258,7 +265,7 @@ fn number(value: &Value) -> f64 {
 }
 
 #[tokio::test]
-async fn aster_swap_identity_volumes_funding_and_absent_open_interest() {
+async fn aster_swap_identity_volumes_funding_and_unread_open_interest() {
     let (mock, upstream, upstream_stop, upstream_task) = server().await;
     let source = super::ccxt_stats_exchange(Venue::Aster, &upstream, 2_000);
     let snapshot = source.fetch_market_stats(params()).await.unwrap();
@@ -315,14 +322,11 @@ async fn aster_swap_identity_volumes_funding_and_absent_open_interest() {
     assert_eq!(number(&volume["baseVolume"]), 1234.5);
     assert_eq!(number(&volume["quoteVolume"]), 37_000_000.50);
 
-    // Aster exposes no stock open interest method.
-    for (market, reason) in [
-        (&btc, "stock-method-not-supported"),
-        (&alt, "stock-method-not-supported"),
-    ] {
+    // Nobody holds the sweep, so open interest is not read, and says so.
+    for market in [&btc, &alt] {
         let interest = &market["fields"]["openInterest"];
-        assert_eq!(interest["state"], "unsupported");
-        assert_eq!(interest["reason"], reason);
+        assert_eq!(interest["state"], "unavailable");
+        assert_eq!(interest["reason"], "not-read-yet");
         assert_eq!(interest["value"], Value::Null);
     }
 
@@ -383,6 +387,11 @@ async fn aster_http_ws_share_acquisition_and_revise_deltas() {
     assert_eq!(
         selected.markets[&btc]["fields"]["funding"]["value"]["rate"],
         "-0.00002000"
+    );
+    // By this poll the sweep has read it.
+    assert_eq!(
+        selected.markets[&btc]["fields"]["openInterest"]["value"],
+        json!({"openInterestAmount":5497.27,"openInterestValue":null})
     );
 
     // A failed bulk call keeps the last observation without inventing a removal.

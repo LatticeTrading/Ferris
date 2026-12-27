@@ -1118,6 +1118,7 @@ impl MarketStatsSource for TxflowExchange {
             upstream_mode: "sharedWebSocketCache".into(),
             poll_interval_ms: STATS_POLL.as_millis() as u64,
             stale_after_ms: 90_000,
+            field_stale_after_ms: BTreeMap::new(),
             // Sparse native WS deltas are not wired into the coordinator for
             // native sources; the coordinator polls the local cache.
             ws: MarketStatsWsCapability {

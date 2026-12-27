@@ -392,6 +392,7 @@ impl MarketStatsSource for VariationalExchange {
             upstream_mode: "sharedPolling".into(),
             poll_interval_ms: 30_000,
             stale_after_ms: 90_000,
+            field_stale_after_ms: BTreeMap::new(),
             // This describes Ferris downstream WS, not an upstream socket.
             ws: MarketStatsWsCapability {
                 snapshot: true,

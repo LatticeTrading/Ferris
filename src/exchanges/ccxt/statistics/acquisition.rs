@@ -12,14 +12,15 @@ use crate::{
             catalog::CatalogMarket,
             venue::{exchange_error, Provider, Venue},
         },
+        open_interest::Sweep,
         traits::ExchangeError,
     },
-    models::{MarketStatsField, MarketStatsSourceFailure},
+    models::{MarketStatsField, MarketStatsSourceFailure, MarketStatsValue},
 };
 
 use super::{
     failure, failure_reason,
-    fields::oi_field,
+    fields::{invalid_pair, missing_pair, observed, oi_field, unavailable},
     index::{index_intervals, index_tickers},
     Receipt,
 };
@@ -31,6 +32,7 @@ pub(in crate::exchanges::ccxt) struct Acquired {
     pub intervals: Option<HashMap<String, u64>>,
     pub receipts: HashMap<&'static str, Receipt>,
     pub any_bulk_ok: bool,
+    pub sweep: Option<Sweep>,
 }
 
 #[derive(Default)]
@@ -74,6 +76,39 @@ impl Acquired {
             source,
             value.map(|(result, _)| result),
             value.map(|(_, receipt)| *receipt),
+        )
+    }
+
+    /// The newest value the sweep has for this market, however old.
+    pub fn swept_open_interest(
+        &self,
+        entry: &CatalogMarket,
+    ) -> (MarketStatsField, Option<Instant>) {
+        if entry.inverse == Some(true) && entry.market.contract_size.is_none() {
+            return (unavailable("contract-size-not-provided"), None);
+        }
+        let Some((sweep, identity)) = self.sweep.as_ref().zip(entry.market.identity.as_ref())
+        else {
+            return (unavailable("not-read-yet"), None);
+        };
+        let Some(reading) = sweep.reading(&identity.exchange_market_id) else {
+            return missing_pair(sweep.source(), Some("not-read-yet"));
+        };
+        let receipt = Receipt {
+            at: reading.received_at,
+            wall: reading.received_timestamp,
+        };
+        let Some(value) = reading.value else {
+            return invalid_pair(sweep.source(), Some(receipt));
+        };
+        (
+            observed(
+                sweep.source(),
+                MarketStatsValue::OpenInterest(value),
+                reading.exchange_timestamp,
+                Some(receipt),
+            ),
+            Some(receipt.at),
         )
     }
 
