@@ -297,7 +297,9 @@ enum Loose {
 
 /// Reads a number that may arrive as a JSON number or a numeric string.
 /// Anything else is `None`, so one odd field cannot fail a whole response.
-fn loose_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+pub(crate) fn loose_f64<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
     Ok(match Loose::deserialize(deserializer)? {
         Loose::Number(value) => Some(value),
         Loose::Text(text) => text.trim().parse().ok(),
@@ -524,7 +526,7 @@ struct ProtocolEntry {
 
 /// DefiLlama's APIs, which share one request budget.
 #[derive(Clone, Copy)]
-enum Host {
+pub(crate) enum Host {
     Api,
     Stablecoins,
     Yields,
@@ -677,6 +679,29 @@ impl DefiLlamaService {
             }
         })
         .await
+    }
+
+    /// What `project` makes of a reply, for a caller with a cache of its own.
+    /// `ProtocolNotFound` is what DefiLlama says of the last segment.
+    pub(crate) async fn read<U, T>(
+        &self,
+        host: Host,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        project: impl FnOnce(U) -> T + Send + 'static,
+    ) -> Result<T, DefiLlamaError>
+    where
+        U: DeserializeOwned,
+        T: Send + 'static,
+    {
+        self.ensure_on()?;
+        let (status, body) = self.get(host, segments, query).await?;
+        if matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND) {
+            let name = segments.last().copied().unwrap_or_default();
+            return Err(DefiLlamaError::ProtocolNotFound(name.into()));
+        }
+        ensure_success(status)?;
+        parse(body, project).await
     }
 
     fn protocol_slot(&self, slug: &str) -> Arc<Slot<ProtocolTvl>> {

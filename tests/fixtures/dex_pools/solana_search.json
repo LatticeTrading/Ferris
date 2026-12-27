@@ -1,0 +1,319 @@
+{
+  "data": [
+    {
+      "id": "solana_Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+      "type": "pool",
+      "attributes": {
+        "address": "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.453348121020965493247086119",
+        "quote_token_price_usd": "1.0001436652724644505485620663042476830994781",
+        "reserve_in_usd": "15643976.3228",
+        "volume_usd": {
+          "h24": "25928842.844043"
+        },
+        "pool_created_at": "2026-05-01T00:00:06Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "orca",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+      "type": "pool",
+      "attributes": {
+        "address": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.453348121020965493247086119",
+        "quote_token_price_usd": "0.999322368536183636927191120301873610854548",
+        "reserve_in_usd": "5760051.6779",
+        "volume_usd": {
+          "h24": "5960629.13039004"
+        },
+        "pool_created_at": "2026-05-01T00:00:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "raydium-clmm",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+      "type": "pool",
+      "attributes": {
+        "address": "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.57836488914468614487515343807017824966363532",
+        "quote_token_price_usd": "1.0016049510123671378130374130257584157701670645929232590285276",
+        "reserve_in_usd": "2469692.0046",
+        "volume_usd": {
+          "h24": "4026200.603757"
+        },
+        "pool_created_at": "2026-05-01T00:00:06Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "meteora",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
+      "type": "pool",
+      "attributes": {
+        "address": "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.449989716184192526832449303",
+        "quote_token_price_usd": "0.99748846424898473378561306797775210712263719",
+        "reserve_in_usd": "9338036.9314",
+        "volume_usd": {
+          "h24": "1047908.5713076"
+        },
+        "pool_created_at": "2026-05-01T00:00:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "raydium",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_PLf4pCJFFjLZ5bdZVKxAxK5pX4RMCamC3Vmd1JRaDFD",
+      "type": "pool",
+      "attributes": {
+        "address": "PLf4pCJFFjLZ5bdZVKxAxK5pX4RMCamC3Vmd1JRaDFD",
+        "name": "SOL-USDC / USDC",
+        "base_token_price_usd": "1.00111762638467096648218405782718016515447088",
+        "quote_token_price_usd": "1.000917530311570840364201203641200858574472",
+        "reserve_in_usd": "1001661324.0892",
+        "volume_usd": {
+          "h24": "508122.254214246"
+        },
+        "pool_created_at": "2026-11-30T16:18:21Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_G557w7eM3TzJ8aQtWfKzDe5DrfYRWh65NRtZJ8EuAcJv",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "raydium-clmm",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y",
+      "type": "pool",
+      "attributes": {
+        "address": "BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.578267636135599188383778527951635409778005728",
+        "quote_token_price_usd": "1.00175436681057732046230156482351956211153277188042991826045536",
+        "reserve_in_usd": "2193330.2409",
+        "volume_usd": {
+          "h24": "1226602.15126687"
+        },
+        "pool_created_at": "2026-05-01T00:00:06Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "meteora",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_8sKQHfjNhvmAw94PhfvfMcytmqW6jmxvwieYyzXCCPu",
+      "type": "pool",
+      "attributes": {
+        "address": "8sKQHfjNhvmAw94PhfvfMcytmqW6jmxvwieYyzXCCPu",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.589596677126891558280929818762597093203107676",
+        "quote_token_price_usd": "1.00208124788498157960388225352371340634705745862411687001831144",
+        "reserve_in_usd": "94112.2297",
+        "volume_usd": {
+          "h24": "16151975.7949981"
+        },
+        "pool_created_at": "2026-05-01T00:00:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "humidifi",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_HTvjzsfX3yU6BUodCjZ5vZkUrAxMDTrBs3CJaq43ashR",
+      "type": "pool",
+      "attributes": {
+        "address": "HTvjzsfX3yU6BUodCjZ5vZkUrAxMDTrBs3CJaq43ashR",
+        "name": "SOL / USDC",
+        "base_token_price_usd": "60.589547995298416195195210879295552134034160463",
+        "quote_token_price_usd": "1.00215369488359966491088559643786129472241426467310161913063496",
+        "reserve_in_usd": "137250.2167",
+        "volume_usd": {
+          "h24": "8116223.23665739"
+        },
+        "pool_created_at": "2026-05-01T00:00:00Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "meteora",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "solana_AVaGw3P48gJK8aK4Uru59UYta8dtfbSgrQM4G937Y39T",
+      "type": "pool",
+      "attributes": {
+        "address": "AVaGw3P48gJK8aK4Uru59UYta8dtfbSgrQM4G937Y39T",
+        "name": "ERC20 / SOL",
+        "base_token_price_usd": "0.97374092589793913201238862695116509537519431",
+        "quote_token_price_usd": "60.484321594406020482228523041",
+        "reserve_in_usd": "945291022.1004",
+        "volume_usd": {
+          "h24": "812929.57022368"
+        },
+        "pool_created_at": "2026-12-25T08:02:45Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "solana_qbeTZ4wbLwSvcod8GwhmWe2P3BC8YXBeFT32UnzketB",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "solana_So11111111111111111111111111111111111111112",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "raydium-clmm",
+            "type": "dex"
+          }
+        }
+      }
+    }
+  ]
+}

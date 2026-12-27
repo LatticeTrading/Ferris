@@ -128,6 +128,18 @@ impl<T, E: RefreshError> Slot<T, E> {
         }
     }
 
+    /// The value it holds, unless that is older than `max_age`. Asks for
+    /// nothing, so it is for a caller that does not wait for the refresh.
+    pub fn last(&self, max_age: Duration) -> Option<Snapshot<T>> {
+        let state = self.state.lock();
+        let value = state.value.as_ref()?;
+        (value.at.elapsed() <= max_age).then(|| Snapshot {
+            data: value.data.clone(),
+            fetched_at: value.wall_ms,
+            stale: state.error.is_some(),
+        })
+    }
+
     fn record(&self, policy: Policy, key: &str, outcome: Result<T, E>) {
         let mut state = self.state.lock();
         let now = Instant::now();

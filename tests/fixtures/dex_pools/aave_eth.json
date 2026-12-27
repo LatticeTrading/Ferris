@@ -1,0 +1,256 @@
+{
+  "data": [
+    {
+      "id": "eth_0x5ab53ee1d50eef2c1dd3d5402789cd27bb52c1bb",
+      "type": "pool",
+      "attributes": {
+        "address": "0x5ab53ee1d50eef2c1dd3d5402789cd27bb52c1bb",
+        "name": "AAVE / WETH 0.3%",
+        "base_token_price_usd": "95.3665503485",
+        "quote_token_price_usd": "1595.15",
+        "token_price_usd": "95.3665503485",
+        "reserve_in_usd": "4537973.3245",
+        "volume_usd": {
+          "h24": "453030.39373664"
+        },
+        "pool_created_at": "2021-12-29T13:03:09Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap_v3",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0x2187d779d9b173dd7202b38b54dca6eb04d1b32ca261980869195b5b9fa97ef8",
+      "type": "pool",
+      "attributes": {
+        "address": "0x2187d779d9b173dd7202b38b54dca6eb04d1b32ca261980869195b5b9fa97ef8",
+        "name": "AAVE / USDC 0.3%",
+        "base_token_price_usd": "94.8382526345",
+        "quote_token_price_usd": "0.995106275792097",
+        "token_price_usd": "94.8382526345",
+        "reserve_in_usd": "2004506.3525",
+        "volume_usd": {
+          "h24": "140181.419426971"
+        },
+        "pool_created_at": "2025-01-31T04:28:47Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap-v4-ethereum",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0xb983153f242aed756ba7b6f03536a6fbab31779a",
+      "type": "pool",
+      "attributes": {
+        "address": "0xb983153f242aed756ba7b6f03536a6fbab31779a",
+        "name": "AAVE / USDC",
+        "base_token_price_usd": "94.8670648991",
+        "quote_token_price_usd": "0.995393532234981",
+        "token_price_usd": "94.8670648991",
+        "reserve_in_usd": "363795.0118",
+        "volume_usd": {
+          "h24": "541268.292570352"
+        },
+        "pool_created_at": "2026-10-15T12:29:47Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "metric-ethereum",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0x1c60dc7ce348dc9f1e8992c027350acfda4ba66e2365aa87cbdd98c490185088",
+      "type": "pool",
+      "attributes": {
+        "address": "0x1c60dc7ce348dc9f1e8992c027350acfda4ba66e2365aa87cbdd98c490185088",
+        "name": "ETH / AAVE 0.3%",
+        "base_token_price_usd": "1595.15",
+        "quote_token_price_usd": "95.3712180976377",
+        "token_price_usd": "95.3712180976377",
+        "reserve_in_usd": "1062967.4432",
+        "volume_usd": {
+          "h24": "118889.420121041"
+        },
+        "pool_created_at": "2025-01-30T12:58:23Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x0000000000000000000000000000000000000000",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap-v4-ethereum",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0xcd019866bb9876e0c3f135bc5fe856a0566d490c1b2fcca97e8205ee25048e6f",
+      "type": "pool",
+      "attributes": {
+        "address": "0xcd019866bb9876e0c3f135bc5fe856a0566d490c1b2fcca97e8205ee25048e6f",
+        "name": "AAVE / UNI 0.3%",
+        "base_token_price_usd": "95.0012710729",
+        "quote_token_price_usd": "4.69868568737664",
+        "token_price_usd": "95.0012710729",
+        "reserve_in_usd": "1149845.6928",
+        "volume_usd": {
+          "h24": "108318.232061823"
+        },
+        "pool_created_at": "2025-02-01T18:39:23Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0x1f9840a85d5af5bf1d1762f925bdaddc4201f984",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap-v4-ethereum",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0x3de27efa2f1aa663ae5d458857e731c129069f29",
+      "type": "pool",
+      "attributes": {
+        "address": "0x3de27efa2f1aa663ae5d458857e731c129069f29",
+        "name": "wstETH / AAVE 0.292%",
+        "base_token_price_usd": "1993.7064810413",
+        "quote_token_price_usd": "95.3188148058646",
+        "token_price_usd": "95.3188148058646",
+        "reserve_in_usd": "1766974.9792",
+        "volume_usd": {
+          "h24": "12502.9217264985"
+        },
+        "pool_created_at": "2023-10-08T09:14:53Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "balancer_ethereum",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0xdfc14d2af169b0d36c4eff567ada9b2e0cae044f",
+      "type": "pool",
+      "attributes": {
+        "address": "0xdfc14d2af169b0d36c4eff567ada9b2e0cae044f",
+        "name": "AAVE / WETH",
+        "base_token_price_usd": "95.3939020882",
+        "quote_token_price_usd": "1593.52",
+        "token_price_usd": "95.3939020882",
+        "reserve_in_usd": "52450.6394",
+        "volume_usd": {
+          "h24": "470.9932462914"
+        },
+        "pool_created_at": "2021-10-11T01:35:44Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap_v2",
+            "type": "dex"
+          }
+        }
+      }
+    }
+  ]
+}
