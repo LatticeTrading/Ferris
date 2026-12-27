@@ -966,6 +966,255 @@ fn a_ticker_of_two_assets_keeps_its_key_while_the_class_is_missing() {
 }
 
 #[test]
+fn a_database_that_refuses_a_new_market_keeps_the_known_ones_values() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let btc = |minutes: i64| row("bybit", "BTC", minutes as f64, minute(minutes));
+    let new = |minutes: i64| row("bybit", "NEW", minutes as f64, minute(minutes));
+    bench.record(minute(1), vec![btc(1)]);
+    let refuse = |bench: &mut Bench<Writer>, on: bool| {
+        let pragma = format!("PRAGMA query_only = {on}");
+        bench.engine.database().execute_batch(&pragma).unwrap();
+    };
+    refuse(&mut bench, true);
+    let both = round(minute(2), vec![new(2), btc(2)]);
+    assert!(bench.engine.record(both, minute(2) + 5_000).is_err());
+    assert_eq!(bench.at("bybit:BTC", Field::Mark, minute(2)), Some(2.0));
+    assert_eq!(bench.live.read().markets.iter().count(), 1);
+    refuse(&mut bench, false);
+    assert_eq!(bench.record(minute(3), vec![new(3), btc(3)]), 2);
+    drop(bench);
+    let bench = writer(&folder, minute(4));
+    assert_eq!(bench.at("bybit:BTC", Field::Mark, minute(2)), Some(2.0));
+    assert_eq!(bench.at("bybit:NEW", Field::Mark, minute(3)), Some(3.0));
+}
+
+#[test]
+fn hours_fetched_into_the_running_day_reach_the_hourly_values() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let oi = Field::OpenInterest;
+    for minutes in [540, 720] {
+        let mut btc = row("bybit", "BTC", 1.0, minute(minutes));
+        btc.open_interest = coins(1.0, minute(minutes));
+        bench.record(minute(minutes), vec![btc]);
+        bench.engine.tick(minute(minutes) + TICK_AT);
+    }
+    let id = bench.id("bybit:BTC");
+    let points = [(minute(600), 2.0), (minute(660), 3.0)];
+    bench.engine.fill(id, oi, &points, minute(721)).unwrap();
+    assert_eq!(bench.at("bybit:BTC", oi, minute(660)), Some(3.0));
+    bench.engine.tick(PACKED);
+    assert!(bench.live.read().days.is_empty());
+    let hours = |bench: &Bench<Writer>| {
+        [540, 600, 660, 720].map(|minutes| bench.at("bybit:BTC", oi, minute(minutes)))
+    };
+    let expected = [1.0, 2.0, 3.0, 1.0].map(Some);
+    assert_eq!(hours(&bench), expected);
+
+    // As the first version packed it.
+    let first_version = format!(
+        "UPDATE day SET hours_due = 0, backup_due = 0;
+         DELETE FROM hourly WHERE hour IN ({0}, {0} + 1);
+         DELETE FROM meta WHERE key = 'hours_repaired';",
+        hour_of(minute(600))
+    );
+    bench
+        .engine
+        .database()
+        .execute_batch(&first_version)
+        .unwrap();
+    assert_eq!(hours(&bench)[1], None);
+    drop(bench);
+    let file = folder.join("backup/2026-12-28.sqlite");
+    fs::remove_file(&file).unwrap();
+    let mut bench = writer(&folder, PACKED + MINUTE);
+    bench.engine.tick(PACKED + MINUTE);
+    assert_eq!(hours(&bench), expected);
+    assert!(file.exists());
+    // Only once.
+    fs::remove_file(&file).unwrap();
+    drop(bench);
+    let mut bench = writer(&folder, PACKED + 2 * MINUTE);
+    bench.engine.tick(PACKED + 2 * MINUTE);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_price_that_agrees_for_six_hours_makes_it_that_coin_again() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    for minutes in (0..=600).step_by(5) {
+        let is_far = minutes < 75;
+        let mut quotes = vec![
+            row("bybit", "PRL", 1.0, minute(minutes)),
+            // Away once more in between: the hours count anew.
+            row(
+                "lighterxyz",
+                "PRL",
+                if is_far || minutes == 200 { 40.0 } else { 1.05 },
+                minute(minutes),
+            ),
+            row("bybit", "TWO", 1.0, minute(minutes)),
+            row(
+                "nado",
+                "TWO",
+                if is_far { 2.0 } else { 1.05 },
+                minute(minutes),
+            ),
+            row("bybit", "GAP", 1.0, minute(minutes)),
+            row("nado", "PRL", 1.0, minute(minutes)),
+            row("nado", "GAP", 1.0, minute(minutes)),
+        ];
+        // Away for two moments, and without a price between them.
+        if [10, 90].contains(&minutes) {
+            quotes.push(row("lighterxyz", "GAP", 3.0, minute(minutes)));
+        }
+        for quote in quotes {
+            bench.record(minute(minutes), vec![quote]);
+        }
+        bench.engine.tick(minute(minutes) + TICK_AT);
+        let is_split = |native_id: &str| bench.coin(native_id).contains('@');
+        let split = (60..565).contains(&minutes);
+        assert_eq!(is_split("lighterxyz:PRL"), split, "after {minutes} minutes");
+        for two in ["bybit:TWO", "nado:TWO"] {
+            let split = (60..435).contains(&minutes);
+            assert_eq!(is_split(two), split, "{two} after {minutes} minutes");
+        }
+        assert!(minutes < 10 || !is_split("lighterxyz:GAP"));
+    }
+    drop(bench);
+    let mut bench = writer(&folder, minute(601));
+    bench.record(minute(601), vec![row("nado", "TWO", 1.0, minute(601))]);
+    assert_eq!(bench.coin("nado:TWO"), "TWO");
+}
+
+#[test]
+fn a_clock_that_was_ahead_for_a_while_loses_nothing() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let btc = |mark: f64, at: i64| vec![row("bybit", "BTC", mark, at)];
+    let (before, after) = (minute(1_380), minute(1_390));
+    bench.record(before, btc(1.0, before));
+    // A quarter of an hour into Tuesday, by the clock.
+    let ahead = MONDAY + DAY + 15 * MINUTE;
+    bench.record(ahead, btc(2.0, ahead));
+    bench.engine.tick(ahead + TICK_AT);
+    assert!(!folder.join("2026-12-28.log").exists());
+    let marks = |bench: &Bench<Writer>| {
+        [before, after, ahead].map(|at| bench.at("bybit:BTC", Field::Mark, at))
+    };
+    let expected = [1.0, 3.0, 2.0].map(Some);
+    // The clock is right again.
+    assert_eq!(bench.record(after, btc(3.0, after)), 1);
+    assert_eq!(marks(&bench), expected);
+    bench.engine.tick(after + TICK_AT);
+    drop(bench);
+    let mut bench = writer(&folder, after + MINUTE);
+    assert_eq!(marks(&bench), expected);
+    assert_eq!(bench.record(after, btc(3.0, after)), 1);
+    bench.engine.tick(ahead + TICK_AT);
+    assert_eq!(bench.live.read().days.len(), 1);
+    assert_eq!(marks(&bench), expected);
+    drop(bench);
+    let bench = writer(&folder, ahead + MINUTE);
+    assert_eq!(marks(&bench), expected);
+}
+
+#[test]
+fn what_is_cut_off_a_log_is_kept_beside_it() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    for minutes in 0..3 {
+        let btc = row("bybit", "BTC", 1.0, minute(minutes));
+        bench.record(minute(minutes), vec![btc]);
+    }
+    drop(bench);
+    let path = folder.join("2026-12-28.log");
+    let mut bytes = fs::read(&path).unwrap();
+    // The number of rows of the second round.
+    bytes[36 + 6] = 0x7f;
+    fs::write(&path, &bytes).unwrap();
+    let bench = writer(&folder, minute(3));
+    assert_eq!(bench.at("bybit:BTC", Field::Mark, MONDAY), Some(1.0));
+    assert_eq!(fs::read(&path).unwrap(), bytes[..36]);
+    let kept = fs::read(folder.join("2026-12-28.log.torn")).unwrap();
+    assert_eq!(kept, bytes[36..]);
+}
+
+#[test]
+fn a_market_only_the_log_knows_keeps_its_number() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    bench.record(MONDAY, vec![row("bybit", "BTC", 1.0, 1)]);
+    bench.record(minute(1), vec![row("bybit", "NEW", 2.0, 1)]);
+    let lost = bench.id("bybit:NEW");
+    drop(bench);
+    // Restored from yesterday's copy.
+    let conn = Connection::open(folder.join(DATABASE)).unwrap();
+    conn.execute("DELETE FROM market WHERE id = ?1", [lost])
+        .unwrap();
+    let mut bench = writer(&folder, minute(2));
+    bench.record(minute(2), vec![row("bybit", "OTHER", 3.0, 3)]);
+    assert_ne!(bench.id("bybit:OTHER"), lost);
+    assert_eq!(bench.at("bybit:OTHER", Field::Mark, minute(1)), None);
+    assert_eq!(bench.at("bybit:OTHER", Field::Mark, minute(2)), Some(3.0));
+}
+
+#[test]
+fn a_day_is_packed_only_after_its_hours_are_written() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    record_day(&mut bench, MONDAY);
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON hourly
+                  BEGIN SELECT RAISE(ABORT, 'no space'); END";
+    bench.engine.database().execute_batch(refuse).unwrap();
+    bench.engine.tick(PACKED);
+    assert_eq!(bench.live.read().days.len(), 1);
+    let drop = "DROP TRIGGER refuse";
+    bench.engine.database().execute_batch(drop).unwrap();
+    bench.engine.tick(PACKED + MINUTE);
+    assert!(bench.live.read().days.is_empty());
+    let first = hour_of(MONDAY);
+    let hours: Vec<i64> = bench
+        .conn
+        .prepare("SELECT DISTINCT hour FROM total ORDER BY hour")
+        .unwrap()
+        .query_map([], |row| Ok(row.get::<_, i64>(0)? - first))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(hours, (0..24).collect::<Vec<_>>());
+}
+
+#[test]
+fn readers_do_not_wait_while_a_unit_is_saved() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    bench.record(MONDAY, vec![row("bybit", "BTC", 1.0, 1)]);
+    let id = bench.id("bybit:BTC");
+    // The disk takes its time.
+    let busy = Connection::open(folder.join(DATABASE)).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let live = bench.live.clone();
+    let mut engine = bench.engine;
+    let saving = std::thread::spawn(move || {
+        engine
+            .set_unit(id, Field::OpenInterest, Unit::Coins)
+            .unwrap();
+    });
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(live.try_read().is_some());
+    }
+    assert!(!saving.is_finished());
+    busy.execute_batch("ROLLBACK").unwrap();
+    saving.join().unwrap();
+    let unit = live.read().markets.get(id).unwrap().oi_unit;
+    assert_eq!(unit, Some(Unit::Coins));
+}
+
+#[test]
 fn totals_compare_only_exchanges_that_were_recorded_a_day_ago() {
     let folder = Folder::new();
     let mut bench = writer(&folder, MONDAY);
@@ -1049,4 +1298,108 @@ fn totals_compare_only_exchanges_that_were_recorded_a_day_ago() {
     assert_eq!(largest.identity.exchange, "kucoin");
     assert_eq!(totals.coins[1].key, "NEW");
     assert_eq!(totals.coins[1].oi_change_24h, None);
+}
+
+#[test]
+fn totals_follow_a_coin_that_got_another_name() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let market = |exchange: &str, base: &str, mark: f64, minutes: i64| {
+        let mut market = row(exchange, base, mark, minute(minutes));
+        market.open_interest = coins(10.0, minute(minutes));
+        vec![market]
+    };
+    let hour_of_rounds = |bench: &mut Bench<Writer>, minutes: i64, base: &str| {
+        // One exchange names it differently, until the rule knows better.
+        let mut renamed = market("nado", base, 100.0, minutes);
+        renamed[0].identity.market_id = "the same market".into();
+        bench.record(minute(minutes), renamed);
+        bench.record(minute(minutes), market("bybit", "XAUX", 100.0, minutes));
+        bench.record(minute(minutes), market("bybit", "BTC", 7.0, minutes));
+    };
+    // Thirty hours: more than one step, and one of them in a packed day.
+    let last = 30 * 60;
+    for minutes in (0..=last).step_by(60) {
+        hour_of_rounds(&mut bench, minutes, "GOLDX");
+        bench.engine.tick(minute(minutes) + TICK_AT);
+    }
+    for minutes in 1..5 {
+        bench.engine.tick(minute(last + minutes) + TICK_AT);
+    }
+    let sums = |bench: &Bench<Writer>, coin: &str| -> Vec<(i64, f64, i64)> {
+        bench
+            .conn
+            .prepare(
+                "SELECT hour, oi_usd, markets FROM total WHERE kind = 2 AND key = ?1 ORDER BY hour",
+            )
+            .unwrap()
+            .query_map([coin], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? - hour_of(MONDAY),
+                    row.get(1)?,
+                    row.get(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let hours = |oi: f64, markets: i64| (0..=30).map(|h| (h, oi, markets)).collect::<Vec<_>>();
+    assert_eq!(sums(&bench, "GOLDX"), hours(1_000.0, 1));
+    let btc = sums(&bench, "BTC");
+    hour_of_rounds(&mut bench, last + 5, "XAUX");
+    assert_eq!(bench.coin("nado:XAUX"), "XAUX");
+
+    bench.engine.tick(minute(last + 5) + TICK_AT);
+    // A part of it. A restart goes on with the rest.
+    assert!(!sums(&bench, "GOLDX").is_empty());
+    assert!(sums(&bench, "GOLDX").len() < 31);
+    drop(bench);
+    let mut bench = writer(&folder, minute(last + 6));
+    for minutes in 6..9 {
+        bench.engine.tick(minute(last + minutes) + TICK_AT);
+    }
+    assert_eq!(sums(&bench, "GOLDX"), []);
+    assert_eq!(sums(&bench, "XAUX"), hours(2_000.0, 2));
+    assert_eq!(sums(&bench, "BTC"), btc);
+    let due = |sql: &str| -> i64 { bench.conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(due("SELECT COUNT(*) FROM coin_due"), 0);
+    // The copy of the packed day was made again.
+    let copy = open_read_only(&folder.join("backup/2026-12-28.sqlite")).unwrap();
+    let old = "SELECT COUNT(*) FROM total WHERE key = 'GOLDX'";
+    let old: i64 = copy.query_row(old, [], |row| row.get(0)).unwrap();
+    assert_eq!(old, 0);
+}
+
+#[test]
+fn no_totals_are_kept_of_the_time_before_the_first_round() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let mut btc = row("bybit", "BTC", 1.0, minute(601));
+    btc.open_interest = coins(1.0, minute(601));
+    bench.record(minute(601), vec![btc]);
+    let id = bench.id("bybit:BTC");
+    let hours = [(minute(540), 2.0), (minute(600), 2.0)];
+    for field in [Field::OpenInterest, Field::Mark] {
+        bench.engine.fill(id, field, &hours, minute(602)).unwrap();
+    }
+    bench.engine.tick(minute(660) + TICK_AT);
+    let count = |bench: &Bench<Writer>| -> i64 {
+        let count = "SELECT COUNT(*) FROM total";
+        bench.conn.query_row(count, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(count(&bench), 0);
+    let oi = bench.at("bybit:BTC", Field::OpenInterest, minute(540));
+    assert_eq!(oi, Some(2.0));
+    // As the first version left them.
+    let first_version = "DELETE FROM meta WHERE key = 'hours_repaired';
+                         INSERT INTO total SELECT 0, '', hour, 1, 1, 1, 1 FROM hourly GROUP BY hour;";
+    bench
+        .engine
+        .database()
+        .execute_batch(first_version)
+        .unwrap();
+    assert_eq!(count(&bench), 2);
+    drop(bench);
+    assert_eq!(count(&writer(&folder, minute(661))), 0);
 }

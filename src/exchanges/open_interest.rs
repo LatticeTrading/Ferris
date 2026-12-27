@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::{sync::Notify, task::AbortHandle, time::Instant};
 
-use super::traits::ExchangeError;
+use super::{budget::Ban, traits::ExchangeError};
 use crate::models::OpenInterestValue;
 
 /// Two rounds and a minute: one missed reading does not make a value stale.
@@ -88,6 +88,8 @@ struct State {
     /// No request before this, whoever holds the sweep.
     next_start: Instant,
     failure: Option<String>,
+    /// Told when the exchange shuts this address out.
+    ban: Option<Arc<Ban>>,
 }
 
 struct Entry {
@@ -121,7 +123,10 @@ enum Next {
 
 enum Answer {
     Read(Option<f64>, Option<u64>),
-    Refused(Duration),
+    Refused {
+        is_ban: bool,
+        retry_after: Option<Duration>,
+    },
     Failed(String),
 }
 
@@ -168,10 +173,16 @@ impl Sweep {
                     worker: None,
                     next_start: Instant::now(),
                     failure: None,
+                    ban: None,
                 }),
                 listed: Notify::new(),
             }),
         })
+    }
+
+    /// Tells `ban` when the exchange shuts this server's address out.
+    pub fn report_bans(&self, ban: Arc<Ban>) {
+        self.inner.state.lock().ban = Some(ban);
     }
 
     /// Needs a Tokio runtime. A sweep taken up again goes on with the markets
@@ -310,12 +321,15 @@ impl Inner {
         };
         let status = response.status();
         if matches!(status.as_u16(), 418 | 429) {
-            let wait = response
+            let retry_after = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok()?.trim().parse().ok())
-                .map_or(PAUSE, Duration::from_secs);
-            return Answer::Refused(wait.min(LONGEST_PAUSE));
+                .map(Duration::from_secs);
+            return Answer::Refused {
+                is_ban: status.as_u16() == 418,
+                retry_after,
+            };
         }
         if !status.is_success() {
             return Answer::Failed(format!("HTTP {status}"));
@@ -363,7 +377,14 @@ impl Inner {
                     });
                 }
             }
-            Answer::Refused(wait) => {
+            Answer::Refused {
+                is_ban,
+                retry_after,
+            } => {
+                if let Some(ban) = state.ban.as_ref().filter(|_| is_ban) {
+                    ban.banned(retry_after);
+                }
+                let wait = retry_after.unwrap_or(PAUSE).min(LONGEST_PAUSE);
                 // The market keeps its turn.
                 if let Some(entry) = entry {
                     entry.in_flight = false;
