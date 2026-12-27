@@ -150,6 +150,14 @@ impl Provider for DefiLlama {
         }
     }
 
+    /// The two `activity` datasets are minutes of reading, one after the other,
+    /// and each holds its place meanwhile. So there is room for them, for two
+    /// small ones beside them, and one of those is never a refresh nobody waits
+    /// for.
+    fn at_once(&self) -> usize {
+        4
+    }
+
     async fn load(&self, dataset: &str, ctx: &Context) -> Result<Loaded, SeriesError> {
         match dataset.split_once('/') {
             _ if dataset == open_interest::DATASET => self.venues.load(&self.service, ctx).await,

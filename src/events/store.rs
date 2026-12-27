@@ -16,7 +16,7 @@ use crate::recorder::{Keep, Store, StoreError};
 
 const DAY: u64 = 86_400_000;
 /// A figure read within this time after its release is what was published.
-const FRESH: u64 = 3 * DAY;
+pub(super) const FRESH: u64 = 3 * DAY;
 /// Fewer dates ahead than this are worth a warning.
 const LEAST_AHEAD: u64 = 45 * DAY;
 

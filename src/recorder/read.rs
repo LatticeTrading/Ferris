@@ -6,13 +6,14 @@ use std::{
 };
 
 use parking_lot::RwLock;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{
     block, day_of, hour_of,
     live::{stored_block, unpack, Live},
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
     oi_profile::{profile, Change},
+    store::or_empty,
     Field, OiProfile, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
 };
 
@@ -51,6 +52,15 @@ pub struct Point {
     /// Start of the bucket, ms.
     pub time: i64,
     pub value: f64,
+}
+
+/// Of one market.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Closes {
+    /// The days the exchange was asked for, from (inclusive) and until
+    /// (exclusive), ms. One of them without a point had no candle.
+    pub asked: Option<(i64, i64)>,
+    pub points: Vec<Point>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -321,35 +331,49 @@ impl Recorder {
     }
 
     /// Daily closes of `market_ids`, oldest first, each with its day's start
-    /// in ms.
+    /// in ms. A market never recorded is absent.
     pub async fn closes(
         &self,
         market_ids: Vec<String>,
         from: i64,
         until: i64,
-    ) -> Result<HashMap<String, Vec<Point>>, StoreError> {
+    ) -> Result<HashMap<String, Closes>, StoreError> {
         let live = self.recorded()?.live.clone();
         self.store(self.runs(super::Job::Closes))?
             .read(move |conn| {
-                let mut closes = HashMap::new();
-                let mut query = conn.prepare_cached(
-                    "SELECT day, close FROM daily_close
-                     WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
-                )?;
-                for market_id in market_ids {
-                    let id = live.read().markets.find(&market_id).map(|market| market.id);
-                    let Some(id) = id else { continue };
-                    let days = query
-                        .query_map((id, ceil_day(from), ceil_day(until)), |row| {
-                            Ok(Point {
-                                time: row.get::<_, i64>(0)? * DAY,
-                                value: row.get(1)?,
+                let read = || {
+                    let mut closes = HashMap::new();
+                    let mut asked = conn.prepare_cached(
+                        "SELECT first, until FROM daily_close_asked WHERE market = ?1",
+                    )?;
+                    let mut query = conn.prepare_cached(
+                        "SELECT day, close FROM daily_close
+                         WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
+                    )?;
+                    for market_id in market_ids {
+                        let id = live.read().markets.find(&market_id).map(|market| market.id);
+                        let Some(id) = id else { continue };
+                        let asked = asked
+                            .query_row([id], |row| {
+                                let day = |column| {
+                                    Ok::<_, rusqlite::Error>(row.get::<_, i64>(column)? * DAY)
+                                };
+                                Ok((day(0)?, day(1)?))
                             })
-                        })?
-                        .collect::<rusqlite::Result<_>>()?;
-                    closes.insert(market_id, days);
-                }
-                Ok(closes)
+                            .optional()?;
+                        let points = query
+                            .query_map((id, ceil_day(from), ceil_day(until)), |row| {
+                                Ok(Point {
+                                    time: row.get::<_, i64>(0)? * DAY,
+                                    value: row.get(1)?,
+                                })
+                            })?
+                            .collect::<rusqlite::Result<_>>()?;
+                        closes.insert(market_id, Closes { asked, points });
+                    }
+                    Ok(closes)
+                };
+                or_empty(read())
             })
             .await
     }

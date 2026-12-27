@@ -96,7 +96,7 @@ fn wallet(address: &str, name: Value, value: &str, month: Value) -> Value {
 }
 
 fn leaderboard() -> Value {
-    json!({"leaderboardRows": [
+    let mut file = json!({"leaderboardRows": [
         wallet("0xAA00000000000000000000000000000000000001", json!(null), "1000.5",
             json!({"pnl": "-50.25", "roi": "-0.05", "vlm": "900.0"})),
         wallet("0xaa00000000000000000000000000000000000002", json!(" Oven\u{7} Knight "), "200.0",
@@ -105,7 +105,18 @@ fn leaderboard() -> Value {
             json!({"pnl": "300.0", "roi": "0.0", "vlm": "5000.0"})),
         wallet("0xaa00000000000000000000000000000000000004", json!(null), "50.0",
             json!({"pnl": "n/a", "roi": "0.1", "vlm": null})),
-    ]})
+    ]});
+    let weeks = [
+        // Nothing traded, more lost than traded, as much, and an unknown result.
+        json!({"pnl": "0.0", "roi": "0.0", "vlm": "0.0"}),
+        json!({"pnl": "-20.5", "roi": "-0.1", "vlm": "20.0"}),
+        json!({"pnl": "-20.0", "roi": "-0.2", "vlm": "20.0"}),
+        json!({"pnl": null, "roi": "0.1", "vlm": "5.0"}),
+    ];
+    for (row, week) in weeks.into_iter().enumerate() {
+        file["leaderboardRows"][row]["windowPerformances"][1][1] = week;
+    }
+    file
 }
 
 fn vault(address: &str, name: &str, kind: &str, tvl: &str, closed: bool) -> Value {
@@ -227,7 +238,10 @@ async fn traders_are_sorted_searched_and_cut() {
         (&body["stale"], &body["period"]),
         (&json!(false), &json!("month"))
     );
-    assert_eq!(body["total"], 4);
+    assert_eq!(
+        (&body["total"], &body["holdersLeftOut"]),
+        (&json!(3), &json!(1))
+    );
     assert_eq!(
         body["traders"],
         json!([
@@ -240,15 +254,15 @@ async fn traders_are_sorted_searched_and_cut() {
 
     for (query, expected) in [
         // What is not known comes last, up or down.
-        ("", "3214"),
-        ("?order=asc", "1234"),
-        ("?sort=roi", "2431"),
-        ("?sort=volume", "3124"),
-        ("?sort=accountValue", "1243"),
+        ("?holders=1", "3214"),
+        ("?holders=1&order=asc", "1234"),
+        ("?holders=1&sort=roi", "2431"),
+        ("?holders=1&sort=volume", "3124"),
+        ("?holders=1&sort=accountValue", "1243"),
         // Equal values follow the address.
         ("?period=day", "1234"),
-        ("?minAccountValue=50", "214"),
-        ("?minAccountValue=0", "3214"),
+        ("?holders=1&minAccountValue=50", "214"),
+        ("?holders=1&minAccountValue=0", "3214"),
         ("?search=oVEN", "2"),
         ("?search=0xAA00000000000000000000000000000000000001", "1"),
         ("?search=nobody", ""),
@@ -257,8 +271,8 @@ async fn traders_are_sorted_searched_and_cut() {
         assert_eq!(order, expected, "{query}");
     }
     let body = harness.body("traders?search=000&limit=1").await;
-    assert_eq!(body["total"], 4);
-    let body = harness.body("traders?search=0000004").await;
+    assert_eq!(body["total"], 3);
+    let body = harness.body("traders?search=0000004&holders=1").await;
     assert_eq!(body["traders"][0]["pnl"], Value::Null);
     assert_eq!(body["traders"][0]["volume"], Value::Null);
 
@@ -269,6 +283,7 @@ async fn traders_are_sorted_searched_and_cut() {
         "period=year",
         "order=up",
         "minAccountValue=NaN",
+        "holders=2",
         "page=2",
     ] {
         let path = format!("traders?{bad}");
@@ -276,6 +291,32 @@ async fn traders_are_sorted_searched_and_cut() {
         assert_eq!(body["code"], "VALIDATION_ERROR", "{bad}");
     }
     assert_eq!(harness.upstream.calls(), ["leaderboard"]);
+}
+
+#[tokio::test]
+async fn who_only_holds_is_left_out_and_counted() {
+    let harness = Harness::start(CACHED).await;
+    let address = "0xAA00000000000000000000000000000000000002";
+    for (query, expected, left_out) in [
+        ("period=week", "34", 2),
+        ("period=week&sort=accountValue", "43", 2),
+        ("period=week&holders=0", "34", 2),
+        ("period=week&holders=1", "1324", 0),
+        // Only those that would match are counted.
+        ("period=week&minAccountValue=300", "", 1),
+        ("period=week&search=oven", "", 1),
+        // One wallet by its whole address, whatever it is.
+        (&format!("period=week&search={address}"), "2", 0),
+        // The same wallets trade in another period.
+        ("period=day", "1234", 0),
+    ] {
+        let path = format!("traders?{query}");
+        assert_eq!(harness.order(&path, "traders").await, expected, "{query}");
+        let body = harness.body(&path).await;
+        assert_eq!(body["holdersLeftOut"], left_out, "{query}");
+        assert_eq!(body["total"], expected.len(), "{query}");
+    }
+    assert_eq!(harness.service.ranking().await.unwrap().rows().len(), 4);
 }
 
 #[tokio::test]

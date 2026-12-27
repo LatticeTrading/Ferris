@@ -67,6 +67,9 @@ pub struct Market {
     pub group: Group,
     #[serde(rename = "type")]
     pub kind: Kind,
+    /// Who decides, for a decision.
+    #[serde(skip)]
+    pub institution: Option<String>,
     pub title: String,
     /// The coin, as [`coins::of`] calls it.
     pub asset: Option<String>,
@@ -340,6 +343,7 @@ fn coin(perp: &str) -> String {
 struct Subject {
     group: Group,
     kind: Kind,
+    institution: Option<String>,
     title: String,
     perp: Option<String>,
     level: Option<f64>,
@@ -356,6 +360,7 @@ impl Subject {
                 false => Group::Other,
             },
             kind: Kind::Other,
+            institution: fields.get("institution").map(String::from),
             title,
             perp: perp.clone(),
             level: None,
@@ -407,6 +412,7 @@ impl Subject {
                 false => Group::Other,
             },
             kind,
+            institution: None,
             title: title.trim().to_string(),
             perp,
             level,
@@ -430,6 +436,7 @@ impl Subject {
             id,
             group: self.group,
             kind: self.kind,
+            institution: self.institution,
             title: self.title,
             asset: self.perp.as_deref().map(coin),
             perp: self.perp,
