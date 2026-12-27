@@ -48,6 +48,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
+- The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
@@ -407,7 +408,7 @@ Delivery:
 2. Exactly one `{"type":"liquidations","mode":"snapshot",...}` frame with the rows the shared topic still retains (at most 100, oldest first, possibly `[]`), so a viewer that joins between liquidations is not empty.
 3. `{"type":"liquidations","mode":"update",...}` frames with new rows only.
 
-**There is no durable history.** The retained rows live only in the shared topic: they start when its first viewer subscribes and are discarded when its last viewer leaves. A print the venue replays after a reconnect is recognised by its native id and not sent twice; venues without ids (Binance, Bybit) do not replay. `UPSTREAM_ERROR` means rows may have been missed while the source was down; a `CLIENT_LAGGED` warning on this channel means `droppedMessages` updates or rows were missed while it stayed up (see the control frames above).
+**This channel has no history.** What Binance and Bybit published is at [`GET /v1/liquidations`](#get-v1liquidations), on a server with a recorder. The retained rows live only in the shared topic: they start when its first viewer subscribes and are discarded when its last viewer leaves. A print the venue replays after a reconnect is recognised by its native id and not sent twice; venues without ids (Binance, Bybit) do not replay. `UPSTREAM_ERROR` means rows may have been missed while the source was down; a `CLIENT_LAGGED` warning on this channel means `droppedMessages` updates or rows were missed while it stayed up (see the control frames above).
 
 ```json
 {
@@ -1623,6 +1624,8 @@ Ferris can keep the past of every perpetual and dated future: open interest, mar
 
 The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
 
+A day's file also holds what other modules keep of that day and cannot fetch again: the liquidations, their markets and the times they were read. Rows that are added to a day after its file was written, such as Bitfinex's past, are not in it; they are fetched again.
+
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
 ```bash
@@ -1695,6 +1698,38 @@ No parameters. Worked out once a minute.
 - `closedAt` is the last regular close of the New York Stock Exchange: 16:00 there, 13:00 on short days. Closed and short days are a table in `src/us_close.rs`, copied from the [NYSE's calendar](https://www.nyse.com/markets/hours-calendars). It covers 2026 to 2029: add a year before its January.
 - `price` is the market's mark price of the recorded minute nearest to the close, at most 10 minutes away. Markets without one are left out.
 - `closedAt` is `null`, and `prices` empty, when nothing was recorded around the close or the table does not cover the year. `nextCloseAt` is `null` where the table ends.
+
+#### `GET /v1/liquidations`
+
+What the job `liquidations` stored, read from the database for each request. Query: `exchange`; `marketId` (default: all markets); `since` (ms, default 24 hours ago, at most 7 days ago); `until` (ms, exclusive, default now); `limit` (1 to 5,000, default 1,000, the newest).
+
+```json
+{
+  "source": "bybit", "sourceUrl": "https://www.bybit.com",
+  "fetchedAt": 1798344600000, "stale": false,
+  "recordedSince": 1798700000000, "partial": false, "more": false,
+  "rows": [{
+    "exchange": "bybit", "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"HYPEUSDT\"]",
+    "exchangeMarketId": "HYPEUSDT", "symbol": "HYPE/USDT", "kind": "liquidation",
+    "side": "buy", "positionSide": "short", "price": 64.488, "priceType": "bankruptcy",
+    "amount": 1.0, "amountUnit": "base", "amountCurrency": "HYPE",
+    "notional": 64.488, "notionalCurrency": "USDT", "timestamp": 1798344313889, "id": null
+  }]
+}
+```
+
+| Exchange | Since | How |
+| --- | --- | --- |
+| `binance` | the recorder's first day | One subscription to the all-market topic of USD-M. At most one order per symbol and second, so `partial` is always true |
+| `bybit` | the recorder's first day | `allLiquidation` of every linear and inverse contract, on three sockets of the recorder's own. New listings are added within five minutes |
+| `bitfinex` | 2019-07-28 | `/v2/liquidations/hist`, asked every minute, futures and margin positions. A position is one row, with the time it began to be closed, its size then and the average price it was closed at (`null` before September 2019). `id` is the position's |
+| `nado` | 2025-11-17 | The difference between two snapshots of `cumulative_liquidation_amounts`, five minutes apart (an hour in the past before the first start). A row has a value and the time of the later snapshot; side, price, `priceType` and amount are `null` |
+
+- Rows are the `liquidations` channel's, oldest first, without `info` and `datetime`. Two equal rows are two liquidations.
+- `more` says that `limit` cut older rows. To page back, ask with `until` = the time of the oldest row plus 1 and drop the rows you have.
+- `recordedSince` is where the record begins, `null` before it does. On Bitfinex and Nado it moves back while their past is fetched: about 2 hours for Nado, longer for Bitfinex, at 3 requests a minute.
+- `partial` says that some of the time asked for, after `recordedSince`, was not read: the server or the connection was down. Nothing is known of it. `stale` is true while nothing is being read, and `fetchedAt` is when it last was.
+- Other exchanges answer `501 UNSUPPORTED_FEATURE`; a `marketId` of another exchange `400 BAD_SYMBOL`.
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 

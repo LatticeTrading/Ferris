@@ -18,7 +18,7 @@ use ferris_market_data_backend::{
     },
     fear_greed::{self, FearGreedService},
     hyperliquid::{self, budget::Limits},
-    impact,
+    impact, liquidation_history,
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, Recorder, RecorderConfig},
@@ -100,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;
+    liquidation_history::start(&recorder, &ccxt, &realtime, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
     let state = AppState::new(registry.clone(), realtime);
@@ -126,6 +127,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
+        .merge(liquidation_history::router(
+            recorder.clone(),
+            exchanges.clone(),
+        ))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
         // compresses towards browsers, but the way to it, and clients that go

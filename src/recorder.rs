@@ -49,7 +49,7 @@ pub use figures::{DepthFigures, ExchangeState, Figures, MarketFigures, DEPTH_MIN
 pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use routes::router;
 pub(crate) use routes::RouteError;
-pub use store::{Store, StoreError};
+pub use store::{Keep, Store, StoreError};
 
 use follower::Follower;
 use live::Live;

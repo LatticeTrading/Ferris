@@ -20,6 +20,7 @@ mod venue;
 mod venues;
 
 pub use catalog::{Catalog, CatalogMarket};
+pub(crate) use liquidations::{Execution, Markets as LiquidationMarkets};
 pub use owner::{CatalogSnapshot, CcxtService};
 pub(crate) use stream::PreparedTopic;
 pub use venue::{CatalogScope, Venue};
