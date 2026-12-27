@@ -1,0 +1,53 @@
+[
+ {
+  "tokens": [
+   {
+    "name": "USDC",
+    "szDecimals": 8,
+    "weiDecimals": 8,
+    "index": 0,
+    "tokenId": "0x6d1e7cde53ba9467b783cb7c530ce054",
+    "isCanonical": true,
+    "evmContract": {
+     "address": "0x6b9e773128f453f5c2c60935ee2de2cbc5390a24",
+     "evm_extra_wei_decimals": -2
+    },
+    "fullName": null,
+    "deployerTradingFeeShare": "0.0"
+   }
+  ],
+  "universe": [
+   {
+    "tokens": [
+     1,
+     0
+    ],
+    "name": "PURR/USDC",
+    "index": 0,
+    "isCanonical": true
+   }
+  ]
+ },
+ [
+  {
+   "prevDayPx": "0.075197",
+   "dayNtlVlm": "263567.5723200001",
+   "markPx": "0.075289",
+   "midPx": "0.0752795",
+   "circulatingSupply": "594460782.2767299414",
+   "coin": "PURR/USDC",
+   "totalSupply": "594460793.5832500458",
+   "dayBaseVlm": "3497019.0"
+  },
+  {
+   "prevDayPx": "68.937",
+   "dayNtlVlm": "14072199.7551600132",
+   "markPx": "69.012",
+   "midPx": "69.0115",
+   "circulatingSupply": "300397342.9768193364",
+   "coin": "@107",
+   "totalSupply": "998508979.8599590063",
+   "dayBaseVlm": "202633.7600000001"
+  }
+ ]
+]

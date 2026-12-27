@@ -3,10 +3,16 @@
 
 use super::{Deps, Provider, SeriesError};
 
+mod cftc;
 mod defillama;
+mod derived;
 mod fear_greed;
+mod federalreserve;
+mod fiscaldata;
 mod hacker_news;
+mod hyperliquid;
 mod mempool;
+mod newyorkfed;
 mod recorder;
 mod treasury;
 mod wikimedia;
@@ -20,6 +26,12 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(hacker_news::HackerNews::new(deps)?),
         Box::new(recorder::Recorded::new(deps)),
         Box::new(mempool::Mempool::new(deps)),
+        Box::new(hyperliquid::Hyperliquid::new(deps)),
         Box::new(treasury::Treasury::new(deps)?),
+        Box::new(newyorkfed::NewYorkFed::new(deps)?),
+        Box::new(fiscaldata::FiscalData::new(deps)?),
+        Box::new(federalreserve::FederalReserve::new(deps)?),
+        Box::new(derived::Derived),
+        Box::new(cftc::Cftc::new(deps)?),
     ])
 }

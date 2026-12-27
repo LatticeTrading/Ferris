@@ -1,0 +1,231 @@
+{
+ "repo": {
+  "operations": [
+   {
+    "operationId": "RP 122426 2",
+    "auctionStatus": "Results",
+    "operationDate": "2026-12-24",
+    "settlementDate": "2026-12-24",
+    "maturityDate": "2026-12-28",
+    "operationType": "Reverse Repo",
+    "operationMethod": "Fixed Rate",
+    "settlementType": "Same Day",
+    "termCalenderDays": 4,
+    "term": "Overnight",
+    "releaseTime": "12:45",
+    "closeTime": "13:15",
+    "note": "",
+    "lastUpdated": "2026-12-24 13:15:27",
+    "participatingCpty": 1,
+    "acceptedCpty": 1,
+    "totalAmtSubmitted": 850000000,
+    "totalAmtAccepted": 850000000,
+    "details": [
+     {
+      "securityType": "Treasury",
+      "amtSubmitted": 850000000,
+      "amtAccepted": 850000000,
+      "percentOfferingRate": 4.0,
+      "percentAwardRate": 4.0
+     }
+    ]
+   },
+   {
+    "operationId": "RP 122326 2",
+    "auctionStatus": "Results",
+    "operationDate": "2026-12-23",
+    "settlementDate": "2026-12-23",
+    "maturityDate": "2026-12-24",
+    "operationType": "Reverse Repo",
+    "operationMethod": "Fixed Rate",
+    "settlementType": "Same Day",
+    "termCalenderDays": 1,
+    "term": "Overnight",
+    "releaseTime": "12:45",
+    "closeTime": "13:15",
+    "note": "",
+    "lastUpdated": "2026-12-23 13:15:35",
+    "participatingCpty": 2,
+    "acceptedCpty": 2,
+    "totalAmtSubmitted": 1415000000,
+    "totalAmtAccepted": 1415000000,
+    "details": [
+     {
+      "securityType": "Treasury",
+      "amtSubmitted": 1415000000,
+      "amtAccepted": 1415000000,
+      "percentOfferingRate": 4.0,
+      "percentAwardRate": 4.0
+     }
+    ]
+   },
+   {
+    "operationId": "RP 122226 2",
+    "auctionStatus": "Results",
+    "operationDate": "2026-12-22",
+    "settlementDate": "2026-12-22",
+    "maturityDate": "2026-12-23",
+    "operationType": "Reverse Repo",
+    "operationMethod": "Fixed Rate",
+    "settlementType": "Same Day",
+    "termCalenderDays": 1,
+    "term": "Overnight",
+    "releaseTime": "12:45",
+    "closeTime": "13:15",
+    "note": "",
+    "lastUpdated": "2026-12-22 13:15:32",
+    "participatingCpty": 4,
+    "acceptedCpty": 4,
+    "totalAmtSubmitted": 262000000,
+    "totalAmtAccepted": 262000000,
+    "details": [
+     {
+      "securityType": "Treasury",
+      "amtSubmitted": 262000000,
+      "amtAccepted": 262000000,
+      "percentOfferingRate": 4.0,
+      "percentAwardRate": 4.0
+     }
+    ]
+   },
+   {
+    "operationId": "RP 051326 99",
+    "auctionStatus": "Results",
+    "operationDate": "2026-05-13",
+    "settlementDate": "2026-05-13",
+    "maturityDate": "2026-05-14",
+    "operationType": "Reverse Repo",
+    "operationMethod": "Fixed Rate",
+    "settlementType": "Same Day",
+    "termCalenderDays": 1,
+    "term": "Overnight",
+    "releaseTime": "10:00",
+    "closeTime": "10:30",
+    "note": "This operation is a Small Value Exercise (SVE), the daily ON RRP operation will still take place at its regularly scheduled time (12:45pm)",
+    "lastUpdated": "2026-05-13 10:59:00",
+    "totalAmtSubmitted": 110000000,
+    "totalAmtAccepted": 110000000,
+    "details": [
+     {
+      "securityType": "Treasury",
+      "amtSubmitted": 110000000,
+      "amtAccepted": 110000000,
+      "percentOfferingRate": 3.5,
+      "percentAwardRate": 3.5
+     }
+    ],
+    "propositions": [
+     {
+      "counterpartyType": "bank",
+      "amtAccepted": 11000000
+     },
+     {
+      "counterpartyType": "gse",
+      "amtAccepted": 10000000
+     },
+     {
+      "counterpartyType": "mmf",
+      "amtAccepted": 63000000
+     },
+     {
+      "counterpartyType": "pd",
+      "amtAccepted": 26000000
+     }
+    ]
+   },
+   {
+    "operationId": "RP 051326 26",
+    "auctionStatus": "Results",
+    "operationDate": "2026-05-13",
+    "settlementDate": "2026-05-13",
+    "maturityDate": "2026-05-14",
+    "operationType": "Reverse Repo",
+    "operationMethod": "Fixed Rate",
+    "settlementType": "Same Day",
+    "termCalenderDays": 1,
+    "term": "Overnight",
+    "releaseTime": "12:45",
+    "closeTime": "13:15",
+    "note": "",
+    "lastUpdated": "2026-05-13 13:15:52",
+    "participatingCpty": 5,
+    "acceptedCpty": 5,
+    "totalAmtSubmitted": 3609000000,
+    "totalAmtAccepted": 3609000000,
+    "details": [
+     {
+      "securityType": "Treasury",
+      "amtSubmitted": 3609000000,
+      "amtAccepted": 3609000000,
+      "percentOfferingRate": 3.5,
+      "percentAwardRate": 3.5
+     }
+    ],
+    "propositions": [
+     {
+      "counterpartyType": "bank",
+      "amtAccepted": 0
+     },
+     {
+      "counterpartyType": "gse",
+      "amtAccepted": 609000000
+     },
+     {
+      "counterpartyType": "mmf",
+      "amtAccepted": 1500000000
+     },
+     {
+      "counterpartyType": "pd",
+      "amtAccepted": 1500000000
+     }
+    ]
+   },
+   {
+    "operationId": "RP 092313 1",
+    "auctionStatus": "Results",
+    "operationDate": "2013-09-23",
+    "settlementDate": "2013-09-23",
+    "maturityDate": "2013-09-24",
+    "operationType": "Reverse Repo",
+    "operationMethod": "Fixed Rate",
+    "settlementType": "Same Day",
+    "termCalenderDays": 1,
+    "term": "Overnight",
+    "closeTime": "11:45",
+    "note": "This operation is part of the Fixed-Rate RRP operational readiness program announced in our September 20, 2013 <a href=\"http://www.newyorkfed.org/markets/opolicy/operating_policy_130920.html\">statement</a>.",
+    "lastUpdated": "2015-12-05 16:04:47",
+    "participatingCpty": 76,
+    "totalAmtSubmitted": 11809000000,
+    "totalAmtAccepted": 11809000000,
+    "details": [
+     {
+      "securityType": "Treasury",
+      "amtSubmitted": 11809000000,
+      "amtAccepted": 11809000000,
+      "percentAwardRate": 0.01,
+      "percentHighRate": 0.01,
+      "percentLowRate": 0.01
+     }
+    ],
+    "propositions": [
+     {
+      "counterpartyType": "bank",
+      "amtAccepted": 92000000
+     },
+     {
+      "counterpartyType": "gse",
+      "amtAccepted": 1000000000
+     },
+     {
+      "counterpartyType": "mmf",
+      "amtAccepted": 9810000000
+     },
+     {
+      "counterpartyType": "pd",
+      "amtAccepted": 907000000
+     }
+    ]
+   }
+  ]
+ }
+}

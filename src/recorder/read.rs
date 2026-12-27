@@ -356,7 +356,19 @@ pub(super) fn stored_instant(
     at: i64,
 ) -> rusqlite::Result<Vec<f32>> {
     let mut values = vec![f32::NAN; live.read().markets.len()];
-    if at % HOUR != 0 || !read_hour(conn, field, hour_of(at), &mut values)? {
+    let mut hourly = values.clone();
+    if at % HOUR == 0 && read_hour(conn, field, hour_of(at), &mut hourly)? {
+        // The running day may have got that minute later, from a fetch. What
+        // the hour has of the minutes before stays the second choice.
+        let last = (at.rem_euclid(DAY) / MINUTE) as usize;
+        let window = last.saturating_sub(MAX_AGE_MINUTES as usize - 1)..=last;
+        unpacked(live, day_of(at), field, window, &mut values);
+        for (value, hourly) in values.iter_mut().zip(hourly) {
+            if value.is_nan() {
+                *value = hourly;
+            }
+        }
+    } else {
         let last = at.div_euclid(MINUTE);
         let first = last - MAX_AGE_MINUTES + 1;
         let day = |minute: i64| minute.div_euclid(MINUTES as i64);

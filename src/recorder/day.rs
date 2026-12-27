@@ -37,10 +37,12 @@ impl Day {
                 if value.is_nan() {
                     continue;
                 }
-                slot[*id as usize][field] = *value;
-                if filled {
+                let stored = &mut slot[*id as usize][field];
+                // One that is there already was counted.
+                if filled && stored.is_nan() {
                     *self.filled.entry((*id, field)).or_default() += 1;
                 }
+                *stored = *value;
             }
         }
     }
@@ -74,6 +76,32 @@ impl Day {
             }
         }
         fields
+    }
+
+    /// Puts back what was packed. `ids` as in [`Day::store`].
+    pub fn take_block(
+        &mut self,
+        id: u32,
+        ids: usize,
+        field: Field,
+        values: &block::Values,
+        filled: u16,
+    ) {
+        for (minute, value) in values.iter().enumerate() {
+            if !value.is_nan() {
+                let mut row = [f32::NAN; 5];
+                row[field as usize] = *value;
+                self.store(minute, ids, &[(id, row)], false);
+            }
+        }
+        if filled > 0 {
+            self.filled.insert((id, field as usize), filled);
+        }
+    }
+
+    /// Whether any minute came from an exchange's history.
+    pub fn has_filled(&self) -> bool {
+        !self.filled.is_empty()
     }
 
     pub fn filled(&self, id: u32, field: Field) -> u16 {

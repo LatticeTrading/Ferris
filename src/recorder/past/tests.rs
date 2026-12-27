@@ -398,6 +398,72 @@ async fn a_refusal_is_waited_out_and_loses_nothing() {
 }
 
 #[tokio::test]
+async fn a_gap_that_could_not_be_noted_is_found_again() {
+    let mock = Mock::start(|call, _| Some(binance(call))).await;
+    let folder = Folder::new();
+    let recorder = folder.recorder().await;
+    let slot = round_slot();
+    let targets = record(&recorder, &["BTC"], slot, 7.0).await;
+    let fetcher = Fetcher::new(recorder.clone(), mock.source(Kind::Binance)).unwrap();
+    finish(&fetcher, &targets, &mut Vec::new()).await;
+    let mut seen = fetcher.newest().unwrap();
+    seen[targets[0].id as usize] = slot - HOUR;
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON past_gap
+                  BEGIN SELECT RAISE(ABORT, 'no space'); END";
+    fetcher.store.create(refuse).await.unwrap();
+    assert!(fetcher.new_gaps(&targets, &mut seen).await.is_err());
+    fetcher.store.create("DROP TRIGGER refuse").await.unwrap();
+    assert_eq!(
+        fetcher.new_gaps(&targets, &mut seen).await.unwrap().len(),
+        1
+    );
+    assert_eq!(
+        fetcher.new_gaps(&targets, &mut seen).await.unwrap().len(),
+        0
+    );
+    recorder.stop().await;
+}
+
+#[tokio::test]
+async fn a_ban_is_shared_with_the_rounds() {
+    let mock = Mock::start(|call, before| {
+        Some(match before {
+            0 => (
+                axum::http::StatusCode::IM_A_TEAPOT,
+                [("retry-after", "1")],
+                "banned",
+            )
+                .into_response(),
+            _ => binance(call),
+        })
+    })
+    .await;
+    let folder = Folder::new();
+    let recorder = folder.recorder().await;
+    let targets = record(&recorder, &["BTC"], round_slot(), 7.0).await;
+    let fetcher = Fetcher::new(recorder.clone(), mock.source(Kind::Binance)).unwrap();
+    let ban = recorder.ban("binance");
+    // Of the rounds.
+    let start = Instant::now();
+    ban.banned(Some(Duration::from_secs(1)));
+    let watch = async {
+        while mock.calls().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(mock.calls()[0].at - start >= Duration::from_secs(1));
+        // Of the past.
+        while ban.until().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let mut seen = Vec::new();
+    tokio::join!(finish(&fetcher, &targets, &mut seen), watch);
+    let calls = mock.calls();
+    assert!(calls[1].at - calls[0].at >= Duration::from_secs(1));
+    recorder.stop().await;
+}
+
+#[tokio::test]
 async fn recorded_minutes_keep_their_value_and_the_past_shows_since_when() {
     let mock = Mock::start(|call, _| Some(binance(call))).await;
     let folder = Folder::new();
@@ -464,7 +530,7 @@ async fn a_market_listed_last_week_is_done_early_and_a_rejected_one_stops_nobody
 /// A page of the last two hours.
 async fn page(mock: &Mock, kind: Kind, targets: &[Target]) -> Vec<Vec<Sample>> {
     let source = mock.source(kind);
-    let http = Http::new(&source).unwrap();
+    let http = Http::new(&source, Arc::default()).unwrap();
     let now = AT + 1;
     let page = source.page(&http, targets, AT - 2 * HOUR, now, now).await;
     page.unwrap().samples
@@ -546,7 +612,7 @@ async fn a_row_of_extended_is_the_value_at_the_end_of_its_hour() {
     })
     .await;
     let source = mock.source(Kind::Extended);
-    let http = Http::new(&source).unwrap();
+    let http = Http::new(&source, Arc::default()).unwrap();
     // 07:20, from 05:30.
     let (floor, now) = (AT - 90 * MINUTE, AT + 20 * MINUTE);
     let targets = [target("BTC-USD")];
@@ -573,7 +639,7 @@ async fn bybits_hourly_rows_are_the_values_at_their_time() {
     })
     .await;
     let source = mock.source(Kind::Bybit);
-    let http = Http::new(&source).unwrap();
+    let http = Http::new(&source, Arc::default()).unwrap();
     let targets = [target("BTCUSDT")];
     let now = AT + 31 * DAY;
     let page = source
@@ -654,7 +720,7 @@ async fn contracts_become_coins_and_snapshots_marks() {
     );
 
     let source = mock.source(Kind::Bitfinex);
-    let http = Http::new(&source).unwrap();
+    let http = Http::new(&source, Arc::default()).unwrap();
     let targets = [target("tBTCF0:USTF0")];
     let page = source
         .page(&http, &targets, AT - DAY, AT + 1, AT + 1)

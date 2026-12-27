@@ -98,8 +98,12 @@ pub struct Setup {
 impl Setup {
     pub fn new() -> Self {
         let settings = [
+            "CFTC_BASE_URL",
             "COINGECKO_BASE_URL",
+            "FEDERALRESERVE_BASE_URL",
+            "FISCALDATA_BASE_URL",
             "HACKER_NEWS_BASE_URL",
+            "NEWYORKFED_BASE_URL",
             "TREASURY_BASE_URL",
             "WIKIMEDIA_BASE_URL",
         ]
