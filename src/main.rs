@@ -45,7 +45,7 @@ use ferris_market_data_backend::{
     mempool_space::{self, MempoolSpaceService},
     options::{self, OptionsConfig, OptionsService},
     realtime::RealtimeService,
-    recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    recorder::{self, books::Books, past::Past, rounds::Rounds, Recorder, RecorderConfig},
     sectors,
     series::{self, SeriesConfig, SeriesService},
     sources, us_close,
@@ -131,11 +131,12 @@ async fn main() -> anyhow::Result<()> {
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
-    let state = AppState::new(registry.clone(), realtime).with_recorder(recorder.clone());
+    let state = AppState::new(registry.clone(), realtime.clone()).with_recorder(recorder.clone());
     let off: Vec<_> = sources::off().collect();
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
+    let books = Books::start(&recorder, &registry, &realtime);
     let closes = DailyCloses::start(&recorder, &registry, sources::is_off).await;
     let breadth = Breadth::start(&registry, &closes);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
@@ -316,6 +317,7 @@ async fn main() -> anyhow::Result<()> {
     census.stop().await;
     past.stop().await;
     ratios.stop().await;
+    books.stop().await;
     breadth.stop().await;
     closes.stop().await;
     settlements.stop().await;

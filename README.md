@@ -57,7 +57,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the markets added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the markets added up by exchange and by coin: `GET /v1/market-totals`; the exchanges compared: `GET /v1/exchanges`; see [Recorder](#recorder)
 - The past of a market's figures, and the funding every perpetual of an exchange paid: `GET /v1/market-history`, `GET /v1/funding-summary/{exchange}`, `GET /v1/funding-grid/{exchange}`; see [Market history](#market-history)
 - Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
 - Large TWAPs running on Hyperliquid: `GET /v1/hyperliquid/twaps`; see [Census](#census)
@@ -112,7 +112,7 @@ Deployment note: `/v1/ws` is a required HTTP WebSocket-upgrade route. A plain `G
 
 ### Limits and optional sources
 
-Defaults remain 100 trades and 200 candles. Positive trade/candle limits are capped: Binance/Bybit 1,000; Aster trades 1,000 and candles 1,500; Hyperliquid 5,000 (actual trades limited to the upstream window); Lighter trades 100 and candles 500; Extended trades 1,000 and candles 10,000; Apex trades 1,000 and candles 200; Bitfinex trades/candles 10,000; KuCoin trades 100 and candles 1,500 spot / 200 contract. Bybit spot trades are capped at 60. Zero limits are rejected.
+Defaults remain 100 trades and 200 candles. Positive trade/candle limits are capped: Binance/Bybit 1,000; Aster trades 1,000 and candles 1,500; Hyperliquid 5,000 (actual trades limited to the upstream window); Lighter trades 100 and candles 500; Extended trades 1,000 and candles 10,000; Apex trades 1,000 and candles 200 (from `since` on, which Apex itself ignores without an end); Bitfinex trades/candles 10,000; KuCoin trades 100 and candles 1,500 spot / 200 contract. Bybit spot trades are capped at 60. Zero limits are rejected.
 
 Book display depth uses top-level `limit`, then `params.levels`, `depth`, `limit`. Default 100, except Hyperliquid 20 and Bybit options 25. Maxima: Hyperliquid 20, Lighter 100, Apex 200, Bitfinex 250, Binance/Aster/Extended 1,000 (Binance spot 5,000), Bybit 10,000 (options 25). Over-depth requests return 501 instead of silently clamping. Bybit spot above 200 and contracts above 1,000 use stock's full-book endpoint. Binance contract depth is rounded up to a supported source limit before top-N projection.
 
@@ -2265,7 +2265,7 @@ No parameters. Worked out once a minute.
 - `oiCoins` counts coins (PEPE, not 1000PEPE). `priceUsd` is the market's own mark price per coin; amounts in dollars use the coin's median price over its markets in USD, USDT, USDC and USDT0.
 - `fundingApr` is percent a year. Changes are percent: of coins for open interest, of the mark price for `price…`. The 7-day change compares with the nearest full hour.
 - `readyAt` is when the recording covers a window.
-- `bids1pctUsd` and `asks1pctUsd` rest within 1% of mid: the median of up to 24 hourly books, `null` under $5M of open interest. `depthComplete: false` means at least this much.
+- `bids1pctUsd` and `asks1pctUsd` rest within 1% of mid: the median of the books read in the last 24 hours, `null` under $5M of open interest. `depthComplete: false` means at least this much.
 
 #### `GET /v1/recorder/unusual`
 
@@ -2427,6 +2427,29 @@ Open interest, 24h volume and funding of all recorded markets, added up by excha
 - `markets` and `exchanges` count those with open interest or volume. A figure no market has is `null`, such as TxFlow's volume.
 - `marketIds` in a row are those of the query that are this coin. An id that was never recorded has no row.
 - `silent` names exchanges without a value for 10 minutes. No sum has them.
+
+#### `GET /v1/exchanges`
+
+The exchanges side by side: volume, open interest, and how BTC, ETH or SOL trades there. Worked out once a minute.
+
+`coin` is `BTC` (default), `ETH` or `SOL`.
+
+```json
+{
+  "source": "ferris", "sourceUrl": null, "fetchedAt": 1798344000000, "stale": false, "coin": "BTC",
+  "exchanges": [
+    {"exchange": "bybit", "perpVolume24hUsd": 9100000000, "openInterestUsd": 7200000000,
+     "openInterestMissing": 0, "markets": 640, "spreadBps": 0.02, "depth10BpsUsd": 14200000,
+     "depthIsFloor": false, "volumeTiming": 0.55, "volumeTimingAgainst": "binance"}
+  ]
+}
+```
+
+- Volume, open interest and `markets` are sums over all perpetuals. `openInterestMissing` counts those without a figure.
+- `spreadBps` and `depth10BpsUsd` are of the coin's perpetual with the most open interest there: the median of 24 hours, a book every 5 minutes. The depth is what rests within 10 basis points of mid, in dollars, on the thinner side. `depthIsFloor`: at least this much, because the books an exchange gives end sooner. `null` where there is no order book (Variational).
+- `volumeTiming` says how closely the exchange's BTC volume rises and falls, minute by minute, with that of `volumeTimingAgainst`: a rank correlation over the last 200 minutes, -1 to 1, made once an hour. The largest exchange is compared with the next one. A low value is unusual and proves nothing. `null` without one-minute candles.
+
+The books are read by the recorder's job `books`: every market with at least $5M of open interest once an hour, spread over the hour, and BTC, ETH and SOL every 5 minutes on every exchange. Markets that an exchange only quotes on request are left out. Hyperliquid's 20 levels end early, so wider ones (`nSigFigs` 4, then 3) are added until 1% is reached. Lighter and TxFlow give few levels over REST: there the first book of the live feed is read. KuCoin gives 100 levels, which on its largest markets end before 1%.
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 

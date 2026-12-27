@@ -10,6 +10,7 @@ use parking_lot::RwLock;
 use rusqlite::Connection;
 
 use super::{
+    compared::{self, Band, Compared, Depth},
     hour_of,
     live::Live,
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
@@ -29,7 +30,6 @@ pub const WINDOWS: [(&str, i64); 4] = [
 ];
 /// Books are read for markets with at least this much open.
 pub const DEPTH_MIN_OI_USD: f64 = 5e6;
-const DEPTH_BOOKS: i64 = 24;
 
 /// The state after the last round. One is made each minute.
 #[derive(Debug, Clone, Default)]
@@ -46,6 +46,8 @@ pub struct Figures {
     /// Every market with a value in the last 10 minutes.
     pub markets: Vec<MarketFigures>,
     pub totals: MarketTotals,
+    /// By exchange, how it trades beside the others.
+    pub compared: Vec<Compared>,
     pub unusual: Unusual,
 }
 
@@ -76,16 +78,7 @@ pub struct MarketFigures {
     /// Percent over each of [`WINDOWS`], in coins.
     pub oi_change: [Option<f64>; 4],
     pub price_change: [Option<f64>; 4],
-    pub depth: Option<DepthFigures>,
-}
-
-/// Dollars resting within 1% of mid: the median of up to 24 hourly books.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DepthFigures {
-    pub bids: f64,
-    pub asks: f64,
-    /// `false`: at least this much, because a book ended before 1%.
-    pub complete: bool,
+    pub depth: Option<Depth>,
 }
 
 /// All markets at one instant, each list by id.
@@ -207,12 +200,12 @@ pub(super) fn change(now: Option<f64>, then: Option<f64>) -> Option<f64> {
     change.is_finite().then_some(change)
 }
 
-/// `depth` is the database whose job reads the books, `scanner` what the round
+/// `books` is the database whose job reads the books, `scanner` what the round
 /// before left.
 pub(super) fn figures(
     live: &RwLock<Live>,
     conn: &Connection,
-    depth: &Connection,
+    books: &Connection,
     scanner: &mut Scanner,
     now: i64,
 ) -> rusqlite::Result<Figures> {
@@ -248,7 +241,7 @@ pub(super) fn figures(
     }
     for row in &mut rows {
         if row.oi_usd.is_some_and(|oi| oi >= DEPTH_MIN_OI_USD) {
-            row.depth = or_empty(median_depth(depth, row.market.id, hour_of(at)))?;
+            row.depth = or_empty(compared::depth(books, row.market.id, Band::OnePercent, at))?;
         }
     }
 
@@ -266,6 +259,7 @@ pub(super) fn figures(
         database_bytes: 0,
         last_backup_at,
         totals: totals::work_out(at, &rows, &day_ago, &exchanges),
+        compared: compared::work_out(books, &rows, &exchanges, at)?,
         exchanges,
         markets: rows,
         unusual,
@@ -317,36 +311,4 @@ fn states(live: &Live, fetched: &HashMap<u32, i64>, at: i64) -> (Vec<ExchangeSta
         }
     }
     (exchanges.into_values().collect(), coins.len())
-}
-
-fn median_depth(
-    conn: &Connection,
-    market: u32,
-    hour: i64,
-) -> rusqlite::Result<Option<DepthFigures>> {
-    let books: Vec<(f64, f64, bool)> = conn
-        .prepare_cached(
-            "SELECT bids, asks, complete FROM depth WHERE market = ?1 AND hour > ?2 AND hour <= ?3",
-        )?
-        .query_map((market, hour - DEPTH_BOOKS, hour), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let side = |side: fn(&(f64, f64, bool)) -> f64| {
-        let median = median(books.iter().map(side).collect())?;
-        // A short book holds at least what it shows. One above the middle of
-        // the list stays there, whatever it really holds.
-        let above = |value| books.iter().filter(|book| side(book) < value).count();
-        let exact = |book: &(f64, f64, bool)| book.2 || above(side(book)) > books.len() / 2;
-        Some((median, books.iter().all(exact)))
-    };
-    let (Some((bids, bids_exact)), Some((asks, asks_exact))) = (side(|b| b.0), side(|b| b.1))
-    else {
-        return Ok(None);
-    };
-    Ok(Some(DepthFigures {
-        bids,
-        asks,
-        complete: bids_exact && asks_exact,
-    }))
 }

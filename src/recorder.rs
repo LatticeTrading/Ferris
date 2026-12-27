@@ -34,7 +34,9 @@ use crate::{exchanges::budget::Ban, proxy_cache::now_ms};
 
 mod backup;
 mod block;
+pub mod books;
 mod closes;
+mod compared;
 mod day;
 mod figures;
 mod follower;
@@ -54,7 +56,9 @@ mod unusual;
 mod writer;
 
 pub(crate) use block::six_digits;
-pub use figures::{DepthFigures, ExchangeState, Figures, MarketFigures, DEPTH_MIN_OI_USD, WINDOWS};
+pub use books::Book;
+pub use compared::{Compared, Depth};
+pub use figures::{ExchangeState, Figures, MarketFigures, DEPTH_MIN_OI_USD, WINDOWS};
 pub(crate) use market::is_dollar;
 pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use oi_profile::{OiProfile, ProfileRow};
@@ -237,17 +241,6 @@ pub struct Fill {
     pub unit: Option<Unit>,
     /// Time in ms and value. Open interest counts one side.
     pub points: Vec<(i64, f64)>,
-}
-
-/// What rests within 1% of mid at a full hour, in dollars.
-#[derive(Debug, Clone)]
-pub struct Depth {
-    pub market_id: String,
-    pub hour: i64,
-    pub bids: f64,
-    pub asks: f64,
-    /// Whether the book reached 1% on both sides.
-    pub complete: bool,
 }
 
 /// What a database's thread does once a minute.
@@ -485,9 +478,8 @@ impl Recorder {
             .await
     }
 
-    /// Stores what the hourly books showed. Markets never recorded are left
-    /// out.
-    pub async fn record_depth(&self, books: Vec<Depth>) -> Result<(), StoreError> {
+    /// Stores what books showed. Markets never recorded are left out.
+    pub async fn record_books(&self, books: Vec<Book>) -> Result<(), StoreError> {
         let books: Vec<_> = books
             .into_iter()
             .filter_map(|book| Some((self.market(&book.market_id)?.id, book)))
@@ -495,16 +487,22 @@ impl Recorder {
         self.store(true)?
             .write(move |db| {
                 let mut insert = db.prepare_cached(
-                    "INSERT OR REPLACE INTO depth (market, hour, bids, asks, complete)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT OR REPLACE INTO book (market, minute, spread_bps, bids, asks, complete,
+                                                  bids10, asks10, complete10)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 )?;
                 for (market, book) in books {
+                    let (wide, narrow) = (book.one_percent, book.ten_bps);
                     insert.execute((
                         market,
-                        hour_of(book.hour),
-                        book.bids,
-                        book.asks,
-                        book.complete,
+                        book.at.div_euclid(MINUTE),
+                        book.spread_bps,
+                        wide.bids,
+                        wide.asks,
+                        wide.complete,
+                        narrow.bids,
+                        narrow.asks,
+                        narrow.complete,
                     ))?;
                 }
                 Ok(())

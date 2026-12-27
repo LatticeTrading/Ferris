@@ -14,8 +14,9 @@ use ferris_market_data_backend::{
     models::UnifiedMarketType,
     recorder::{
         self,
+        books::Resting,
         read::{In, Of, Span},
-        Amount, Depth, Field, Fill, Identity, Job, Reading, Recorder, RecorderConfig, Round,
+        Amount, Book, Field, Fill, Identity, Job, Reading, Recorder, RecorderConfig, Round,
         RoundRow, Sides, StoreError, Unit, DAY, HOUR, MINUTE,
     },
 };
@@ -176,15 +177,23 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     assert_eq!(days.asked, Some((midnight, midnight + 2 * DAY)));
 
     // Books of a market under $5M are not shown.
-    let book = |market_id: String| Depth {
+    let book = |market_id: String| Book {
         market_id,
-        hour: slot,
-        bids: 402_000.0,
-        asks: 388_000.0,
-        complete: true,
+        at: slot,
+        spread_bps: 0.02,
+        one_percent: Resting {
+            bids: 402_000.0,
+            asks: 388_000.0,
+            complete: true,
+        },
+        ten_bps: Resting {
+            bids: 50_000.0,
+            asks: 40_000.0,
+            complete: false,
+        },
     };
     let books = vec![book(btc.clone()), book(market_id("nado", "BTC"))];
-    recorder.record_depth(books).await.unwrap();
+    recorder.record_books(books).await.unwrap();
     recorder.stop().await;
     let stopped = recorder.record(round(slot, row("nado", "BTC", 1.0, 1.0, slot)));
     assert!(matches!(stopped.await, Err(StoreError::Stopped)));
@@ -257,6 +266,27 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     )
     .await;
     assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+    let (status, body) = get(&base, "/v1/exchanges").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["coin"], &body["fetchedAt"]),
+        (&json!("BTC"), &json!(slot))
+    );
+    assert_eq!(
+        body["exchanges"][0],
+        json!({
+            "exchange": "binance", "perpVolume24hUsd": null, "openInterestUsd": 49_300_000.0,
+            "openInterestMissing": 0, "markets": 1, "spreadBps": 0.02, "depth10BpsUsd": 40_000.0,
+            "depthIsFloor": true, "volumeTiming": null, "volumeTimingAgainst": null,
+        })
+    );
+    let (_, body) = get(&base, "/v1/exchanges?coin=SOL").await;
+    assert_eq!(body["exchanges"][0]["spreadBps"], Value::Null);
+    for query in ["?coin=DOGE", "?unknown=1"] {
+        let (status, _) = get(&base, &format!("/v1/exchanges{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
     let (status, body) = get(&base, "/v1/market-totals").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
@@ -568,27 +598,32 @@ async fn one_job_writes_here_while_the_rounds_come_from_production() {
     assert!(matches!(missing_column.await, Err(StoreError::Database(_))));
 
     // The job's own table is written and read here.
-    let book = Depth {
-        market_id: btc.identity.market_id.clone(),
-        hour: slot,
+    let resting = Resting {
         bids: 1.0,
         asks: 2.0,
         complete: false,
     };
-    recorder.record_depth(vec![book]).await.unwrap();
+    let book = Book {
+        market_id: btc.identity.market_id.clone(),
+        at: slot,
+        spread_bps: 1.0,
+        one_percent: resting,
+        ten_bps: resting,
+    };
+    recorder.record_books(vec![book]).await.unwrap();
     let own = recorder.store(recorder.runs(Job::Books)).unwrap();
-    assert_eq!(own.read(count("depth")).await.unwrap(), 1);
-    assert_eq!(reads.read(count("depth")).await.unwrap(), 0);
+    assert_eq!(own.read(count("book")).await.unwrap(), 1);
+    assert_eq!(reads.read(count("book")).await.unwrap(), 0);
 
     // A mistake in one task ends neither the thread nor the transaction rules.
     let failed = own.write(|db| {
-        db.execute("DELETE FROM depth", [])?;
+        db.execute("DELETE FROM book", [])?;
         db.execute("DELETE FROM nowhere", [])
     });
     assert!(failed.await.is_err());
     let panicked = own.write(|_| -> rusqlite::Result<()> { panic!("a mistake") });
     assert!(panicked.await.is_err());
-    assert_eq!(own.read(count("depth")).await.unwrap(), 1);
+    assert_eq!(own.read(count("book")).await.unwrap(), 1);
     recorder.stop().await;
     recording.stop().await;
 }
@@ -649,6 +684,7 @@ async fn the_server_runs_with_the_recorder_off_on_and_impossible() {
             "/v1/recorder/markets?exchange=bybit",
             "/v1/recorder/unusual",
             "/v1/market-totals",
+            "/v1/exchanges",
         ] {
             let (status, body) = get(&server.base, path).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{settings:?}");

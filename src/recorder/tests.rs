@@ -834,6 +834,13 @@ fn day_files_restore_the_database() {
     bench.engine.tick(PACKED + DAY);
     let backups = folder.join(backup::FOLDER);
     assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+    // The first files had `depth`, and nothing of books.
+    let mut files = fs::read_dir(&backups).unwrap();
+    let first = Connection::open(files.next().unwrap().unwrap().path()).unwrap();
+    first
+        .execute_batch("DROP TABLE book; CREATE TABLE depth (market INTEGER)")
+        .unwrap();
+    drop(first);
 
     let other = Folder::new();
     assert_eq!(restore(&other, &backups).unwrap(), 2);
@@ -980,8 +987,8 @@ fn a_short_book_makes_a_depth_a_lower_bound_only_where_it_counts() {
             .engine
             .database()
             .execute(
-                "INSERT INTO depth VALUES (?1, ?2, ?3, ?3, ?4)",
-                (id, hour_of(MONDAY) - ago, bids, complete),
+                "INSERT INTO book VALUES (?1, ?2, 1.5, ?3, ?3, ?4, 7.0, 8.0, 1)",
+                (id, (MONDAY - ago * HOUR) / MINUTE, bids, complete),
             )
             .unwrap();
     };
@@ -996,6 +1003,11 @@ fn a_short_book_makes_a_depth_a_lower_bound_only_where_it_counts() {
     bench.engine.tick(MONDAY + TICK_AT);
     let depth = bench.figure("bybit:BTC").depth.unwrap();
     assert_eq!((depth.bids, depth.complete), (17.5, false));
+    let compared = &bench.figures().compared[0];
+    let btc = compared.books[0].unwrap();
+    let depth = btc.depth;
+    assert_eq!((btc.spread_bps, depth.bids, depth.asks), (1.5, 7.0, 8.0));
+    assert_eq!((compared.books[1], &compared.timing), (None, &None));
 }
 
 /// No market is recorded here: a module's rows alone make a day due.
