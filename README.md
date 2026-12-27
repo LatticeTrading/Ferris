@@ -49,6 +49,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -1901,6 +1902,86 @@ Open interest, 24h volume and funding of all recorded markets, added up by excha
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 
+### Census
+
+Who holds which positions on an exchange that lets anybody ask. Ferris reads the accounts in the background, with or without viewers, and answers all three routes from memory. It is off unless a setting names a file; the routes then answer `503 CENSUS_OFF`.
+
+| Setting | Effect |
+|---|---|
+| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to `<file>.tmp` first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours are dropped. A file that cannot be read is logged, and the census starts empty. Only one process per IP address should do this. |
+| `CENSUS_READ=<file>` | Reads the file of another process on this machine whenever it changes, within 10 seconds, and asks nobody. `503 CENSUS_OFF` until it could be read once. |
+
+Setting both stops the start. Dollar values are at the current mark, sizes in the base asset with shorts negative, shares fractions of one-sided open interest (`0.3` is 30%), and `null` is not known.
+
+#### `GET /v1/census`
+
+No parameters. Per venue and per market: the dollars the followed wallets are long and short (`lean`), the same of those with a profit over 30 days, and which share of the open interest that is.
+
+```json
+{
+  "venues": [
+    {
+      "exchange": "hyperliquid", "source": "Hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/",
+      "fetchedAt": 1798344600000, "stale": false, "state": "ready", "wallets": 2191, "oldestReadAt": 1798342200000,
+      "lean": {
+        "all": {"long": 5100000000, "short": 5300000000, "wallets": 2191},
+        "inProfit30d": {"long": 2900000000, "short": 2100000000, "wallets": 1012}
+      },
+      "markets": [
+        {"market": "BTC", "base": "BTC", "markPrice": 49300, "openInterest": 1261500000,
+         "coverage": {"long": 0.3, "short": 0.35, "mappedLong": 0.27, "mappedShort": 0.29},
+         "lean": {"all": {"long": 378450000, "short": 441525000, "wallets": 640},
+                  "inProfit30d": {"long": 201000000, "short": 150000000, "wallets": 310}}}
+      ]
+    }
+  ],
+  "hyperliquidWeight": {"lastMinute": 412, "census": 228, "limit": 1000}
+}
+```
+
+- `coverage.long` and `short` count every position, `mappedLong` and `mappedShort` those with a liquidation price. Accounts are read some minutes before the open interest, so in a small market they can add up to more than all of it; a share stops at 1.
+- `wallets` are those with a position. In a venue's own `lean` each counts once.
+- `state` is `filling` until every account to follow was read once, then `ready`. `stale` is true when nothing was read for 30 minutes. `fetchedAt` is the last reading, `null` before the first.
+- `hyperliquidWeight` is what the process that takes the census spent of Hyperliquid's request weight in the last 60 seconds, all of it and the census alone; `limit` is its `HYPERLIQUID_WEIGHT`.
+
+#### `GET /v1/census/{exchange}/positions`
+
+`market` is the exchange's own id (`BTC` on Hyperliquid, `1` on Lighter; without it, all of them), `minNotional` the smallest position in dollars (default 10,000), `limit` 1 to 5,000 (default 5,000 with a market, 500 without). Largest first, as rows of `market`, `address`, `accountId`, `name`, `accountValue`, `pnl30d`, `size`, `entryPrice`, `liquidationPrice`, `liquidation`, `leverage`, `marginMode`, `readAt`, which `columns` repeats.
+
+```bash
+curl 'http://127.0.0.1:8787/v1/census/hyperliquid/positions?market=BTC&limit=1'
+```
+
+```json
+{
+  "exchange": "hyperliquid", "source": "Hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/",
+  "fetchedAt": 1798344600000, "stale": false, "market": "BTC", "tracked": true, "markPrice": 49300,
+  "coverage": {"long": 0.3, "short": 0.35, "mappedLong": 0.27, "mappedShort": 0.29},
+  "columns": ["market", "address", "…"],
+  "positions": [["BTC", "0x0400ad96331e0a3d41e75a1d7950b93e466d1173", null, null, 8638253.19, 412000.5, -418.83599, 49361.3, 112438.79, "price", 20, "cross", 1798344310000]],
+  "rest": {"long": 378450000, "short": 420876948, "positions": 639}
+}
+```
+
+- `liquidation` is `price`, `none` (the exchange says the position has none) or `notRead` (nobody asked). A cross-margin price moves with the wallet's other positions.
+- `rest` adds up what `minNotional` and `limit` left out.
+- Without `market`, `markPrice` and `coverage` are `null`. A market the census does not follow answers with `tracked: false`.
+
+#### `GET /v1/census/{exchange}/changes`
+
+Positions opened, added to, reduced, closed or flipped, newest first: `market`, `since` (milliseconds, default 24 hours ago), `minNotional` (dollars, default and least 50,000), `limit` (1 to 1,000, default 200).
+
+```json
+{"market": "BTC", "address": "0x0400ad96331e0a3d41e75a1d7950b93e466d1173", "accountId": null, "name": null, "pnl30d": 412000.5,
+ "kind": "add", "from": -300, "to": -418.83599, "notional": 5858614.31, "markPrice": 49300, "after": 1798343710000, "before": 1798344310000}
+```
+
+- `kind` is `open`, `add`, `reduce`, `close`, `flip`, or `liquidated` where the trade says so. `notional` is the size of the change at `markPrice`, the mark when it was noticed.
+- It happened between `after` and `before`, two readings of the account. Where changes come from trades both are the trade's time.
+- Changes of one wallet and market within 10 minutes are one. The last 5,000 are kept, for 24 hours.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 CENSUS_OFF`, `503 SOURCE_OFF` if `SOURCES_OFF` names the exchange.
+
 ### Health
 
 `GET /healthz`
@@ -1949,7 +2030,7 @@ Defaults:
 - `HYPERLIQUID_CATALOG_TTL_MS` (default: `300000`; how old loaded Hyperliquid market metadata gets before a request refreshes it in the background. For every other venue this is 30 seconds)
 - `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute above which this process sends no background requests to Hyperliquid, 1 to 1200. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
-- `CENSUS_STATE_PATH` (default: unset; like `RECORDER_PATH`, it keeps the socket of Hyperliquid's perpetuals open without viewers)
+- `CENSUS_STATE_PATH`, `CENSUS_READ` (default: unset, no census is taken); see [Census](#census). Like `RECORDER_PATH`, the first keeps the socket of Hyperliquid's perpetuals open without viewers
 - `BINANCE_BASE_URL` (default: `https://fapi.binance.com`; default leaves other stock product hosts intact, custom gateways override all public product paths)
 - `BYBIT_BASE_URL` (default: `https://api.bybit.com`)
 - `ASTER_BASE_URL` (default: `https://fapi.asterdex.com`)

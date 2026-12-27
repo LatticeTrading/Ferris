@@ -6,6 +6,7 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
+    census::{self, Census, CensusConfig},
     config::Config,
     defillama::{self, DefiLlamaService},
     ethos::{self, EthosService},
@@ -72,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let census_config = CensusConfig::from_env().context("invalid census settings")?;
     let config = Config::from_env().context("failed to load configuration")?;
     let addr: SocketAddr = format!("{}:{}", config.host, config.port)
         .parse()
@@ -149,6 +151,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
+    let census = Census::start(census_config, Vec::new(), hyperliquid::budget().clone()).await;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -169,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .merge(series::router(series))
+        .merge(census::router(census.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
@@ -213,6 +217,7 @@ async fn main() -> anyhow::Result<()> {
     // Cancel acquisition before awaiting Axum's in-flight HTTP drain. Upgraded
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
+    census.stop().await;
     past.stop().await;
     rounds.stop().await;
     recorder.stop().await;
