@@ -23,7 +23,7 @@ use std::{
 use axum::{
     extract::{
         ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade},
-        State,
+        RawQuery, State,
     },
     response::IntoResponse,
     routing::{get, post},
@@ -117,7 +117,8 @@ struct UpstreamState {
     frames: Mutex<Vec<Value>>,
     counters: Mutex<Counters>,
     revision: watch::Sender<u64>,
-    outbound: broadcast::Sender<String>,
+    /// The query of the connections a frame is for (`None`: all), and the frame.
+    outbound: broadcast::Sender<(Option<&'static str>, String)>,
     close: broadcast::Sender<()>,
     withhold_unsubs: AtomicBool,
 }
@@ -207,7 +208,15 @@ impl Upstream {
     }
 
     fn emit(&self, frame: Value) {
-        let _ = self.0.outbound.send(frame.to_string());
+        let _ = self.0.outbound.send((None, frame.to_string()));
+    }
+
+    /// A one-level book, to the connections with this query only.
+    fn emit_book_to(&self, query: &'static str, coin: &str, time: u64, bid: &str) {
+        let frame = json!({"channel": "l2", "data": {"s": {"coin": coin, "time": time, "levels": [
+            [{"px": bid, "sz": "1", "n": 1}], [{"px": "200", "sz": "1", "n": 1}]
+        ]}}});
+        let _ = self.0.outbound.send((Some(query), frame.to_string()));
     }
 
     fn emit_trade(&self, coin: &str, id: u64, price: f64, size: f64, time: u64) {
@@ -342,11 +351,15 @@ async fn info_handler(State(upstream): State<Upstream>, Json(request): Json<Valu
     }
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(upstream): State<Upstream>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| serve_socket(socket, upstream))
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    RawQuery(query): RawQuery,
+    State(upstream): State<Upstream>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| serve_socket(socket, query.unwrap_or_default(), upstream))
 }
 
-async fn serve_socket(socket: WebSocket, upstream: Upstream) {
+async fn serve_socket(socket: WebSocket, query: String, upstream: Upstream) {
     upstream.set_counters(|counters| {
         counters.connections += 1;
         counters.active += 1;
@@ -360,7 +373,8 @@ async fn serve_socket(socket: WebSocket, upstream: Upstream) {
             tokio::select! {
                 _ = writer_close.recv() => break,
                 payload = outbound.recv() => match payload {
-                    Ok(payload) => {
+                    Ok((only, _)) if only.is_some_and(|only| only != query) => continue,
+                    Ok((_, payload)) => {
                         if sender.send(AxumWsMessage::Text(payload.into())).await.is_err() {
                             break;
                         }
@@ -1042,10 +1056,10 @@ async fn a_book_from_before_an_upstream_drop_is_not_replayed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_book_of_another_aggregation_waits_for_the_end_of_the_one_before() {
+async fn a_book_asked_for_again_waits_for_the_end_of_the_one_before() {
     let harness = Harness::start().await;
     let upstream = harness.upstream.clone();
-    // Keeps the connection open while the book changes.
+    // Keeps the connection open while the book leaves.
     let _trades = harness
         .subscribe(RealtimeChannel::Trades, BTC, json!({}))
         .await;
@@ -1062,12 +1076,8 @@ async fn a_book_of_another_aggregation_waits_for_the_end_of_the_one_before() {
 
     upstream.withhold_unsubscribe_acks();
     drop(exact);
-    let mut rounded = harness
-        .subscribe(
-            RealtimeChannel::OrderBook,
-            BTC,
-            json!({"levels": 5, "nSigFigs": 3}),
-        )
+    let mut again = harness
+        .subscribe(RealtimeChannel::OrderBook, BTC, json!({"levels": 5}))
         .await;
     upstream
         .wait_until("l2 unsubscribe", |upstream| {
@@ -1077,26 +1087,87 @@ async fn a_book_of_another_aggregation_waits_for_the_end_of_the_one_before() {
     // Both name only the coin, so this one could be of either.
     upstream.emit_book("BTC", 1_700_000_000_002, 20);
     assert!(
-        timeout(QUIET, rounded.receiver.recv()).await.is_err(),
+        timeout(QUIET, again.receiver.recv()).await.is_err(),
         "a book of the retiring subscription must not be published"
     );
     assert_eq!(upstream.subscribe_frames("l2", "BTC").len(), 1);
     upstream.ack_unsubscribe("l2", "BTC");
     upstream
-        .wait_until("rounded l2 subscribe", |upstream| {
+        .wait_until("the second l2 subscribe", |upstream| {
             upstream.subscribe_frames("l2", "BTC").len() == 2
         })
         .await;
-    assert_eq!(
-        upstream.subscribe_frames("l2", "BTC")[1]["subscription"]["s"],
-        3
-    );
     upstream.emit_book("BTC", 1_700_000_000_003, 20);
     assert_eq!(
-        recv_order_book(&mut rounded.receiver).await.timestamp,
+        recv_order_book(&mut again.receiver).await.timestamp,
         Some(1_700_000_000_003)
     );
     assert_eq!(upstream.counters().connections, 1);
+    harness.stop().await;
+}
+
+/// Hyperliquid's messages name only the coin, so each grouping has a connection
+/// of its own. A client may also ask for more levels than there are: it gets
+/// all of them, under the topic it asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groupings_of_one_book_arrive_side_by_side_each_under_its_own_topic() {
+    let harness = Harness::start().await;
+    let upstream = harness.upstream.clone();
+    let state = AppState::new(Arc::new(ExchangeRegistry::new()), harness.realtime.clone());
+    let state_shutdown = state.clone();
+    let app = Router::new()
+        .route("/v1/ws", get(web::trades_stream_ws))
+        .with_state(state);
+    let (bind, shutdown, server) = spawn_server(app).await;
+    let (mut client, _) = connect_async(format!("ws://{bind}/v1/ws")).await.unwrap();
+
+    let views = [
+        ("", json!({"limit": 20}), 101.0),
+        ("figures=4", json!({"limit": 20, "nSigFigs": 4}), 102.0),
+        ("figures=3", json!({"limit": 20, "nSigFigs": 3}), 103.0),
+        (
+            "figures=5&mantissa=2",
+            json!({"nSigFigs": 5, "mantissa": 2}),
+            104.0,
+        ),
+    ];
+    let too_deep = json!({"limit": 1000});
+    for params in views.iter().map(|view| &view.1).chain([&too_deep]) {
+        send_json(
+            &mut client,
+            json!({"op": "subscribe", "channel": "orderbook", "exchange": EXCHANGE,
+                "symbol": BTC, "params": params}),
+        )
+        .await;
+        let ack = next_type(&mut client, "subscribed").await;
+        assert_eq!(ack["topic"]["params"], *params);
+    }
+    upstream
+        .wait_until("one subscription for each grouping", |upstream| {
+            upstream.subscribe_frames("l2", "BTC").len() == views.len()
+        })
+        .await;
+    assert_eq!(upstream.counters().connections, views.len());
+
+    for (query, _, bid) in &views {
+        upstream.emit_book_to(query, "BTC", 1_700_000_000_001, &bid.to_string());
+    }
+    let mut expected: Vec<_> = views.iter().map(|view| (view.1.clone(), view.2)).collect();
+    expected.push((too_deep, 101.0));
+    while !expected.is_empty() {
+        let frame = next_orderbook(&mut client).await;
+        let seen = (
+            frame["topic"]["params"].clone(),
+            frame["data"]["bids"][0][0].as_f64().unwrap(),
+        );
+        let index = expected.iter().position(|view| *view == seen);
+        expected.remove(index.unwrap_or_else(|| panic!("unexpected book {seen:?}")));
+    }
+
+    drop(client);
+    state_shutdown.shutdown_market_stats().await;
+    let _ = shutdown.send(());
+    server.await.unwrap();
     harness.stop().await;
 }
 
