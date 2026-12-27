@@ -9,7 +9,7 @@ fn per_call_receipts_do_not_freshen_siblings() {
     let catalog = entry(
         "BTC",
         "USDT",
-        UnifiedMarketType::Perp,
+        UnifiedMarketType::Option,
         Some(false),
         serde_json::json!({}),
     );

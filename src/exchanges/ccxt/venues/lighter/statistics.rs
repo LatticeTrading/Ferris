@@ -218,22 +218,16 @@ fn lighter_open_interest(raw: &Value, receipt: Receipt) -> MarketStatsField {
             received_timestamp: Some(receipt.wall),
             ..missing(LIGHTER_LIVE_SOURCE, None)
         },
-        Ok(Some(one_sided)) => {
-            // WS OI is one-sided USDC notional; Lighter displays longs + shorts.
-            let two_sided = 2.0 * one_sided;
-            if !two_sided.is_finite() {
-                return invalid(LIGHTER_LIVE_SOURCE, receipt);
-            }
-            observed(
-                LIGHTER_LIVE_SOURCE,
-                MarketStatsValue::OpenInterest(OpenInterestValue {
-                    open_interest_amount: None,
-                    open_interest_value: Some(two_sided),
-                }),
-                None,
-                Some(receipt),
-            )
-        }
+        // One side in USDC. Lighter's site shows longs + shorts, twice this.
+        Ok(Some(value)) => observed(
+            LIGHTER_LIVE_SOURCE,
+            MarketStatsValue::OpenInterest(OpenInterestValue {
+                open_interest_amount: None,
+                open_interest_value: Some(value),
+            }),
+            None,
+            Some(receipt),
+        ),
     }
 }
 
@@ -312,7 +306,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     limitations: &[
         "price-change-24h-via-stock-fetchTickers-no-open-price",
         "funding-prices-via-stock-watchTickers",
-        "open-interest-two-sided-USDC-value-only-via-stock-watchTickers",
+        "open-interest-USDC-value-only-via-stock-watchTickers",
     ],
 };
 

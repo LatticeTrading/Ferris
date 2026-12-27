@@ -761,11 +761,12 @@ fn stats_row(m: &Market, ctx: Option<&wire::Ctx>) -> Result<MarketStatsRow, Exch
     fields.insert(
         OpenInterest,
         match ctx.and_then(|c| c.open_interest).and_then(wire::float) {
-            // Base units. Quote value is not published; not derived here.
-            Some(oi) => field(
+            // Base units, longs and shorts added together: half counts every
+            // contract once. Quote value is not published; not derived here.
+            Some(both) => field(
                 MarketStatsFieldState::Available,
                 Some(MarketStatsValue::OpenInterest(OpenInterestValue {
-                    open_interest_amount: Some(oi),
+                    open_interest_amount: Some(both / 2.0),
                     open_interest_value: None,
                 })),
                 None,
@@ -1117,6 +1118,7 @@ impl MarketStatsSource for TxflowExchange {
             upstream_mode: "sharedWebSocketCache".into(),
             poll_interval_ms: STATS_POLL.as_millis() as u64,
             stale_after_ms: 90_000,
+            field_stale_after_ms: BTreeMap::new(),
             // Sparse native WS deltas are not wired into the coordinator for
             // native sources; the coordinator polls the local cache.
             ws: MarketStatsWsCapability {
@@ -1357,7 +1359,7 @@ pub(crate) mod tests {
         else {
             panic!("oi")
         };
-        assert_eq!(oi.open_interest_amount, Some(239.2232));
+        assert_eq!(oi.open_interest_amount, Some(119.6116));
         // A market with no ctx row is unavailable, not zero.
         let row = stats_row(&btc(), None).unwrap();
         assert_eq!(

@@ -392,6 +392,7 @@ impl MarketStatsSource for VariationalExchange {
             upstream_mode: "sharedPolling".into(),
             poll_interval_ms: 30_000,
             stale_after_ms: 90_000,
+            field_stale_after_ms: BTreeMap::new(),
             // This describes Ferris downstream WS, not an upstream socket.
             ws: MarketStatsWsCapability {
                 snapshot: true,
@@ -404,7 +405,7 @@ impl MarketStatsSource for VariationalExchange {
             limitations: [
                 "receipt-time-freshness",
                 "no-public-trades-ohlcv-or-orderbook",
-                "open-interest-value-in-usdc-trader-long-plus-short-excludes-olp",
+                "open-interest-value-in-usdc-larger-of-trader-longs-and-shorts",
                 "volume-quote-only-in-usdc",
                 "swap-funding-long-side-only",
                 "swap-funding-native-annualized-rate-365-day-equivalents-not-act360-payment",
@@ -678,12 +679,14 @@ fn open_interest_field(listing: &Listing) -> MarketStatsField {
         return missing();
     }
     match (number(long), number(short)) {
-        (Some(long), Some(short)) if long >= 0.0 && short >= 0.0 && (long + short).is_finite() => {
+        (Some(long), Some(short)) if long >= 0.0 && short >= 0.0 => {
             // API docs: each side is trader notional in USDC, not base coins.
-            // Do not double it to include OLP or multiply it by mark price.
+            // One pool is the other side of every trade and holds the
+            // difference. Counted as one account, as on an order book, the
+            // contracts that are open are the larger side.
             available(MarketStatsValue::OpenInterest(OpenInterestValue {
                 open_interest_amount: None,
-                open_interest_value: Some(long + short),
+                open_interest_value: Some(long.max(short)),
             }))
         }
         _ => invalid(),
@@ -755,4 +758,38 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_interest_is_the_larger_side_and_needs_both() {
+        let field = |long: Value, short: Value| {
+            open_interest_field(&Listing {
+                ticker: "BTC-PERP".into(),
+                contract_type: "perpetual".into(),
+                mark_price: Value::Null,
+                volume_24h: Value::Null,
+                open_interest: serde_json::json!({
+                    "long_open_interest": long, "short_open_interest": short
+                }),
+                funding: Value::Null,
+            })
+        };
+        for (long, short, expected) in [("70.5", "30", 70.5), ("30", "70.5", 70.5), ("0", "0", 0.0)]
+        {
+            assert_eq!(
+                field(long.into(), short.into()).value,
+                Some(MarketStatsValue::OpenInterest(OpenInterestValue {
+                    open_interest_amount: None,
+                    open_interest_value: Some(expected),
+                }))
+            );
+        }
+        let half = field("70.5".into(), Value::Null);
+        assert_eq!(half.state, MarketStatsFieldState::Unavailable);
+        assert_eq!(half.value, None);
+    }
 }

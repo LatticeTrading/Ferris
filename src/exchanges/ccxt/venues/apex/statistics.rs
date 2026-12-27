@@ -9,7 +9,7 @@ use crate::{
                 funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
                 price_field, volume_field,
             },
-            scalars::nonneg_number,
+            scalars::{nonneg_number, one_side},
         },
         statistics_profile::Profile,
         venue::{CatalogScope, Provider, Venue},
@@ -113,11 +113,12 @@ pub(in crate::exchanges::ccxt) fn observe(
             match nonneg_number(&get_value_k(&get_value_k(row, "info"), "openInterest")) {
                 Err(()) => invalid_pair(TICKERS, ticker.receipt),
                 Ok(None) => missing_pair(TICKERS, ticker.error),
-                Ok(Some(amount)) => (
+                // Apex adds longs and shorts together.
+                Ok(Some(both)) => (
                     observed(
                         TICKERS,
                         MarketStatsValue::OpenInterest(OpenInterestValue {
-                            open_interest_amount: Some(amount),
+                            open_interest_amount: Some(one_side(both)),
                             open_interest_value: None,
                         }),
                         None,

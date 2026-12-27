@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use serde_json::Value;
 
+use super::open_interest::Sweep;
 use crate::market_stats::MarketStatsSourceSnapshot;
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, ExchangeDataCapabilities,
@@ -67,6 +68,13 @@ pub trait MarketStatsSource: Send + Sync {
         _params: &Value,
     ) -> bool {
         product == crate::models::UnifiedMarketType::Perp && category.is_none() && dex.is_none()
+    }
+
+    /// Where open interest is asked for one market at a time, the sweep that
+    /// does it. It runs only while somebody holds it, and its values reach
+    /// `fetch_market_stats`, whose bulk polls also tell it the markets.
+    fn open_interest_sweep(&self, _params: &Value) -> Option<&Sweep> {
+        None
     }
 
     async fn fetch_market_stats(

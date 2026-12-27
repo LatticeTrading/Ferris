@@ -14,7 +14,7 @@ use tokio::{
 
 use crate::{
     config::Config,
-    exchanges::traits::ExchangeError,
+    exchanges::{open_interest::Sweep, traits::ExchangeError},
     market_stats::MarketStatsSourceSnapshot,
     models::FetchMarketStatsParams,
     realtime::{RealtimeChannel, RealtimeSubscription, RealtimeTopic, ALL_MARKETS},
@@ -29,6 +29,7 @@ use super::{
     statistics::{fetch_statistics, report_catalog_failure},
     statistics_profile,
     stream::{live_scope, prepare_live, PreparedTopic},
+    sweeps::Sweeps,
     venue::{CatalogScope, Provider, ProviderConfig, Venue},
 };
 
@@ -56,6 +57,7 @@ pub struct CcxtService {
 struct ServiceInner {
     owners: HashMap<Venue, Owner>,
     live: LiveHub,
+    sweeps: Sweeps,
 }
 
 struct Owner {
@@ -121,14 +123,16 @@ impl CcxtService {
             .into_iter()
             .map(|venue| ProviderConfig::new(venue, config).map(|config| (venue, config)))
             .collect::<Result<Vec<_>, _>>()?;
+        let sweeps = Sweeps::new(config)?;
         let mut owners = HashMap::with_capacity(Venue::ALL.len());
         for (venue, config) in configs {
-            owners.insert(venue, Owner::start(venue, config)?);
+            owners.insert(venue, Owner::start(venue, config, sweeps.clone())?);
         }
         Ok(Self {
             inner: Arc::new(ServiceInner {
                 owners,
                 live: LiveHub::new(linger),
+                sweeps,
             }),
         })
     }
@@ -275,6 +279,10 @@ impl CcxtService {
         response.await.map_err(|_| owner_stopped(venue))?
     }
 
+    pub(super) fn open_interest_sweep(&self, venue: Venue, scope: CatalogScope) -> Option<&Sweep> {
+        self.inner.sweeps.get(venue, scope)
+    }
+
     pub(super) async fn subscribe_statistics(
         &self,
         venue: Venue,
@@ -336,7 +344,7 @@ impl CcxtService {
 }
 
 impl Owner {
-    fn start(venue: Venue, config: ProviderConfig) -> Result<Self, ExchangeError> {
+    fn start(venue: Venue, config: ProviderConfig, sweeps: Sweeps) -> Result<Self, ExchangeError> {
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (stop, stopping) = watch::channel(false);
         let (finished_tx, finished) = watch::channel(false);
@@ -347,7 +355,7 @@ impl Owner {
         let thread = thread::Builder::new()
             .name(format!("ccxt-{}-catalog", venue.public_id()))
             .spawn(move || {
-                runtime.block_on(run_owner(venue, config, receiver, stopping));
+                runtime.block_on(run_owner(venue, config, sweeps, receiver, stopping));
                 drop(runtime);
                 finished_tx.send_replace(true);
             })
@@ -375,6 +383,7 @@ impl Drop for Owner {
 async fn run_owner(
     venue: Venue,
     config: ProviderConfig,
+    sweeps: Sweeps,
     mut commands: mpsc::Receiver<Command>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -387,6 +396,7 @@ async fn run_owner(
         observed: 0,
         snapshots: SnapshotPool::new(venue, &config),
         config,
+        sweeps,
     };
     // Commands whose catalog load just ended go before newer ones.
     let mut released = VecDeque::new();
@@ -435,6 +445,7 @@ struct OwnerLoop {
     /// Generation last given to statistics that are read from the catalog.
     observed: u64,
     snapshots: SnapshotPool,
+    sweeps: Sweeps,
 }
 
 impl OwnerLoop {
@@ -620,9 +631,16 @@ impl OwnerLoop {
                 if from_catalog {
                     self.observed = snapshot.generation;
                 }
+                let sweep = self.sweeps.get(venue, scope).cloned();
                 tokio::spawn(async move {
-                    let mut result =
-                        isolated(fetch_statistics(venue, &mut provider, &snapshot, &params)).await;
+                    let mut result = isolated(fetch_statistics(
+                        venue,
+                        &mut provider,
+                        &snapshot,
+                        &params,
+                        sweep,
+                    ))
+                    .await;
                     if let (Ok(statistics), Some(error)) = (&mut result, &catalog_failure) {
                         report_catalog_failure(venue, statistics, error);
                     }

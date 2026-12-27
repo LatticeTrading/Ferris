@@ -10,7 +10,7 @@ use crate::{
             fields::{
                 invalid_pair, missing_pair, not_requested_pair, observed, price_field, volume_field,
             },
-            scalars::{nonneg_number, positive_integer, raw_lexical},
+            scalars::{nonneg_number, one_side, positive_integer, raw_lexical},
         },
         statistics_profile::Profile,
         venue::{CatalogScope, Provider, Venue},
@@ -159,12 +159,13 @@ pub(in crate::exchanges::ccxt) fn observe(
             ) {
                 (Err(()), _) | (_, Err(())) => invalid_pair(CONTRACTS, contract.receipt),
                 (Ok(None), Ok(None)) => missing_pair(CONTRACTS, contract.error),
+                // Nado adds longs and shorts together, in both members.
                 (Ok(amount), Ok(value)) => (
                     observed(
                         CONTRACTS,
                         MarketStatsValue::OpenInterest(OpenInterestValue {
-                            open_interest_amount: amount,
-                            open_interest_value: value,
+                            open_interest_amount: amount.map(one_side),
+                            open_interest_value: value.map(one_side),
                         }),
                         None,
                         contract.receipt,

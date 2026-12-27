@@ -5,15 +5,22 @@ use crate::{
     config::Config,
     exchanges::ccxt::{CcxtExchange, CcxtService},
     exchanges::traits::MarketStatsSource,
+    models::UnifiedMarketType,
 };
 
 #[test]
 fn selected_oi_and_live_qualification_are_independent() {
     for venue in Venue::ALL {
-        assert_eq!(
-            selected_open_interest(venue).is_some(),
-            venue == Venue::Binance
-        );
+        for product in [
+            UnifiedMarketType::Perp,
+            UnifiedMarketType::Future,
+            UnifiedMarketType::Option,
+        ] {
+            assert_eq!(
+                selected_open_interest(venue, product).is_some(),
+                venue == Venue::Binance && product == UnifiedMarketType::Option
+            );
+        }
         assert_eq!(live_statistics(venue).is_some(), venue == Venue::Lighter);
     }
     for venue in [Venue::Binance, Venue::Bybit] {
