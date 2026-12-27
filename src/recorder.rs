@@ -45,6 +45,7 @@ mod log;
 mod market;
 mod oi_profile;
 pub mod past;
+mod published;
 pub mod read;
 pub mod rounds;
 mod routes;

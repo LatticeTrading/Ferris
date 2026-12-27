@@ -293,7 +293,7 @@ fn learn(live: &RwLock<Live>, conn: &Connection, hour: i64) -> rusqlite::Result<
         let range = of(market.id);
         let oi = &mut oi[range.clone()];
         for (hour, oi) in (first..).zip(oi.iter_mut()) {
-            *oi = market.one_side(Field::OpenInterest, *oi, hour * HOUR);
+            *oi = market.one_side(*oi, hour * HOUR);
         }
         match market.oi_unit {
             Some(Unit::Coins) => {}
@@ -318,10 +318,8 @@ fn learn(live: &RwLock<Live>, conn: &Connection, hour: i64) -> rusqlite::Result<
     ] {
         let values = read(field)?;
         for market in &markets {
-            let values = (first..).zip(&values[of(market.id)]).skip(1);
-            let mut counted =
-                values.map(|(hour, value)| market.one_side(field, *value, hour * HOUR));
-            take(measure, market.id, &mut counted);
+            let values = &values[of(market.id)];
+            take(measure, market.id, &mut values[1..].iter().copied());
         }
     }
     Ok(learned)

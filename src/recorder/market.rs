@@ -5,10 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use rusqlite::{params, Connection, Row};
 
-use super::{
-    store::{counts_volume_once, VOLUME_WAS_DOUBLED},
-    Field, Reading, RoundRow,
-};
+use super::{Reading, RoundRow};
 use crate::{
     coins::{self, CoinOf},
     models::{
@@ -72,27 +69,14 @@ pub struct Market {
     pub oi_unit: Option<Unit>,
     pub volume_unit: Option<Unit>,
     pub oi_sides: Sides,
-    /// The stored volume counts what was bought and what was sold in every
-    /// value before this time (ms); reading halves it.
-    pub volume_both_until: Option<i64>,
     pub first_seen: i64,
 }
 
 impl Market {
-    /// Before when the stored values of `field` count each contract twice.
-    pub(super) fn both_until(&self, field: Field) -> Option<i64> {
-        match (field, self.oi_sides) {
-            (Field::OpenInterest, Sides::BothUntil(until)) => Some(until),
-            (Field::Volume, _) => self.volume_both_until,
-            _ => None,
-        }
-    }
-
-    /// The part of a stored value of the time `at` that counts each contract
-    /// once.
-    pub(super) fn one_side(&self, field: Field, value: f32, at: i64) -> f32 {
-        match self.both_until(field) {
-            Some(until) if at < until => value / 2.0,
+    /// The part of the stored open interest that counts each contract once.
+    pub(super) fn one_side(&self, value: f32, at: i64) -> f32 {
+        match self.oi_sides {
+            Sides::BothUntil(until) if at < until => value / 2.0,
             _ => value,
         }
     }
@@ -365,18 +349,11 @@ impl Markets {
 
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
         let mut markets = Self::default();
-        // Another process's database may be from before the column.
-        let volume = if counts_volume_once(conn)? {
-            "volume_both_until".into()
-        } else {
-            format!("CASE WHEN {VOLUME_WAS_DOUBLED} THEN {} END", i64::MAX)
-        };
-        let mut query = conn.prepare(&format!(
+        let mut query = conn.prepare(
             "SELECT id, market_id, exchange, native_id, symbol, type, base, quote, settle, coin,
-                    coin_units, oi_unit, volume_unit, oi_sides, oi_both_until, first_seen, last_seen,
-                    {volume}
+                    coin_units, oi_unit, volume_unit, oi_sides, oi_both_until, first_seen, last_seen
              FROM market",
-        ))?;
+        )?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let market = market(row)?;
@@ -426,7 +403,6 @@ fn market(row: &Row) -> rusqlite::Result<Market> {
             _ => Sides::Unknown,
         },
         first_seen: row.get(15)?,
-        volume_both_until: row.get(17)?,
     })
 }
 
@@ -446,12 +422,12 @@ pub(super) fn save(conn: &Connection, market: &Market, last_seen: i64) -> rusqli
     conn.prepare_cached(
         "INSERT INTO market (id, market_id, exchange, native_id, symbol, type, base, quote, settle,
                              coin, coin_units, oi_unit, volume_unit, oi_sides, oi_both_until,
-                             first_seen, last_seen, volume_both_until)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                             first_seen, last_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (id) DO UPDATE SET
              exchange = ?3, native_id = ?4, symbol = ?5, type = ?6, base = ?7, quote = ?8,
              settle = ?9, coin = ?10, coin_units = ?11, oi_unit = ?12, volume_unit = ?13,
-             oi_sides = ?14, oi_both_until = ?15, last_seen = ?17, volume_both_until = ?18",
+             oi_sides = ?14, oi_both_until = ?15, last_seen = ?17",
     )?
     .execute(params![
         market.id,
@@ -474,7 +450,6 @@ pub(super) fn save(conn: &Connection, market: &Market, last_seen: i64) -> rusqli
         until,
         market.first_seen,
         last_seen,
-        market.volume_both_until,
     ])?;
     Ok(())
 }
@@ -531,7 +506,6 @@ pub(super) fn described(
             Some(by_hand @ Sides::BothUntil(_)) => by_hand,
             _ => row.oi_sides,
         },
-        volume_both_until: known.and_then(|known| known.volume_both_until),
         first_seen: known.map_or(at, |known| known.first_seen),
         identity,
     };

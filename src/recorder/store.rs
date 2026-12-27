@@ -80,8 +80,7 @@ CREATE TABLE IF NOT EXISTS main.market (
     oi_sides TEXT NOT NULL,   -- one, unknown, or both before oi_both_until (ms)
     oi_both_until INTEGER,
     first_seen INTEGER NOT NULL,
-    last_seen INTEGER NOT NULL,
-    volume_both_until INTEGER -- volumes before it (ms) count both sides
+    last_seen INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS main.market_coin ON market (coin);
 CREATE TABLE IF NOT EXISTS main.block (
@@ -162,29 +161,6 @@ pub(super) fn create_tables(conn: &Connection, schema: &str) -> rusqlite::Result
     conn.execute_batch(&SCHEMA.replace("main.", &format!("{schema}.")))
 }
 
-/// Exchanges whose volume was stored as they give it, which counts what was
-/// bought and what was sold, until `market` had `volume_both_until`.
-pub(super) const VOLUME_WAS_DOUBLED: &str = "exchange IN ('kucoin', 'extended')";
-
-/// Whether `market` says which volumes are doubled.
-pub(super) fn counts_volume_once(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('market', 'main')
-                        WHERE name = 'volume_both_until')",
-        [],
-        |row| row.get(0),
-    )
-}
-
-/// All that is there is doubled. Until when is known once the logs are read.
-pub(super) fn mark_doubled_volumes(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute(
-        &format!("UPDATE main.market SET volume_both_until = ?1 WHERE {VOLUME_WAS_DOUBLED}"),
-        [i64::MAX],
-    )?;
-    Ok(())
-}
-
 pub(super) fn open_writable(folder: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(folder.join(DATABASE))?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -195,12 +171,6 @@ pub(super) fn open_writable(folder: &Path) -> rusqlite::Result<Connection> {
     conn.pragma_update_and_check(None, "journal_size_limit", 64 << 20, |_| Ok(()))?;
     create_tables(&conn, "main")?;
     conn.execute_batch(OWN_SCHEMA)?;
-    if !counts_volume_once(&conn)? {
-        let change = conn.unchecked_transaction()?;
-        change.execute_batch("ALTER TABLE market ADD COLUMN volume_both_until INTEGER")?;
-        mark_doubled_volumes(&change)?;
-        change.commit()?;
-    }
     closes::create(&conn)?;
     Ok(conn)
 }

@@ -17,7 +17,7 @@ use super::{
     figures::Figures,
     follower::Follower,
     live::Live,
-    log,
+    log, published,
     read::{instant, value, In, Of, Point, Span},
     store::{open_read_only, transact, StoreError, DATABASE},
     unusual::Scanner,
@@ -974,144 +974,266 @@ fn open_interest_counted_twice_is_halved_only_before_its_date() {
     assert_eq!(oi(&bench, minute(1)), Some(5.0));
 }
 
-/// As the program left it that stored KuCoin's volumes doubled.
-fn forget_volume_sides(database: &Path) {
-    let conn = Connection::open(database).unwrap();
-    conn.execute_batch("ALTER TABLE market DROP COLUMN volume_both_until")
-        .unwrap();
-}
-
-fn traded(exchange: &str, dollars: f64, at: i64) -> RoundRow {
-    let mut row = row(exchange, "BTC", 100.0, at);
+fn traded(exchange: &str, base: &str, dollars: f64, slot: i64) -> RoundRow {
+    let mut row = row(exchange, base, 100.0, slot);
     row.volume = Some(Amount {
         coins: None,
         dollars: Some(dollars),
-        received_at: at,
+        received_at: slot,
     });
     row
 }
 
-/// The hourly total of a kind and key.
-fn total_volume(conn: &Connection, kind: u8, key: &str, at: i64) -> f64 {
-    conn.query_row(
-        "SELECT volume_usd FROM total WHERE kind = ?1 AND key = ?2 AND hour = ?3",
-        (kind, key, hour_of(at)),
-        |row| row.get(0),
-    )
-    .unwrap()
-}
-
-#[test]
-fn volumes_stored_doubled_are_halved_up_to_the_last_of_them() {
-    let folder = Folder::new();
-    let mut bench = writer(&folder, MONDAY);
-    for minutes in [0, 60, 65] {
-        for (exchange, volume) in [("kucoin", 2e6), ("bybit", 5e6)] {
-            bench.record(
-                minute(minutes),
-                vec![traded(exchange, volume, minute(minutes))],
-            );
-        }
-        bench.engine.tick(minute(minutes) + 50_000);
-    }
-    assert_eq!(total_volume(&bench.conn, 1, "kucoin", minute(60)), 2e6);
-    drop(bench);
-    forget_volume_sides(&folder.join(DATABASE));
-
-    // Whoever reads production before it has the new program halves it too.
-    let mut reader = follower(&folder, minute(66));
-    reader.engine.tick(minute(65) + 55_000);
-    assert_eq!(reader.figure("kucoin:BTC").volume_24h_usd, Some(1e6));
-    drop(reader);
-
-    let mut bench = writer(&folder, minute(66));
-    let volume = |bench: &Bench<Writer>, exchange: &str, at| {
-        bench.at(&format!("{exchange}:BTC"), Field::Volume, at)
+/// What the program left that halved KuCoin's volumes from minute 65 on, where
+/// the one before it had a round too. `NEW` it saw first.
+fn record_halved(folder: &Path) {
+    let mut bench = writer(folder, MONDAY);
+    let mut round = |minutes: i64, seconds: i64, kucoin: &[(&str, f64)]| {
+        let at = minute(minutes);
+        let rows = kucoin.iter().map(|(base, volume)| {
+            let mut row = traded("kucoin", base, *volume, at);
+            row.volume.as_mut().unwrap().received_at += seconds * 1_000;
+            row
+        });
+        bench.record(at, rows.collect());
+        bench.record(at, vec![traded("bybit", "BTC", 5e6, at)]);
+        bench.engine.tick(at + 50_000);
     };
-    // Its last one is halved also while it stands for the minutes after it.
-    for minutes in [0, 60, 65, 70] {
-        assert_eq!(volume(&bench, "kucoin", minute(minutes)), Some(1e6));
-        assert_eq!(volume(&bench, "bybit", minute(minutes)), Some(5e6));
-    }
-    for (kind, key, sum) in [
-        (0, "", 6e6),
-        (1, "kucoin", 1e6),
-        (1, "bybit", 5e6),
-        (2, "BTC", 6e6),
-    ] {
-        assert_eq!(
-            total_volume(&bench.conn, kind, key, minute(60)),
-            sum,
-            "{key}"
-        );
-    }
-    // From here on the exchange's figure comes in halved.
-    bench.record(minute(66), vec![traded("kucoin", 1e6, minute(66))]);
-    bench.record(minute(66), vec![traded("bybit", 5e6, minute(66))]);
-    bench.engine.tick(minute(66) + 50_000);
-    let figures = bench.figures();
-    assert_eq!(bench.figure("kucoin:BTC").volume_24h_usd, Some(1e6));
-    assert_eq!(figures.totals.all.volume_usd, Some(6e6));
-    // Another start changes nothing more.
+    round(0, 0, &[("BTC", 4e6)]);
+    round(60, 0, &[("BTC", 4e6)]);
+    round(65, 0, &[("BTC", 4e6)]);
+    round(65, 9, &[("BTC", 2e6)]);
+    round(66, 0, &[("BTC", 2e6)]);
+    round(115, 0, &[("BTC", 2e6), ("NEW", 1e6)]);
+    round(120, 0, &[("BTC", 2e6)]);
     drop(bench);
-    let bench = writer(&folder, minute(67));
-    assert_eq!(volume(&bench, "kucoin", minute(65)), Some(1e6));
-    assert_eq!(volume(&bench, "kucoin", minute(66)), Some(1e6));
-    let history = bench.history("kucoin:BTC", Field::Volume, In::Dollars, all_of(MONDAY));
-    assert!(
-        history.iter().all(|point| point.value == 1e6),
-        "{history:?}"
-    );
-    assert_eq!(total_volume(&bench.conn, 1, "kucoin", minute(60)), 1e6);
+    mark_halved(folder, minute(66));
+}
+
+/// The column of the halving program, with this end of what it had found.
+fn mark_halved(folder: &Path, until: i64) {
+    let conn = Connection::open(folder.join(DATABASE)).unwrap();
+    conn.execute_batch("ALTER TABLE market ADD COLUMN volume_both_until INTEGER")
+        .unwrap();
+    conn.execute(
+        "UPDATE market SET volume_both_until = ?1 WHERE exchange = 'kucoin' AND base <> 'NEW'",
+        [until],
+    )
+    .unwrap();
+    // Its sums had all of the past halved.
+    conn.execute("UPDATE total SET volume_usd = 1", []).unwrap();
+}
+
+/// Every volume as the exchanges published it.
+fn check_published(bench: &Bench<Writer>) {
+    let volumes = |native_id: &str| -> Vec<(i64, f64)> {
+        let points = bench.history(native_id, Field::Volume, In::Stored, all_of(MONDAY));
+        points
+            .iter()
+            .map(|point| ((point.time - MONDAY) / MINUTE, point.value))
+            .collect()
+    };
+    let btc = [0, 60, 65, 66, 115, 120];
+    assert_eq!(volumes("kucoin:BTC"), btc.map(|minute| (minute, 4e6)));
+    assert_eq!(volumes("bybit:BTC"), btc.map(|minute| (minute, 5e6)));
+    assert_eq!(volumes("kucoin:NEW"), [(115, 2e6)]);
+    let hourly = |native_id: &str, hour: i64| {
+        let mut values = vec![f32::NAN; 8];
+        read::read_hour(
+            &bench.conn,
+            Field::Volume,
+            hour_of(MONDAY) + hour,
+            &mut values,
+        )
+        .unwrap();
+        value(&values, bench.id(native_id))
+    };
+    for (hour, new) in [(0, None), (1, None), (2, Some(2e6))] {
+        assert_eq!(hourly("kucoin:BTC", hour), Some(4e6));
+        assert_eq!(hourly("bybit:BTC", hour), Some(5e6));
+        assert_eq!(hourly("kucoin:NEW", hour), new);
+    }
+    let total = |kind: u8, key: &str, hour: i64| -> f64 {
+        let query = "SELECT volume_usd FROM total WHERE kind = ?1 AND key = ?2 AND hour = ?3";
+        let hour = hour_of(MONDAY) + hour;
+        let read = |row: &rusqlite::Row| row.get(0);
+        bench
+            .conn
+            .query_row(query, (kind, key, hour), read)
+            .unwrap()
+    };
+    for (hour, kucoin) in [(0, 4e6), (1, 4e6), (2, 6e6)] {
+        assert_eq!(total(1, "kucoin", hour), kucoin);
+        assert_eq!(total(1, "bybit", hour), 5e6);
+        assert_eq!(total(0, "", hour), kucoin + 5e6);
+        assert_eq!(total(2, "BTC", hour), 9e6);
+    }
+    assert_eq!(total(2, "NEW", 2), 2e6);
+}
+
+fn has_mark(folder: &Path) -> bool {
+    let conn = open_read_only(&folder.join(DATABASE)).unwrap();
+    published::marks(&conn).unwrap().is_some()
 }
 
 #[test]
-fn a_backup_from_before_volumes_counted_once_restores_them_halved() {
+fn halved_volumes_are_published_ones_again_wherever_a_start_was_stopped() {
+    // After the logs, after the database, after the logs' replacement, before
+    // the totals; and not at all.
+    for stopped in 0..=3 {
+        let folder = Folder::new();
+        record_halved(&folder);
+        let log = folder.join("2026-12-28.log");
+        let size = fs::metadata(&log).unwrap().len();
+        let mut conn = Connection::open(folder.join(DATABASE)).unwrap();
+        if stopped > 0 {
+            let marks = published::marks(&conn).unwrap().unwrap();
+            let logged = published::write_logs(&folder, &marks).unwrap();
+            if stopped > 1 {
+                published::convert_database(&mut conn, &marks, &logged).unwrap();
+            }
+            if stopped > 2 {
+                published::replace_logs(&mut conn, &folder).unwrap();
+            }
+        }
+        drop(conn);
+        // Another start, and one more that has nothing to do.
+        for _ in 0..2 {
+            let bench = writer(&folder, minute(120));
+            check_published(&bench);
+            assert!(!has_mark(&folder));
+            assert_eq!(fs::metadata(&log).unwrap().len(), size);
+            assert!(!folder.join("2026-12-28.published").exists());
+        }
+    }
+}
+
+#[test]
+fn a_round_of_the_same_minute_after_the_conversion_stays_as_it_came() {
+    let folder = Folder::new();
+    record_halved(&folder);
+    let mut bench = writer(&folder, minute(120));
+    let again = |volume: f64, slot: i64| {
+        let mut row = traded("kucoin", "BTC", volume, slot);
+        row.volume.as_mut().unwrap().received_at += 30_000;
+        vec![row]
+    };
+    bench.record(minute(120), again(4.1e6, minute(120)));
+    let volume = |bench: &Bench<Writer>, at| bench.at("kucoin:BTC", Field::Volume, at);
+    assert_eq!(volume(&bench, minute(120)), Some(4.1e6));
+    drop(bench);
+    let bench = writer(&folder, minute(121));
+    assert_eq!(volume(&bench, minute(120)), Some(4.1e6));
+    drop(bench);
+
+    // The halving program was put back: it marks all there is, and goes on.
+    mark_halved(&folder, minute(121));
+    let mut halving = writer_without_conversion(&folder, minute(121));
+    halving.record(minute(121), again(2.1e6, minute(121)));
+    drop(halving);
+    mark_halved(&folder, minute(121));
+    let bench = writer(&folder, minute(122));
+    assert_eq!(volume(&bench, minute(120)), Some(4.1e6));
+    assert_eq!(volume(&bench, minute(121)), Some(4.2e6));
+    assert_eq!(volume(&bench, minute(60)), Some(4e6));
+}
+
+/// Hides the mark, so that a round can be stored as the halving program did.
+fn writer_without_conversion(folder: &Path, now: i64) -> Bench<Writer> {
+    Connection::open(folder.join(DATABASE))
+        .unwrap()
+        .execute_batch("ALTER TABLE market DROP COLUMN volume_both_until")
+        .unwrap();
+    writer(folder, now)
+}
+
+#[test]
+fn a_packed_day_and_its_file_are_converted_too() {
     let folder = Folder::new();
     let mut bench = writer(&folder, MONDAY);
     for hours in 0..24 {
         let at = MONDAY + hours * HOUR;
-        bench.record(at, vec![traded("kucoin", 2e6, at)]);
+        let volume = if hours < 12 { 4e6 } else { 2e6 };
+        bench.record(at, vec![traded("kucoin", "BTC", volume, at)]);
+        bench.engine.tick(at + 50_000);
     }
     bench.engine.tick(PACKED);
+    assert!(bench.live.read().days.is_empty());
     drop(bench);
+    mark_halved(&folder, MONDAY + 12 * HOUR);
+    let mut bench = writer(&folder, PACKED + MINUTE);
+    let check = |bench: &Bench<Writer>| {
+        for hours in 0..24 {
+            let at = MONDAY + hours * HOUR;
+            assert_eq!(
+                bench.at("kucoin:BTC", Field::Volume, at),
+                Some(4e6),
+                "{hours}"
+            );
+            let total: f64 = bench
+                .conn
+                .query_row(
+                    "SELECT volume_usd FROM total WHERE kind = 0 AND hour = ?1",
+                    [hour_of(at)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(total, 4e6, "{hours}");
+        }
+        let points = bench.history("kucoin:BTC", Field::Volume, In::Stored, all_of(MONDAY));
+        assert!(points.len() == 24 && points.iter().all(|point| point.value == 4e6));
+    };
+    check(&bench);
+    bench.engine.tick(PACKED + 2 * MINUTE);
+    drop(bench);
+
+    // The day's file was written again. One of the halving program has a
+    // column that nobody knows any more.
     let backups = folder.join(backup::FOLDER);
-    forget_volume_sides(&backups.join("2026-12-28.sqlite"));
+    Connection::open(backups.join("2026-12-28.sqlite"))
+        .unwrap()
+        .execute_batch("ALTER TABLE market ADD COLUMN volume_both_until INTEGER")
+        .unwrap();
     let other = Folder::new();
     assert_eq!(restore(&other, &backups).unwrap(), 1);
-    let bench = writer(&other, PACKED + MINUTE);
-    let noon = MONDAY + 12 * HOUR;
-    assert_eq!(bench.at("kucoin:BTC", Field::Volume, noon), Some(1e6));
-    assert_eq!(total_volume(&bench.conn, 1, "kucoin", noon), 1e6);
+    check(&writer(&other, PACKED + 3 * MINUTE));
 }
 
 #[test]
-fn a_volume_counted_once_from_now_on_is_nothing_unusual() {
+fn a_volume_that_is_published_again_is_nothing_unusual() {
     let folder = Folder::new();
     let mut bench = writer(&folder, MONDAY);
     let end = record_thirty_days(&mut bench);
     drop(bench);
+    // The thirty days were KuCoin's, the last ten halved.
+    let halved_since = end - 10 * DAY;
     let conn = Connection::open(folder.join(DATABASE)).unwrap();
-    // The thirty days were KuCoin's, and doubled.
     conn.execute("UPDATE market SET exchange = 'kucoin'", [])
         .unwrap();
     drop(conn);
-    forget_volume_sides(&folder.join(DATABASE));
+    mark_halved(&folder, halved_since);
     let mut bench = writer(&folder, end + MINUTE);
-    bench.engine.tick(end + 2 * MINUTE + 50_000);
-    assert_eq!(unusual(&bench.figures()), []);
+    let volume = |bench: &Bench<Writer>, at| bench.at("bybit:flat", Field::Volume, at);
+    assert_eq!(volume(&bench, halved_since - HOUR), Some(5e7));
+    assert_eq!(volume(&bench, end), Some(1e8));
+    // Doubled what the exchange gives from now on: `calm` never was halved.
     let at = end + 3 * MINUTE;
-    let mut halved = calm("flat", at);
-    halved.identity.exchange = "kucoin".into();
-    halved.volume = Some(Amount {
+    let mut flat = calm("flat", at);
+    flat.identity.exchange = "kucoin".into();
+    flat.volume = Some(Amount {
         coins: None,
-        dollars: Some(2.5e7),
+        dollars: Some(1e8),
         received_at: at,
     });
-    bench.record(at, vec![halved]);
+    bench.record(at, vec![flat]);
     bench.engine.tick(at + 50_000);
-    assert_eq!(bench.figure("bybit:flat").volume_24h_usd, Some(2.5e7));
-    assert_eq!(unusual(&bench.figures()), []);
+    let volumes = bench.figures().unusual.clone();
+    let volumes: Vec<_> = volumes
+        .rows
+        .iter()
+        .filter(|row| row.measure == Measure::Volume)
+        .collect();
+    assert!(volumes.is_empty(), "{volumes:?}");
 }
 
 #[test]

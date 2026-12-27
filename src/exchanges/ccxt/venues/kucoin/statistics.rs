@@ -8,7 +8,7 @@ use crate::{
             acquisition::{finish, run_call, Acquired},
             fields::{
                 funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
-                price_value, unavailable, volume_field_of_both_sides,
+                price_value, unavailable, volume_field,
             },
             scalars::{nonneg_number, positive_integer, raw_lexical},
             Receipt,
@@ -124,7 +124,7 @@ pub(in crate::exchanges::ccxt) fn observe(
             base,
             quote,
         ),
-        MarketStatsFieldName::Volume24h => volume_field_of_both_sides(
+        MarketStatsFieldName::Volume24h => volume_field(
             source,
             ticker.row,
             ticker.error,

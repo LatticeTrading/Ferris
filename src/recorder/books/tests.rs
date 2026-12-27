@@ -27,7 +27,6 @@ fn figures_row(id: u32, exchange: &str, coin: &str, oi_usd: f64) -> MarketFigure
             oi_unit: Some(Unit::Coins),
             volume_unit: Some(Unit::Dollars),
             oi_sides: Sides::One,
-            volume_both_until: None,
             first_seen: 0,
         }),
         oi_coins: None,
