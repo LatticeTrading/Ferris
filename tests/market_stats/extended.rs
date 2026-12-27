@@ -16,9 +16,14 @@ use std::{
 };
 
 use axum::{
+    body::{Body, Bytes},
     extract::State,
     http::{Request, StatusCode},
+    response::{IntoResponse, Response},
     Json, Router,
+};
+use ferris_market_data_backend::{
+    exchanges::traits::MarketDataExchange, models::FetchMarketStatsParams,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -50,6 +55,8 @@ struct ExtendedMock {
     assets: Arc<RwLock<super::Reply>>,
     market_count: Arc<AtomicUsize>,
     asset_count: Arc<AtomicUsize>,
+    /// So many of the next answers break off in the middle.
+    broken: Arc<AtomicUsize>,
 }
 
 impl ExtendedMock {
@@ -99,10 +106,7 @@ fn assets() -> Value {
     ]})
 }
 
-async fn handler(
-    State(mock): State<ExtendedMock>,
-    request: Request<axum::body::Body>,
-) -> (StatusCode, Json<Value>) {
+async fn handler(State(mock): State<ExtendedMock>, request: Request<axum::body::Body>) -> Response {
     assert_eq!(request.method(), "GET");
     let (count, reply) = match request.uri().path() {
         "/api/v1/info/markets" => (&mock.market_count, mock.markets.read().await.clone()),
@@ -118,7 +122,19 @@ async fn handler(
     if let Some(gate) = reply.barrier {
         gate.acquire().await.unwrap().forget();
     }
-    (reply.status, Json(reply.body))
+    let breaks = |left: usize| left.checked_sub(1);
+    if mock
+        .broken
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, breaks)
+        .is_ok()
+    {
+        return Body::from_stream(futures_util::stream::iter([
+            Ok(Bytes::from("{")),
+            Err(std::io::Error::other("reset")),
+        ]))
+        .into_response();
+    }
+    (reply.status, Json(reply.body)).into_response()
 }
 
 async fn server() -> (ExtendedMock, String, oneshot::Sender<()>, JoinHandle<()>) {
@@ -127,6 +143,7 @@ async fn server() -> (ExtendedMock, String, oneshot::Sender<()>, JoinHandle<()>)
         assets: Arc::new(RwLock::new(super::Reply::ok(assets()))),
         market_count: Arc::new(AtomicUsize::new(0)),
         asset_count: Arc::new(AtomicUsize::new(0)),
+        broken: Arc::new(AtomicUsize::new(0)),
     };
     let (base, stop, task) =
         super::spawn_server(Router::new().fallback(handler).with_state(mock.clone())).await;
@@ -167,6 +184,32 @@ fn update<'a>(delta: &'a Value, market_id: &str) -> &'a Value {
         .iter()
         .find(|update| update["marketId"] == market_id)
         .unwrap()
+}
+
+#[tokio::test]
+async fn a_broken_connection_is_asked_over_once() {
+    let (mock, upstream, up_stop, up_task) = server().await;
+    let exchange = super::ccxt_stats_exchange(super::Venue::Extended, &upstream, 2_000);
+    let source = exchange.market_stats_source().unwrap();
+    let is_whole = || async {
+        let answer = source.fetch_market_stats(FetchMarketStatsParams {
+            params: json!({}),
+            open_interest_market_ids: Vec::new(),
+            include_bulk: true,
+        });
+        answer
+            .await
+            .is_ok_and(|answer| answer.source_failures.is_empty())
+    };
+    assert!(is_whole().await);
+    for (broken, whole) in [(1, true), (2, false)] {
+        let before = mock.calls();
+        mock.broken.store(broken, Ordering::SeqCst);
+        assert_eq!(is_whole().await, whole, "{broken} broken");
+        assert_eq!(mock.calls() - before, 2, "{broken} broken");
+    }
+    let _ = up_stop.send(());
+    up_task.await.unwrap();
 }
 
 #[tokio::test]
