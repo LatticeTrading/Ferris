@@ -139,9 +139,12 @@ pub(in crate::exchanges::ccxt) fn symbol_override(
         .transpose()
 }
 
+/// The rates in the exchange's list, 0 / 0, are those of a standard account
+/// (<https://docs.lighter.xyz/trading/trading-fees>, read on 2026-12-27).
+pub(in crate::exchanges::ccxt) use super::defaults::trading_metadata;
 pub(in crate::exchanges::ccxt) use super::defaults::{
     asset_class, catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
-    trading_metadata, PREWARM, RATE_LIMIT_PAUSES,
+    PREWARM, RATE_LIMIT_PAUSES,
 };
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

@@ -37,6 +37,8 @@ struct BybitMock {
     // Page cursor -> later page of the BTC option list.
     option_pages: Arc<RwLock<BTreeMap<String, Value>>>,
     counts: Arc<RwLock<BTreeMap<String, usize>>>,
+    // `limit` of every book asked for.
+    book_depths: Arc<RwLock<Vec<u64>>>,
 }
 
 impl BybitMock {
@@ -280,6 +282,21 @@ fn query(raw: Option<&str>) -> BTreeMap<String, String> {
 
 async fn handler(State(mock): State<BybitMock>, request: Request<axum::body::Body>) -> Response {
     let kind = match request.uri().path() {
+        "/v5/market/orderbook" => {
+            let asked = query(request.uri().query());
+            let depth = asked["limit"].parse().unwrap();
+            mock.book_depths.write().push(depth);
+            let book = json!({
+                "s": asked["symbol"], "ts": 1700000000123u64, "u": 1, "seq": 1,
+                "b": [["1490", "500"]], "a": [["1510", "500"]]
+            });
+            let body =
+                json!({"retCode": 0, "retMsg": "OK", "time": 1700000000123u64, "result": book});
+            return Response::builder()
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+        }
         "/v5/market/instruments-info" => "instruments",
         "/v5/market/tickers" => "tickers",
         other => panic!("unexpected Bybit route {other}"),
@@ -340,6 +357,7 @@ async fn server() -> (BybitMock, String, oneshot::Sender<()>, JoinHandle<()>) {
         replies: Arc::new(RwLock::new(BTreeMap::new())),
         option_pages: Arc::default(),
         counts: Arc::new(RwLock::new(BTreeMap::new())),
+        book_depths: Arc::default(),
     };
     mock.catalog("linear", linear_catalog());
     mock.catalog("inverse", inverse_catalog());
@@ -588,6 +606,24 @@ async fn bybit_option_catalog_follows_every_page_and_lists_what_trades() {
         ["BTC-26DEC25-50000-C", "BTC-26DEC25-60000-C"]
     );
     assert_eq!(listed(true).await.len(), 3);
+
+    upstream_stop.send(()).unwrap();
+    upstream_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn bybit_costs_of_an_option_read_the_whole_of_its_shallow_book() {
+    let (mock, upstream, upstream_stop, upstream_task) = server().await;
+    let source = super::ccxt_stats_exchange(Venue::Bybit, &upstream, 2_000);
+    let option = json!({"category": "option"});
+    let impact = source
+        .fetch_impact("BTC-26DEC25-50000-C", &option)
+        .await
+        .unwrap();
+    assert_eq!(impact.mid, 1_500.0);
+    assert!(impact.buy_bps[0].is_some());
+    source.fetch_impact("BTCUSDT", &json!({})).await.unwrap();
+    assert_eq!(*mock.book_depths.read(), [25, 1_000]);
 
     upstream_stop.send(()).unwrap();
     upstream_task.await.unwrap();

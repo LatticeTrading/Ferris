@@ -1,0 +1,92 @@
+[
+ {
+  "gecko_id": "moonbeam",
+  "gasTokenGeckoId": "moonbeam",
+  "tvl": 0,
+  "tokenSymbol": "GLMR",
+  "cmcId": "6836",
+  "name": "Moonbeam",
+  "chainId": 1284
+ },
+ {
+  "gecko_id": "okb",
+  "gasTokenGeckoId": "okb",
+  "tvl": 279056263.92328763,
+  "tokenSymbol": "OKB",
+  "cmcId": null,
+  "name": "X Layer",
+  "chainId": null
+ },
+ {
+  "gecko_id": "avalanche-2",
+  "gasTokenGeckoId": "avalanche-2",
+  "tvl": 421752189.6213128,
+  "tokenSymbol": "AVAX",
+  "cmcId": "5805",
+  "name": "Avalanche",
+  "chainId": 43114
+ },
+ {
+  "gecko_id": "optimism",
+  "gasTokenGeckoId": "ethereum",
+  "tvl": 392537604.07172453,
+  "tokenSymbol": "OP",
+  "cmcId": "11840",
+  "name": "OP Mainnet",
+  "chainId": 10
+ },
+ {
+  "gecko_id": "binancecoin",
+  "gasTokenGeckoId": "binancecoin",
+  "tvl": 3632509097.215337,
+  "tokenSymbol": "BNB",
+  "cmcId": "1839",
+  "name": "BSC",
+  "chainId": 56
+ },
+ {
+  "gecko_id": "ethereum",
+  "gasTokenGeckoId": "ethereum",
+  "tvl": 33870642302.940865,
+  "tokenSymbol": "ETH",
+  "cmcId": "1027",
+  "name": "Ethereum",
+  "chainId": 1
+ },
+ {
+  "gecko_id": "hyperliquid",
+  "gasTokenGeckoId": "hyperliquid",
+  "tvl": 2344270584.4012847,
+  "tokenSymbol": "HYPE",
+  "cmcId": "32196",
+  "name": "Hyperliquid L1",
+  "chainId": null
+ },
+ {
+  "gecko_id": "solana",
+  "gasTokenGeckoId": "solana",
+  "tvl": 4094905632.6606984,
+  "tokenSymbol": "SOL",
+  "cmcId": "5426",
+  "name": "Solana",
+  "chainId": null
+ },
+ {
+  "gecko_id": "binancecoin",
+  "gasTokenGeckoId": "binancecoin",
+  "tvl": 0,
+  "tokenSymbol": "BNB",
+  "cmcId": "1839",
+  "name": "Binance",
+  "chainId": 56
+ },
+ {
+  "gecko_id": "optimism",
+  "gasTokenGeckoId": "ethereum",
+  "tvl": 0,
+  "tokenSymbol": "OP",
+  "cmcId": "11840",
+  "name": "Optimism",
+  "chainId": 10
+ }
+]

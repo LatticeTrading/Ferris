@@ -641,7 +641,8 @@ fn unified(m: &Market, listed: bool) -> Result<UnifiedMarket, ExchangeError> {
         quote: m.quote.clone(),
         market_type: UnifiedMarketType::Perp,
         expiry: None,
-        // Its documentation names one basic tier; the API has no rates.
+        // <https://docs.txflow.com/trade/fees>, read on 2026-12-27, names one
+        // basic tier; the API has no rates.
         fees: listed.then_some(Fees::bps(4.5, 1.5)),
         asset_class: {
             let known = || crate::coins::class_of("txflow", &id, &m.base, UnifiedMarketType::Perp);

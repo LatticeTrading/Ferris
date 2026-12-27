@@ -211,6 +211,8 @@ struct Mock {
     calls: Arc<Mutex<Vec<Value>>>,
     /// Fault answered to every request of one kind.
     fault: Arc<Mutex<Option<(&'static str, Fault)>>>,
+    /// Refuse books with so few digits.
+    refused_figures: Arc<Mutex<Option<u64>>>,
     /// Serve one deployer instead of all, which makes a load short.
     one_deployer: bool,
     /// List `NEW` on the primary DEX.
@@ -254,7 +256,11 @@ async fn info(State(mock): State<Mock>, Json(request): Json<Value>) -> Response 
         "candleSnapshot" => candles(request["req"]["coin"].as_str().unwrap_or_default()),
         "l2Book" => {
             let coin = request["coin"].as_str().unwrap_or_default();
-            match request["nSigFigs"].as_u64() {
+            let figures = request["nSigFigs"].as_u64();
+            if figures.is_some() && figures == *mock.refused_figures.lock().await {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            match figures {
                 // The levels of `book`, named by their worse end, and more.
                 Some(4) if coin == "BTC" => sides(&[("59990", "2.0")], &[("60010", "1.2")]),
                 Some(3) if coin == "BTC" => sides(&[("59900", "2.0")], &[("60100", "5.0")]),
@@ -1007,6 +1013,23 @@ async fn hyperliquid_costs_take_wider_books_only_for_what_does_not_fit() {
         .await
         .unwrap();
     assert_eq!(thin.buy_bps[0], None);
+    h.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hyperliquid_costs_of_the_finer_books_outlive_a_wider_one_that_fails() {
+    let h = Harness::start().await;
+    let exchange = CcxtExchange::new(Venue::Hyperliquid, h.service.clone());
+    let whole = exchange.fetch_impact("BTC", &Value::Null).await.unwrap();
+    assert!(whole.buy_bps[5].is_some());
+    for figures in [4, 3] {
+        *h.mock.refused_figures.lock().await = Some(figures);
+        let impact = exchange.fetch_impact("BTC", &Value::Null).await.unwrap();
+        assert_eq!(impact.mid, whole.mid);
+        assert_eq!(impact.buy_bps[..5], whole.buy_bps[..5]);
+        assert_eq!(impact.buy_bps[5], None);
+        assert_eq!(impact.sell_bps, whole.sell_bps);
+    }
     h.stop().await;
 }
 

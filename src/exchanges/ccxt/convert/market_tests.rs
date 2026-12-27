@@ -538,7 +538,7 @@ fn apex_native_ids_and_prelaunch_policy_do_not_invent_contract_multipliers() {
 type FeeCase = (&'static str, Venue, fn(&mut JsonValue), Option<(f64, f64)>);
 
 #[test]
-fn fees_are_stocks_except_where_the_exchange_says_otherwise() {
+fn fees_are_the_exchanges_own() {
     fn spot(raw: &mut JsonValue) {
         raw["type"] = json!("spot");
         raw["spot"] = json!(true);
@@ -553,8 +553,114 @@ fn fees_are_stocks_except_where_the_exchange_says_otherwise() {
         raw["info"]["growthMode"] = growth;
         (raw["taker"], raw["maker"]) = (json!(0.00045), json!(0.00015));
     }
+    fn pair(raw: &mut JsonValue, base: &str, quote: &str) {
+        spot(raw);
+        (raw["base"], raw["quote"]) = (json!(base), json!(quote));
+    }
+    fn option(raw: &mut JsonValue) {
+        raw["type"] = json!("option");
+        raw["option"] = json!(true);
+        raw["swap"] = json!(false);
+    }
     let cases: Vec<FeeCase> = vec![
-        ("stock's own", Venue::Binance, |_| {}, Some((6.0, 1.0))),
+        ("stock's own", Venue::Nado, |_| {}, Some((6.0, 1.0))),
+        ("binance", Venue::Binance, |_| {}, Some((5.0, 2.0))),
+        (
+            "binance stock",
+            Venue::Binance,
+            |raw| raw["info"]["contractType"] = json!("TRADIFI_PERPETUAL"),
+            Some((4.0, 0.0)),
+        ),
+        (
+            "binance in USDC",
+            Venue::Binance,
+            |raw| raw["quote"] = json!("USDC"),
+            Some((4.0, 0.0)),
+        ),
+        (
+            "binance dated in USDC",
+            Venue::Binance,
+            |raw| {
+                raw["type"] = json!("future");
+                (raw["swap"], raw["future"]) = (json!(false), json!(true));
+                raw["quote"] = json!("USDC");
+            },
+            Some((5.0, 2.0)),
+        ),
+        (
+            "binance in coins",
+            Venue::Binance,
+            |raw| (raw["linear"], raw["inverse"]) = (json!(false), json!(true)),
+            Some((5.0, 2.0)),
+        ),
+        ("binance option", Venue::Binance, option, None),
+        ("binance spot", Venue::Binance, spot, Some((10.0, 10.0))),
+        (
+            "binance spot in USDC",
+            Venue::Binance,
+            |raw| pair(raw, "BTC", "USDC"),
+            Some((9.5, 10.0)),
+        ),
+        (
+            "binance free spot",
+            Venue::Binance,
+            |raw| pair(raw, "USDC", "USDT"),
+            Some((0.0, 0.0)),
+        ),
+        (
+            "binance spot with a promotion of its own",
+            Venue::Binance,
+            |raw| pair(raw, "BTC", "U"),
+            None,
+        ),
+        (
+            "extended",
+            Venue::Extended,
+            |raw| raw["info"]["category"] = json!("L1"),
+            Some((3.5, 0.0)),
+        ),
+        (
+            "extended stock",
+            Venue::Extended,
+            |raw| raw["info"]["category"] = json!("RWA"),
+            Some((1.5, 0.0)),
+        ),
+        (
+            "extended without a resting order",
+            Venue::Extended,
+            |raw| {
+                raw["info"]["category"] = json!("RWA");
+                raw["info"]["isRfq"] = json!(true);
+            },
+            Some((1.5, 1.5)),
+        ),
+        ("extended spot", Venue::Extended, spot, Some((5.5, 0.0))),
+        (
+            "extended of a new kind",
+            Venue::Extended,
+            |raw| raw["info"]["category"] = json!("Weather"),
+            None,
+        ),
+        ("kucoin", Venue::Kucoin, |_| {}, Some((6.0, 1.0))),
+        (
+            "kucoin class A",
+            Venue::Kucoin,
+            |raw| {
+                spot(raw);
+                raw["info"]["feeCategory"] = json!(1);
+            },
+            Some((10.0, 10.0)),
+        ),
+        (
+            "kucoin class C",
+            Venue::Kucoin,
+            |raw| {
+                spot(raw);
+                raw["info"]["feeCategory"] = json!(3);
+            },
+            Some((30.0, 30.0)),
+        ),
+        ("kucoin of no class", Venue::Kucoin, spot, None),
         (
             "free is not unknown",
             Venue::Lighter,
@@ -581,17 +687,44 @@ fn fees_are_stocks_except_where_the_exchange_says_otherwise() {
             |raw| raw["info"]["isPreListing"] = json!(true),
             Some((10.0, 4.0)),
         ),
-        ("bybit spot", Venue::Bybit, spot, Some((6.0, 1.0))),
         (
-            "bybit option",
+            "bybit currency",
+            Venue::Bybit,
+            |raw| raw["info"]["symbolType"] = json!("forex"),
+            Some((2.75, 0.0)),
+        ),
+        (
+            "bybit stock before listing",
             Venue::Bybit,
             |raw| {
-                raw["type"] = json!("option");
-                raw["option"] = json!(true);
-                raw["swap"] = json!(false);
+                raw["info"]["symbolType"] = json!("stock");
+                raw["info"]["isPreListing"] = json!(true);
             },
+            Some((2.75, 0.0)),
+        ),
+        (
+            "bybit of a new kind",
+            Venue::Bybit,
+            |raw| raw["info"]["symbolType"] = json!("weather"),
             None,
         ),
+        ("bybit spot", Venue::Bybit, spot, Some((10.0, 10.0))),
+        (
+            "bybit spot in euros",
+            Venue::Bybit,
+            |raw| pair(raw, "BTC", "EUR"),
+            Some((20.0, 15.0)),
+        ),
+        (
+            "bybit stock token",
+            Venue::Bybit,
+            |raw| {
+                spot(raw);
+                raw["info"]["symbolType"] = json!("xstocks");
+            },
+            Some((20.0, 20.0)),
+        ),
+        ("bybit option", Venue::Bybit, option, None),
         ("aster", Venue::Aster, |_| {}, Some((4.0, 0.0))),
         (
             "aster group B",
@@ -611,8 +744,20 @@ fn fees_are_stocks_except_where_the_exchange_says_otherwise() {
             |raw| raw["info"]["underlyingSubType"] = json!(["Top"]),
             Some((4.0, 0.0)),
         ),
-        ("aster spot", Venue::Aster, spot, None),
+        ("aster spot", Venue::Aster, spot, Some((4.0, 0.5))),
         ("hyperliquid", Venue::Hyperliquid, |_| {}, Some((6.0, 1.0))),
+        (
+            "hyperliquid spot between dollars",
+            Venue::Hyperliquid,
+            |raw| pair(raw, "USDT", "USDC"),
+            Some((1.2, 0.2)),
+        ),
+        (
+            "hyperliquid spot",
+            Venue::Hyperliquid,
+            |raw| pair(raw, "HYPE", "USDC"),
+            Some((6.0, 1.0)),
+        ),
         (
             "builder in growth mode",
             Venue::Hyperliquid,

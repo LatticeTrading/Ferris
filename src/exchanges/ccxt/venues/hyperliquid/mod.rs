@@ -197,6 +197,8 @@ pub(in crate::exchanges::ccxt) use super::defaults::{
     catalog_default, category, data_default, display_quote, PREWARM, RATE_LIMIT_PAUSES,
 };
 
+/// <https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees>, read on
+/// 2026-12-27.
 pub(in crate::exchanges::ccxt) fn trading_metadata(
     market: &Market,
     info: &JsonValue,
@@ -205,18 +207,29 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
     TradingMetadata {
         fees: if market.swap && json_string(info, "dex").is_some() {
             builder_fees(defaults.fees, info)
+        } else if market.spot
+            && [&market.base, &market.quote]
+                .iter()
+                .all(|coin| is_quote(coin))
+        {
+            defaults.fees.times(0.2)
         } else {
+            // 4.5 / 1.5, and 7 / 4 for spot.
             defaults.fees
         },
         ..defaults
     }
 }
 
+/// Assets that spot markets are quoted in. Pairs of two of them cost a fifth.
+/// `USDT` is stock's name for USDT0.
+fn is_quote(coin: &str) -> bool {
+    matches!(coin, "USDC" | "USDE" | "USDT" | "USDH")
+}
+
 /// The base rates, times what the market's deployer takes on top, and a tenth
-/// of that in growth mode
-/// (<https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees>). Unknown
-/// without the deployer's scale. The discount for aligned quote assets is left
-/// out, so this is an upper limit.
+/// of that in growth mode. Unknown without the deployer's scale. The discount
+/// for aligned quote assets is left out, so this is an upper limit.
 fn builder_fees(base: Fees, info: &JsonValue) -> Fees {
     let scale = json_string(info, "deployerFeeScale").and_then(|scale| scale.parse::<f64>().ok());
     let Some(scale) = scale.filter(|scale| scale.is_finite() && *scale >= 0.0) else {

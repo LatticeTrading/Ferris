@@ -11,12 +11,12 @@ use crate::{
     config::Config,
     exchanges::{
         ccxt::{
-            convert::{json_string, IdentityParts},
+            convert::{json_string, IdentityParts, TradingMetadata},
             venue::{CatalogScope, Venue},
         },
         traits::ExchangeError,
     },
-    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -143,9 +143,30 @@ pub(in crate::exchanges::ccxt) fn aliases(
 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, catalog_ttl, category, display_quote, raw_symbol, trading_metadata,
-    RATE_LIMIT_PAUSES,
+    catalog_default, catalog_ttl, category, display_quote, raw_symbol, RATE_LIMIT_PAUSES,
 };
+
+/// <https://www.kucoin.com/support/48142946141635>, read on 2026-12-27. The
+/// contracts' own rates are in the exchange's list. Of a spot market it gives
+/// the class, A to C as 1 to 3, each 10 more than the one before; stock has
+/// class A's rates for all.
+pub(in crate::exchanges::ccxt) fn trading_metadata(
+    market: &Market,
+    info: &JsonValue,
+) -> TradingMetadata {
+    let defaults = super::defaults::trading_metadata(market, info);
+    TradingMetadata {
+        fees: if market.contract {
+            defaults.fees
+        } else {
+            match info["feeCategory"].as_u64() {
+                Some(class @ 1..=3) => Fees::bps(10.0, 10.0).times(class as f64),
+                _ => Fees::default(),
+            }
+        },
+        ..defaults
+    }
+}
 
 /// KuCoin spot and perpetual display pairs share `BASE/QUOTE`, so a bare
 /// display pair is ambiguous; distinct native ids and CCXT settlement symbols
