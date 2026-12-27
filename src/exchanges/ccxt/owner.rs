@@ -15,6 +15,7 @@ use tokio::{
 use crate::{
     config::Config,
     exchanges::traits::ExchangeError,
+    hyperliquid::Contexts,
     market_stats::MarketStatsSourceSnapshot,
     models::FetchMarketStatsParams,
     realtime::{RealtimeChannel, RealtimeSubscription, RealtimeTopic, ALL_MARKETS},
@@ -23,13 +24,14 @@ use crate::{
 use super::{
     catalog::Catalog,
     catalogs::{pause_after, Catalogs},
-    live::{LiveHub, LINGER},
+    live::{CatalogWatch, LiveHub, LINGER},
     pool::{SnapshotPool, SnapshotReply},
     rest::{SnapshotRequest, SnapshotResponse},
     statistics::{fetch_statistics, report_catalog_failure},
     statistics_profile,
-    stream::{live_scope, prepare_live, PreparedTopic},
+    stream::{live_scope, prepare_live, statistics::StatisticsFeed, PreparedTopic},
     venue::{CatalogScope, Provider, ProviderConfig, Venue},
+    venues::hyperliquid,
 };
 
 const COMMAND_CAPACITY: usize = 32;
@@ -56,6 +58,7 @@ pub struct CcxtService {
 struct ServiceInner {
     owners: HashMap<Venue, Owner>,
     live: LiveHub,
+    contexts: Contexts,
 }
 
 struct Owner {
@@ -90,8 +93,14 @@ enum Command {
         reply: oneshot::Sender<Result<MarketStatsSourceSnapshot, ExchangeError>>,
     },
     PrepareStatistics {
+        feed: StatisticsFeed,
         scope: CatalogScope,
         reply: oneshot::Sender<Result<PreparedTopic, ExchangeError>>,
+    },
+    /// The cell that always holds the newest copy, once there is one.
+    WatchCatalog {
+        scope: CatalogScope,
+        reply: oneshot::Sender<Result<Arc<CatalogWatch>, ExchangeError>>,
     },
 }
 
@@ -104,6 +113,7 @@ impl Command {
             Self::PrepareLive { reply, .. } => drop(reply.send(Err(error))),
             Self::Statistics { reply, .. } => drop(reply.send(Err(error))),
             Self::PrepareStatistics { reply, .. } => drop(reply.send(Err(error))),
+            Self::WatchCatalog { reply, .. } => drop(reply.send(Err(error))),
         }
     }
 }
@@ -121,6 +131,10 @@ impl CcxtService {
             .into_iter()
             .map(|venue| ProviderConfig::new(venue, config).map(|config| (venue, config)))
             .collect::<Result<Vec<_>, _>>()?;
+        let contexts = Contexts::new(
+            &config.hyperliquid_base_url,
+            crate::hyperliquid::budget().clone(),
+        )?;
         let mut owners = HashMap::with_capacity(Venue::ALL.len());
         for (venue, config) in configs {
             owners.insert(venue, Owner::start(venue, config)?);
@@ -129,6 +143,7 @@ impl CcxtService {
             inner: Arc::new(ServiceInner {
                 owners,
                 live: LiveHub::new(linger),
+                contexts,
             }),
         })
     }
@@ -282,20 +297,33 @@ impl CcxtService {
         let Some(policy) = statistics_profile::live_statistics(venue) else {
             return Ok(None);
         };
+        let commands = &self.inner.owners[&venue].commands;
+        let scope = policy.scope;
+        let Some(feed) = policy.feed else {
+            let (reply, response) = oneshot::channel();
+            commands
+                .send(Command::WatchCatalog { scope, reply })
+                .await
+                .map_err(|_| owner_stopped(venue))?;
+            let catalog = response.await.map_err(|_| owner_stopped(venue))??;
+            return hyperliquid::live::subscribe(&self.inner.contexts, catalog).map(Some);
+        };
         let (reply, response) = oneshot::channel();
-        self.inner.owners[&venue]
-            .commands
-            .send(Command::PrepareStatistics {
-                scope: policy.scope,
-                reply,
-            })
+        commands
+            .send(Command::PrepareStatistics { feed, scope, reply })
             .await
             .map_err(|_| owner_stopped(venue))?;
         let prepared = response.await.map_err(|_| owner_stopped(venue))??;
         self.inner.live.subscribe(prepared).await.map(Some)
     }
 
+    /// The newest values of every Hyperliquid perpetual.
+    pub fn hyperliquid_contexts(&self) -> Contexts {
+        self.inner.contexts.clone()
+    }
+
     pub(crate) async fn shutdown_live(&self) -> Result<(), ExchangeError> {
+        self.inner.contexts.shutdown().await;
         self.inner.live.shutdown().await
     }
 
@@ -384,7 +412,6 @@ async fn run_owner(
     let mut owner = OwnerLoop {
         venue,
         catalogs: Catalogs::new(venue, config.clone()),
-        observed: 0,
         snapshots: SnapshotPool::new(venue, &config),
         config,
     };
@@ -432,8 +459,6 @@ struct OwnerLoop {
     /// A command that finds no usable copy parks here and is served again once
     /// the load has ended, so no arm waits for a load itself.
     catalogs: Catalogs<Command>,
-    /// Generation last given to statistics that are read from the catalog.
-    observed: u64,
     snapshots: SnapshotPool,
 }
 
@@ -596,13 +621,7 @@ impl OwnerLoop {
                 if reply.is_closed() {
                     return;
                 }
-                let from_catalog = statistics_profile::reads_catalog(self.venue);
-                let observed = self.observed;
-                let copy = self
-                    .catalogs
-                    .usable(scope)
-                    .filter(|loaded| !from_catalog || loaded.snapshot.generation > observed);
-                let Some(loaded) = copy else {
+                let Some(loaded) = self.catalogs.usable(scope) else {
                     self.catalogs.park(
                         scope,
                         Command::Statistics {
@@ -617,9 +636,6 @@ impl OwnerLoop {
                 let catalog_failure = loaded.failed.clone();
                 // A failed call drops this fork, never the loaded catalog.
                 let mut provider = loaded.provider.fork();
-                if from_catalog {
-                    self.observed = snapshot.generation;
-                }
                 tokio::spawn(async move {
                     let mut result =
                         isolated(fetch_statistics(venue, &mut provider, &snapshot, &params)).await;
@@ -629,20 +645,24 @@ impl OwnerLoop {
                     let _ = reply.send(result);
                 });
             }
-            Command::PrepareStatistics { scope, reply } => {
-                let policy = statistics_profile::live_statistics(self.venue)
-                    .expect("qualified statistics feed");
+            Command::PrepareStatistics { feed, scope, reply } => {
                 let (Some(watch), Some(loaded)) =
                     (self.catalogs.watch(scope), self.catalogs.loaded(scope))
                 else {
                     self.catalogs
-                        .park(scope, Command::PrepareStatistics { scope, reply });
+                        .park(scope, Command::PrepareStatistics { feed, scope, reply });
                     return;
                 };
                 let snapshot = Arc::clone(&loaded.snapshot);
-                let result = isolated(policy.feed.prepare(snapshot, &self.config, watch)).await;
+                let result = isolated(feed.prepare(snapshot, &self.config, watch)).await;
                 let _ = reply.send(result);
             }
+            Command::WatchCatalog { scope, reply } => match self.catalogs.watch(scope) {
+                Some(watch) => drop(reply.send(Ok(watch))),
+                None => self
+                    .catalogs
+                    .park(scope, Command::WatchCatalog { scope, reply }),
+            },
         }
     }
 }

@@ -42,7 +42,9 @@ use crate::{
 mod policy;
 
 const POLL: Duration = Duration::from_secs(30);
-const SOURCE: &str = "hyperliquid:primary:metaAndAssetCtxs";
+/// A venue whose statistics are only polled.
+const VENUE: &str = "apex";
+const SOURCE: &str = "apex:ccxt:fetchTickers";
 const WALL_ORIGIN: u64 = 1_700_000_000_000;
 
 // The controller supplies the primary receipt independently of completion. This models
@@ -116,7 +118,7 @@ impl MarketStatsSource for FakeExchange {
             .collect();
         MarketStatsCapabilities::Supported(MarketStatsSupportedCapabilities {
             scope: MarketStatsScope {
-                exchange: "hyperliquid".into(),
+                exchange: VENUE.into(),
                 params: json!({}),
             },
             all_markets: MarketStatsAllMarketsCapability {
@@ -273,7 +275,7 @@ impl SourceController {
 fn fixture() -> (Arc<MarketStatsCoordinator>, SourceController) {
     let (started, receiver) = mpsc::unbounded_channel();
     let exchange = Arc::new(FakeExchange {
-        venue: "hyperliquid",
+        venue: VENUE,
         live: None,
         started,
         calls: AtomicUsize::new(0),
@@ -292,19 +294,12 @@ fn fixture() -> (Arc<MarketStatsCoordinator>, SourceController) {
 }
 
 fn market_id(native: &str) -> String {
-    make_market_id(
-        "hyperliquid",
-        UnifiedMarketType::Perp,
-        None,
-        Some(""),
-        native,
-    )
-    .unwrap()
+    make_market_id(VENUE, UnifiedMarketType::Perp, None, None, native).unwrap()
 }
 
 fn request(selected: Option<&str>, fields: &[MarketStatsFieldName]) -> FetchMarketStatsRequest {
     FetchMarketStatsRequest {
-        exchange: "hyperliquid".into(),
+        exchange: VENUE.into(),
         market_ids: selected.map(|native| vec![market_id(native)]),
         fields: Some(fields.to_vec()),
         params: json!({}),
@@ -408,7 +403,7 @@ fn source_rows(receipt: u64) -> Vec<MarketStatsRow> {
             }
             MarketStatsRow {
                 market: UnifiedMarket {
-                    exchange: "hyperliquid".into(),
+                    exchange: VENUE.into(),
                     symbol: format!("{native}/USDC:USDC"),
                     base: native.into(),
                     quote: "USDC".into(),
@@ -427,7 +422,7 @@ fn source_rows(receipt: u64) -> Vec<MarketStatsRow> {
                         market_id: market_id(native),
                         exchange_market_id: native.into(),
                         category: None,
-                        dex: Some(String::new()),
+                        dex: None,
                         contract_type: None,
                         settle: Some("USDC".into()),
                         settlement_asset_id: Some("fixture-usdc-token".into()),

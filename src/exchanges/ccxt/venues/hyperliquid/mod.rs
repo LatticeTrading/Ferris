@@ -19,7 +19,9 @@ use crate::{
 use super::scope_error;
 
 mod l2;
+pub(in crate::exchanges::ccxt) mod live;
 pub(in crate::exchanges::ccxt) mod rest;
+pub(in crate::exchanges::ccxt) mod spending;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;
 
@@ -58,14 +60,7 @@ pub(in crate::exchanges::ccxt) fn configure(
     // budget to themselves. Metadata loads and statistics polls run beside them.
     value["api"]["public"]["post"]["info"]["byType"] =
         json!({"l2Book": 3, "candleSnapshot": 5, "recentTrades": 15});
-    let base = config.hyperliquid_base_url.trim_end_matches('/');
-    let ws = if let Some(host) = base.strip_prefix("https://") {
-        format!("wss://{host}/ws")
-    } else if let Some(host) = base.strip_prefix("http://") {
-        format!("ws://{host}/ws")
-    } else {
-        return Err(ExchangeError::Internal("invalid Hyperliquid URL".into()));
-    };
+    let ws = crate::hyperliquid::ws_url(&config.hyperliquid_base_url)?;
     value["urls"]["api"]["ws"] = json!({"public": ws, "private": ws});
     Ok(())
 }
@@ -83,7 +78,7 @@ pub(in crate::exchanges::ccxt) fn scope(
 ) -> Result<CatalogScope, ExchangeError> {
     match scope {
         // One load serves every product. A profile each would repeat the
-        // requests, and the statistics poll once more, on the shared budget.
+        // requests on the shared budget.
         CatalogScope::Default | CatalogScope::Spot | CatalogScope::Linear => {
             Ok(CatalogScope::Default)
         }

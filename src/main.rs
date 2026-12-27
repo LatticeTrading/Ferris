@@ -18,6 +18,7 @@ use ferris_market_data_backend::{
         variational::VariationalExchange,
     },
     fear_greed::{self, FearGreedService},
+    hyperliquid::{self, budget::Limits},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     web::{self, AppState},
@@ -56,7 +57,13 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("failed to bind tcp listener")?;
+    hyperliquid::budget().configure(Limits::from_env()?);
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
+    // Held until the server ends: what records has no viewer to keep it open.
+    let _contexts = hyperliquid::runs_without_viewers()
+        .then(|| ccxt.hyperliquid_contexts().hold())
+        .transpose()
+        .context("failed to open Hyperliquid's socket")?;
     ccxt.prewarm();
     let phoenix = Arc::new(PhoenixExchange::new().context("failed to start Phoenix adapter")?);
     let perpl = Arc::new(PerplExchange::new().context("failed to start Perpl adapter")?);

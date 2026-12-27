@@ -3,6 +3,7 @@ use ccxt::{exchange::ThrottleHandle, exchanges, types::Market, TypedExchange};
 use crate::exchanges::traits::ExchangeError;
 
 use super::{CatalogScope, ProviderConfig, Venue};
+use crate::exchanges::ccxt::venues::hyperliquid::spending;
 
 // These typed wrappers own their cores. This enum never leaves its OS thread.
 // No derived Binance ID is used: USD-M is selected explicitly in the options.
@@ -115,7 +116,12 @@ impl Provider {
     ) -> ccxt::Result<Vec<Market>> {
         // Stock's fallible inherent method preserves acquisition errors rather
         // than presenting a failed load as an empty metadata snapshot.
-        dispatch!(self, exchange => exchange.try_load_markets(reload).await)
+        let spending = matches!(self, Self::Hyperliquid(_)).then(spending::Load::begin);
+        let result = dispatch!(self, exchange => exchange.try_load_markets(reload).await);
+        if let Some(spending) = spending {
+            spending.end(&result);
+        }
+        result
     }
 
     pub(in crate::exchanges::ccxt) fn precision_mode(&self) -> Result<i64, ExchangeError> {
@@ -181,7 +187,14 @@ impl Provider {
         method: &str,
         args: Vec<ccxt::Value>,
     ) -> ccxt::Result<ccxt::Value> {
-        dispatch!(self, exchange => exchange.call_raw(method, args).await)
+        let spending = matches!(self, Self::Hyperliquid(_))
+            .then(|| spending::Call::begin(method, &args))
+            .flatten();
+        let result = dispatch!(self, exchange => exchange.call_raw(method, args).await);
+        if let Some(spending) = spending {
+            spending.end(&result);
+        }
+        result
     }
 }
 

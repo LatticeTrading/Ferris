@@ -138,6 +138,10 @@ impl MarketStatsSource for CcxtExchange {
         statistics_profile::acquisition_params(self.venue, params)
     }
 
+    fn acquisition(&self, topic: &crate::models::MarketStatsTopic) -> Value {
+        statistics_profile::acquisition(self.venue, topic)
+    }
+
     fn catalog_source(&self) -> &'static str {
         statistics_profile::catalog_source(self.venue)
     }

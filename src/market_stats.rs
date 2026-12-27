@@ -267,7 +267,7 @@ impl MarketStatsCoordinator {
             .ok_or_else(|| {
                 ApiError::UnsupportedFeature("market statistics are not implemented".into())
             })?
-            .acquisition_params(&topic.params);
+            .acquisition(topic);
         let venue = Venue::from_public_id(&topic.exchange);
         let acquisition_key = serde_json::to_string(&(&topic.exchange, &params))
             .map_err(|error| ApiError::Exchange(ExchangeError::Internal(error.to_string())))?;
@@ -571,6 +571,7 @@ fn apply_live(snapshot: &mut MarketStatsSourceSnapshot, pending: &mut LiveFields
             }
             row.fields.insert(name, field);
             receipts.insert(name, received_at);
+            snapshot.received_at = snapshot.received_at.max(Some(received_at));
         }
     }
 }
@@ -615,8 +616,13 @@ async fn run_source(
     let mut shutdown = inner.shutdown.subscribe();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let live_policy =
-        Venue::from_public_id(exchange.id()).and_then(statistics_profile::live_statistics);
+    // A source of other products does not wait for the live feed, or start it.
+    let live_policy = Venue::from_public_id(exchange.id())
+        .and_then(statistics_profile::live_statistics)
+        .filter(|policy| {
+            let product = statistics_profile::all_market_product(&params);
+            policy.failure_products.contains(&product)
+        });
     let maintained = live_policy.is_some();
     let mut live_setup = maintained.then(|| acquire_live(exchange.clone()));
     let mut live_receiver: Option<RealtimeReceiver> = None;
