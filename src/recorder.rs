@@ -34,6 +34,7 @@ use crate::{exchanges::budget::Ban, proxy_cache::now_ms};
 
 mod backup;
 mod block;
+mod closes;
 mod day;
 mod figures;
 mod follower;
@@ -524,21 +525,20 @@ impl Recorder {
         let market = self.known(market_id)?.id;
         self.store(true)?
             .write(move |db| {
-                let mut insert = db.prepare_cached(
-                    "INSERT OR REPLACE INTO daily_close (market, day, close) VALUES (?1, ?2, ?3)",
-                )?;
-                for (day, close) in closes {
-                    insert.execute((market, day_of(day), close))?;
-                }
-                db.prepare_cached(
-                    "INSERT INTO daily_close_asked (market, first, until) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (market) DO UPDATE
-                     SET first = min(first, excluded.first), until = max(until, excluded.until)",
-                )?
-                .execute((market, day_of(asked.0), day_of(asked.1)))?;
-                Ok(())
+                // Read here, on the thread that also makes the backups.
+                let now = now_ms() as i64;
+                closes::record(db, market, asked, &closes, now)
             })
             .await
+    }
+
+    /// Puts what [`Self::record_closes`] stores into the daily backup.
+    pub async fn keep_closes(&self) -> Result<(), StoreError> {
+        let store = self.store(true)?;
+        for table in closes::TABLES {
+            store.keep(table, closes::KEEP).await?;
+        }
+        Ok(())
     }
 
     /// The state after the last round: what `/v1/recorder…` answers from.

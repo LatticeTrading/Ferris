@@ -6,10 +6,10 @@ use std::{
 };
 
 use parking_lot::RwLock;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 use super::{
-    block, day_of, hour_of,
+    block, closes, day_of, hour_of,
     live::{stored_block, unpack, Live},
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
     oi_profile::{profile, Change},
@@ -342,10 +342,7 @@ impl Recorder {
         self.store(self.runs(super::Job::Closes))?
             .read(move |conn| {
                 let read = || {
-                    let mut closes = HashMap::new();
-                    let mut asked = conn.prepare_cached(
-                        "SELECT first, until FROM daily_close_asked WHERE market = ?1",
-                    )?;
+                    let mut found = HashMap::new();
                     let mut query = conn.prepare_cached(
                         "SELECT day, close FROM daily_close
                          WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
@@ -353,14 +350,8 @@ impl Recorder {
                     for market_id in market_ids {
                         let id = live.read().markets.find(&market_id).map(|market| market.id);
                         let Some(id) = id else { continue };
-                        let asked = asked
-                            .query_row([id], |row| {
-                                let day = |column| {
-                                    Ok::<_, rusqlite::Error>(row.get::<_, i64>(column)? * DAY)
-                                };
-                                Ok((day(0)?, day(1)?))
-                            })
-                            .optional()?;
+                        let asked = closes::asked(conn, id)?;
+                        let asked = asked.map(|(first, until)| (first * DAY, until * DAY));
                         let points = query
                             .query_map((id, ceil_day(from), ceil_day(until)), |row| {
                                 Ok(Point {
@@ -369,9 +360,9 @@ impl Recorder {
                                 })
                             })?
                             .collect::<rusqlite::Result<_>>()?;
-                        closes.insert(market_id, Closes { asked, points });
+                        found.insert(market_id, Closes { asked, points });
                     }
-                    Ok(closes)
+                    Ok(found)
                 };
                 or_empty(read())
             })

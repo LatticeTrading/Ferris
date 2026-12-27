@@ -19,6 +19,8 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags, Transaction};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 
+use super::closes;
+
 pub(super) const DATABASE: &str = "recorder.sqlite";
 const READERS: usize = 3;
 /// Tasks waiting for the writer before a caller waits with them.
@@ -125,17 +127,6 @@ CREATE TABLE IF NOT EXISTS main.backfill (
 
 /// What a backup leaves out: it can be fetched or worked out again.
 const OWN_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS daily_close (
-    market INTEGER NOT NULL,
-    day INTEGER NOT NULL,
-    close REAL NOT NULL,
-    PRIMARY KEY (market, day)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS daily_close_asked (
-    market INTEGER PRIMARY KEY,
-    first INTEGER NOT NULL,        -- the exchange was asked for these days
-    until INTEGER NOT NULL         -- exclusive
-);
 CREATE TABLE IF NOT EXISTS day (
     day INTEGER PRIMARY KEY,       -- packed, or filled later
     hours_due INTEGER NOT NULL,    -- its hourly values lack some of its blocks
@@ -168,6 +159,7 @@ pub(super) fn open_writable(folder: &Path) -> rusqlite::Result<Connection> {
     conn.pragma_update_and_check(None, "journal_size_limit", 64 << 20, |_| Ok(()))?;
     create_tables(&conn, "main")?;
     conn.execute_batch(OWN_SCHEMA)?;
+    closes::create(&conn)?;
     Ok(conn)
 }
 
