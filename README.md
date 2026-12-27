@@ -1811,6 +1811,8 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | `perp-dex.open-interest`; `perp-dex.{slug}.` with `open-interest`, `open-interest-share`, the 20 largest venues listed, any other by its slug; `asset.{coin}.perp-dex-share` over all venues of the coin. Perpetuals only, each contract counted once | DefiLlama | 1 h |
 | `dex.volume`, `launchpad.volume`, `launchpad.fees`: all of a kind together, dollars a day; `protocol.{slug}.volume` | DefiLlama | 6 h; one protocol 1 h |
 | `asset.{coin}.market-cap`, one year | CoinGecko, a request every 15 s | 12 h |
+| `asset.{coin}.exchange-spot-volume`, `….exchange-futures-volume` for BNB, OKB, BGB, GT, KCS and CRO: dollars a day on the token's exchange, one year | CoinGecko, as above | 12 h |
+| `asset.{coin}.exchange-volume-share` for the same six: spot and futures of six exchanges together. The first request after a start answers 503 for about three minutes, until all twelve volumes are there | computed | 1 min |
 | `asset.{coin}.cap-to-fees`, `asset.{coin}.cap-to-revenue`: market cap by a year's fees or revenue at the pace of the 30 full days before | computed | 1 min |
 | `stablecoins.supply`, `stablecoins.` with `usdt.supply`, `usdc.supply`, `chain.{name}.supply` for `ethereum`, `tron`, `solana`, `bsc`, `base`, `arbitrum`, `hyperliquid`. Dollar coins only | DefiLlama | 1 h |
 | `market.fear-greed` | alternative.me | as [`/v1/fear-greed`](#fear--greed-index) |
@@ -2242,7 +2244,7 @@ Defaults:
 - `CFTC_BASE_URL` (default: `https://publicreporting.cftc.gov`; who holds CME's bitcoin and ether futures, for the `asset.btc.cme-*` and `asset.eth.cme-*` series of `/v1/series`)
 - `GECKOTERMINAL_BASE_URL` (default: `https://api.geckoterminal.com/api/v2`)
 - `GECKOTERMINAL_CACHE_TTL_SECONDS` (default: `300`; how long a chain's DEX pools are reused)
-- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; the contracts behind the DEX pools)
+- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; the contracts behind the DEX pools, market caps and exchange volumes in `/v1/series`)
 - `FERRIS_CONTACT_EMAIL` (default: unset; whom the SEC can write to, which it asks of everybody who reads its filings. Without it the `asset.mstr.*` and `asset.bmnr.*` series of `/v1/series` end with `src/data/treasury_companies.csv`), `SEC_DATA_BASE_URL` (default: `https://data.sec.gov`) and `SEC_BASE_URL` (default: `https://www.sec.gov`)
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
@@ -2257,7 +2259,6 @@ Defaults:
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
-- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; market caps in `/v1/series`)
 - `EXPLORE21_KEY` (default: unset; a [free key](https://charts.explore21.com/data/key) for what bitcoin's holders paid. Without one the series of `/v1/series` have the days until 2026-12-26, which come with the program, and the newest one) and `EXPLORE21_BASE_URL` (default: `https://data.explore21.com/v1`)
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
 - `SERIES_CACHE_TTL_SECONDS` (default: unset; replaces how long each dataset of `/v1/series` is kept)
