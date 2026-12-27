@@ -84,7 +84,8 @@ const PAST_YEARS: i32 = 5;
 pub struct Calendar {
     client: reqwest::Client,
     base: String,
-    /// The dates of the pages by year, once they were read.
+    /// The past dates of the pages by year, once they were read. Dates ahead
+    /// are not kept: they may be called off.
     past: Mutex<Option<Vec<Record>>>,
 }
 
@@ -115,6 +116,8 @@ impl Calendar {
                 .await?;
             records.extend(year_dates(&page)?);
         }
+        let now = Some(now_ms());
+        records.retain(|record| record.at < now);
         Ok(past.insert(records).clone())
     }
 

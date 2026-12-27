@@ -10,7 +10,7 @@ use crate::{
         upstream::{Upstream, Verdict},
         HistoryError, Listing,
     },
-    models::UnifiedMarketType,
+    models::{FetchMarketStatsRequest, MarketStatsFieldName, MarketStatsValue, UnifiedMarketType},
     recorder::HOUR,
 };
 
@@ -502,15 +502,39 @@ async fn txflow(upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
 }
 
 async fn variational(contracts: &Contracts, listing: &Listing, facts: &mut Facts) {
-    let identity = listing.market.identity.as_ref();
-    let id = identity.map_or("", |identity| &identity.market_id);
-    let every = contracts.inner.history.settles_every("variational", id);
-    let every = facts.part(&["fundingIntervalMs", "fundingCap"], every.await.map(Some));
-    facts.funding_interval_ms = every;
-    // 2% an hour: <https://docs.variational.io/omni/trading/funding-rates>
-    facts.funding_cap = every.map(|every| tidy(0.02 * every as f64 / HOUR as f64));
     facts.reasons.insert(
         "tiers",
         "Variational publishes its leverage tiers only as a page of text",
     );
+    if native_id(listing).ends_with("-SWAP") {
+        facts.reasons.insert(
+            "fundingIntervalMs",
+            "Variational's swaps pay by a calendar, not every so many hours",
+        );
+        return;
+    }
+    let identity = listing.market.identity.as_ref();
+    let request = FetchMarketStatsRequest {
+        exchange: "variational".into(),
+        market_ids: identity.map(|identity| vec![identity.market_id.clone()]),
+        fields: Some(vec![MarketStatsFieldName::Funding]),
+        params: Value::Null,
+    };
+    let every = match contracts.inner.statistics.snapshot(request).await {
+        Ok(snapshot) => {
+            let row = snapshot.markets.first();
+            let field = row.and_then(|row| row.fields.get(&MarketStatsFieldName::Funding));
+            match field.and_then(|field| field.value.as_ref()) {
+                Some(MarketStatsValue::Funding(funding)) => Ok(funding.payment_interval_ms),
+                _ => Err(HistoryError::UpstreamData(
+                    "Variational did not say how this market settles".into(),
+                )),
+            }
+        }
+        Err(error) => Err(HistoryError::UpstreamRequest(error.to_string())),
+    };
+    let every = facts.part(&["fundingIntervalMs", "fundingCap"], every);
+    facts.funding_interval_ms = every.map(|every| every as i64);
+    // 2% an hour: <https://docs.variational.io/omni/trading/funding-rates>
+    facts.funding_cap = every.map(|every| tidy(0.02 * every as f64 / HOUR as f64));
 }

@@ -10,7 +10,10 @@
 //! so do BitMine's shares and preferred stock.
 //!
 //! A report that cannot be read, or that moves the holdings by more than a
-//! tenth, adds nothing and is logged as an error: the file then needs a row.
+//! tenth, adds nothing, is logged as an error, and makes the series stale. The
+//! next one that can be read says what is held, and sets that right. Strategy's
+//! shares and preferred stock then lack the changes of the week between, so what
+//! is worked out of them stays stale until the file has a row for it.
 //!
 //! The SEC lets anybody use its data, at 10 requests a second at most, and wants
 //! to know whom to write to: without `FERRIS_CONTACT_EMAIL` it is not asked, and
@@ -44,6 +47,8 @@ const PRICE_TO_NAV: &str = "price-to-nav";
 const PRICE_TO_COINS: &str = "price-to-coin-value";
 /// A larger change of the holdings in one report is taken for a misreading.
 const MOST_CHANGE: f64 = 0.1;
+/// A report comes within days of the one it is about, and the next a week later.
+const REPORTED_WITHIN: i64 = 5;
 const PRICES: &str = "hyperliquid";
 
 struct Company {
@@ -125,6 +130,8 @@ struct State {
     filing: String,
     /// The holdings are of this day, and not only carried along.
     has_holdings: bool,
+    /// Shares sold or bought back in some week before are not counted.
+    lacks_changes: bool,
 }
 
 impl State {
@@ -191,6 +198,7 @@ fn from_file(file: &str, company: &str) -> Vec<State> {
             preferred: next(last.preferred),
             cash: next(last.cash),
             filing: cells.next().unwrap_or_default().into(),
+            lacks_changes: false,
         });
     }
     states
@@ -241,37 +249,47 @@ impl SecTreasuries {
         url: reqwest::Url,
         contact: &str,
         ctx: &Context,
-    ) -> Result<Vec<u8>, SeriesError> {
+    ) -> Result<Option<Vec<u8>>, SeriesError> {
         let agent = format!("Ferris market data {contact}");
-        ctx.send(ctx.client().get(url).header(header::USER_AGENT, agent))
+        ctx.find(ctx.client().get(url).header(header::USER_AGENT, agent))
             .await
     }
 
-    /// A document's text, asked for once.
-    async fn text(&self, path: &str, contact: &str, ctx: &Context) -> Result<String, SeriesError> {
+    /// A document's text, asked for once. `None`: the filing has no such one.
+    async fn text(
+        &self,
+        path: &str,
+        contact: &str,
+        ctx: &Context,
+    ) -> Result<Option<String>, SeriesError> {
         if let Some(text) = self.texts.lock().get(path) {
-            return Ok(text.clone());
+            return Ok(Some(text.clone()));
         }
         let html = self.ask(under(&self.archives, path), contact, ctx).await?;
+        let Some(html) = html else {
+            return Ok(None);
+        };
         let text = off_the_workers(move || filings::text(&String::from_utf8_lossy(&html))).await?;
         self.texts.lock().insert(path.into(), text.clone());
-        Ok(text)
+        Ok(Some(text))
     }
 
-    /// Adds what was reported since the last of `states`.
+    /// Adds what was reported since the last of `states`. Whether the newest
+    /// report is among them: `false` when it was refused.
     async fn go_on(
         &self,
         company: &Company,
         states: &mut Vec<State>,
         contact: &str,
         ctx: &Context,
-    ) -> Result<(), SeriesError> {
+    ) -> Result<bool, SeriesError> {
         let Some(last) = states.last() else {
-            return Ok(());
+            return Ok(true);
         };
         let since = last.date.to_string();
         let list = format!("submissions/CIK{:010}.json", company.cik);
         let list = self.ask(under(&self.data, &list), contact, ctx).await?;
+        let list = list.ok_or_else(|| ctx.failed("HTTP 404"))?;
         let list: Submissions = off_the_workers(move || serde_json::from_slice(&list))
             .await?
             .map_err(|error| ctx.unexpected(error))?;
@@ -307,26 +325,39 @@ impl SecTreasuries {
         reports.reverse();
         reports.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for (_, folder, document) in reports {
+        let mut is_complete = true;
+        // What a report said that was refused for saying it.
+        let mut doubted = None;
+        for (filed, folder, document) in reports {
             let attached = format!("{folder}/{}", company.exhibit);
             let mut path = match company.is_attached {
                 true => attached.clone(),
                 false => format!("{folder}/{document}"),
             };
             let mut text = self.text(&path, contact, ctx).await?;
-            if !company.is_attached && text.contains("filed as Exhibit 99.1") {
+            let points_on = |text: &String| text.contains("filed as Exhibit 99.1");
+            if !company.is_attached && text.as_ref().is_some_and(points_on) {
                 path = attached;
                 text = self.text(&path, contact, ctx).await?;
             }
+            // About something else: the weekly report has one.
+            let Some(text) = text else { continue };
             let last = states.last().expect("there was one before");
             let why = match (company.read)(&text, last) {
                 Report::Other => continue,
+                // Of the day that is known, by hand perhaps because of this.
+                Report::Unreadable(_) if filed_within(&filed, last) => continue,
                 Report::Unreadable(why) => why,
                 Report::State(state) => {
-                    let change = |last: f64, now: f64| (now / last - 1.0).abs();
-                    let (held, holds) = (last.held(company.coin), state.held(company.coin));
-                    match held.zip(holds).map(|(last, now)| change(last, now)) {
-                        Some(change) if change <= MOST_CHANGE => {
+                    let now = state.held(company.coin);
+                    let is_near = |known: Option<f64>| {
+                        let change = known.zip(now).map(|(known, now)| (now / known - 1.0).abs());
+                        change.is_some_and(|change| change <= MOST_CHANGE)
+                    };
+                    // Two that say the same are not both misread.
+                    match is_near(last.held(company.coin)) || is_near(doubted) {
+                        true => {
+                            (is_complete, doubted) = (true, None);
                             states.push(State {
                                 filing: under(&self.archives, &path).into(),
                                 has_holdings: true,
@@ -334,10 +365,14 @@ impl SecTreasuries {
                             });
                             continue;
                         }
-                        _ => "the holdings changed by more than a tenth",
+                        false => {
+                            doubted = now;
+                            "the holdings changed by more than a tenth"
+                        }
                     }
                 }
             };
+            is_complete = false;
             tracing::error!(
                 company = company.name,
                 filing = path,
@@ -345,10 +380,10 @@ impl SecTreasuries {
                 "a weekly report was not used"
             );
         }
-        Ok(())
+        Ok(is_complete)
     }
 
-    /// The company through time, and whether the newest reports are missing.
+    /// The company through time, and whether the newest report is missing.
     async fn states(&self, company: &Company, ctx: &Context) -> (Vec<State>, bool) {
         let mut states = from_file(FILE, company.id);
         let Some(contact) = &self.contact else {
@@ -358,7 +393,7 @@ impl SecTreasuries {
         if let Err(error) = &read {
             tracing::warn!(%error, company = company.name, "its newest filings could not be read");
         }
-        (states, read.is_err())
+        (states, !read.unwrap_or(false))
     }
 
     async fn value(&self, company: &Company, ctx: &Context) -> Result<Loaded, SeriesError> {
@@ -437,7 +472,7 @@ impl SecTreasuries {
                 ),
             ]
             .into(),
-            stale,
+            stale: stale || last.lacks_changes,
             ..Loaded::default()
         })
     }
@@ -487,6 +522,12 @@ fn of_day(state: &State) -> Fact {
         label: "Reported for".into(),
         value: state.date.format("%-d %b %Y").to_string(),
     }
+}
+
+/// Whether a report filed on `filed` can be the one `last` is from.
+fn filed_within(filed: &str, last: &State) -> bool {
+    let filed: Result<NaiveDate, _> = filed.parse();
+    filed.is_ok_and(|filed| (filed - last.date).num_days() <= REPORTED_WITHIN)
 }
 
 fn under(base: &reqwest::Url, path: &str) -> reqwest::Url {

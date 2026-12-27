@@ -19,7 +19,7 @@ use super::{
     KEPT,
 };
 use crate::{
-    market_history::{join::floor, offer::about, HistoryError, MarketHistory},
+    market_history::{funding::CALENDAR, join::floor, offer::about, HistoryError, MarketHistory},
     models::UnifiedMarketType,
     proxy_cache::{self, now_ms},
     recorder::{six_digits, Job, DAY, HOUR},
@@ -220,6 +220,8 @@ impl MarketHistory {
             "by": if has_own { "venue" } else { "recorder" },
             "complete": asked_at.is_some() && (!has_own || filled == ids.len()),
             "since": since,
+            // Their rows are all `null`.
+            "note": (exchange == "variational").then_some(CALENDAR),
         });
 
         let shared = markets.clone();

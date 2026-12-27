@@ -205,11 +205,13 @@ impl Harness {
             &config,
             service.clone(),
             registry.clone(),
-            MarketStatsCoordinator::new(registry),
             Recorder::start(RecorderConfig::default()).await,
             |exchange| exchange == "nado",
         );
-        let app = contract::router(Contracts::new(history.unwrap()));
+        let app = contract::router(Contracts::new(
+            history.unwrap(),
+            MarketStatsCoordinator::new(registry),
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1/contract", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });

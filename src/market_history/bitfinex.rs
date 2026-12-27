@@ -29,6 +29,7 @@ pub(super) fn feed(read: fn(&Values) -> Values) -> Feed {
         // Whole periods of funding.
         page: 3 * DAY,
         late: 0,
+        runs: true,
         fetch,
         read,
     }

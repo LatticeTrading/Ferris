@@ -55,15 +55,17 @@ pub use routes::router;
 
 use record::{Kind, Record};
 use sources::{bls::Figures, Reader, Source, SourceError};
-use store::{Board, Changes};
+use store::{Board, Changes, Event, FRESH};
 
 /// Waits after failed reads: this, then twice as long each time, up to the
 /// source's own interval or [`MOST_BACKOFF`].
 const BACKOFF: Duration = Duration::from_secs(30);
 const MOST_BACKOFF: Duration = Duration::from_secs(1_800);
 const MINUTE_MS: u64 = 60_000;
-/// Minutes after a release at which its figures are asked for.
+/// Minutes after a release at which its figures are asked for, and then every
+/// hour while they are still what was published.
 const ASK_AFTER: [u64; 4] = [1, 3, 10, 30];
+const HOUR_MS: u64 = 60 * MINUTE_MS;
 /// A schedule may move, so nobody sleeps through a whole day.
 const LONGEST_SLEEP: Duration = Duration::from_secs(6 * 3600);
 /// For the figures at the start: 25 questions a day are allowed.
@@ -82,7 +84,7 @@ pub struct Readers {
 struct Inner {
     on: bool,
     board: Mutex<Board>,
-    odds: Mutex<Option<odds::Market>>,
+    odds: Mutex<Vec<odds::Market>>,
     store: Option<Store>,
     /// Held while a change goes into memory and the database, so that both
     /// have the changes in one order.
@@ -247,7 +249,7 @@ impl Events {
     async fn follow_odds(self, outcomes: OutcomesService) {
         loop {
             match odds::read(&outcomes).await {
-                Ok(market) => *self.inner.odds.lock() = market,
+                Ok(markets) => *self.inner.odds.lock() = markets,
                 Err(InfoError::SourceOff) => return,
                 // The last ones are shown until they are too old.
                 Err(error) => tracing::warn!(%error, "no odds of the Fed's decision"),
@@ -273,7 +275,7 @@ impl Events {
                 continue;
             }
             tokio::time::sleep(wait).await;
-            asked_at = next;
+            asked_at = now_ms().max(next);
             self.ask(&figures).await;
         }
     }
@@ -301,19 +303,75 @@ impl Events {
     /// next release, or after one that has none yet.
     fn next_question(&self, asked_at: u64) -> u64 {
         let board = self.inner.board.lock();
-        let releases = board.events().filter(|event| {
-            let record = &event.record;
-            let topic = record.topic.as_deref();
-            let is_there = |values: &Vec<record::Figure>| values.iter().any(|f| f.actual.is_some());
-            record.source == "bls"
-                && record.kind == Kind::Release
-                && matches!(topic, Some("cpi" | "jobs"))
-                && !event.values.as_ref().is_some_and(is_there)
+        let next = next_question(board.events(), asked_at);
+        next.unwrap_or(u64::MAX)
+    }
+}
+
+/// When the figures are worth asking for again after `asked_at`.
+fn next_question<'a>(events: impl Iterator<Item = &'a Event>, asked_at: u64) -> Option<u64> {
+    let releases = events.filter(|event| {
+        let record = &event.record;
+        let topic = record.topic.as_deref();
+        let is_there = |values: &Vec<record::Figure>| values.iter().any(|f| f.actual.is_some());
+        record.source == "bls"
+            && record.kind == Kind::Release
+            && matches!(topic, Some("cpi" | "jobs"))
+            && !event.values.as_ref().is_some_and(is_there)
+    });
+    let times = releases
+        .filter_map(|event| event.record.at)
+        .filter_map(|at| {
+            let minutes = ASK_AFTER.map(|minutes| at + minutes * MINUTE_MS);
+            let hours = (1..FRESH / HOUR_MS).map(|hours| at + hours * HOUR_MS);
+            minutes
+                .into_iter()
+                .chain(hours)
+                .find(|time| *time > asked_at)
         });
-        let times = releases.filter_map(|event| event.record.at).flat_map(|at| {
-            let after = ASK_AFTER.map(|minutes| at + minutes * MINUTE_MS);
-            after.into_iter().find(|time| *time > asked_at)
+    times.min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use record::Figure;
+
+    const AT: u64 = 1_799_847_000_000;
+
+    fn cpi(actual: Option<f64>) -> Event {
+        let mut event = Event::of(Record {
+            topic: Some("cpi".into()),
+            at: Some(AT),
+            ..Record::new(
+                "bls:cpi:2026-12".into(),
+                "bls",
+                Kind::Release,
+                "US CPI".into(),
+            )
         });
-        times.min().unwrap_or(u64::MAX)
+        event.values = Some(vec![Figure {
+            name: "CPI, month on month".into(),
+            unit: "percent".into(),
+            actual,
+            previous: Some(-0.08),
+            revised: false,
+        }]);
+        event
+    }
+
+    #[test]
+    fn missing_figures_are_asked_for_by_the_hour_for_three_days() {
+        let after = |minutes: u64| {
+            let next = next_question([cpi(None)].iter(), AT + minutes * MINUTE_MS);
+            next.map(|next| (next - AT) / MINUTE_MS)
+        };
+        assert_eq!(after(0), Some(1));
+        assert_eq!(after(10), Some(30));
+        assert_eq!(after(30), Some(60));
+        assert_eq!(after(60), Some(120));
+        assert_eq!(after(70 * 60 + 5), Some(71 * 60));
+        assert_eq!(after(71 * 60), None);
+        assert_eq!(next_question([cpi(Some(0.2))].iter(), AT), None);
     }
 }

@@ -16,7 +16,7 @@ use ferris_market_data_backend::events::{
     sources::{
         notices::{Bybit, KuCoin, Lighter},
         press::Press,
-        Reader, SourceError,
+        Reach, Reader, SourceError,
     },
 };
 use serde_json::Value;
@@ -76,7 +76,7 @@ async fn lighters_notices_have_their_topic_their_coins_and_an_exact_time() {
     assert_eq!(upgrade.published_at, Some(1_798_065_986_000));
     assert_eq!(upgrade.exchange.as_deref(), Some("lighterxyz"));
     assert_eq!(upgrade.url.as_deref(), Some("https://lighter.xyz"));
-    assert!(upgrade.id.starts_with("lighter:1798065986:"));
+    assert!(upgrade.id == "lighter:1798065986");
     let detail = upgrade.detail.as_deref().unwrap();
     assert!(detail.starts_with("We will be performing a network upgrade"));
     assert!(detail.chars().count() <= 200);
@@ -105,6 +105,53 @@ async fn lighters_notices_have_their_topic_their_coins_and_an_exact_time() {
     for title in ["Earnings", "Rewards", "Points"] {
         assert!(!records.iter().any(|record| record.title.contains(title)));
     }
+}
+
+#[tokio::test]
+async fn a_corrected_notice_of_lighter_is_the_same_one() {
+    let (base, _) = serve(|_| {
+        let page = include_str!("fixtures/events/lighter.json");
+        let mut page: Value = serde_json::from_str(page).unwrap();
+        let notices = page["announcements"].as_array_mut().unwrap();
+        let mut upgrade = notices.iter().find(|n| n["created_at"] == 1_798_065_986);
+        let mut upgrade = upgrade.take().unwrap().clone();
+        let text = upgrade["content"].as_str().unwrap();
+        upgrade["content"] = text.replace("13:00", "15:00").into();
+        // Another one of the same second, listed above it.
+        let mut other = upgrade.clone();
+        other["title"] = "Leverage Update".into();
+        *notices = vec![other, upgrade];
+        Some(page.to_string())
+    })
+    .await;
+    let lighter = Lighter::new(&base).unwrap();
+    let records = lighter.read().await.unwrap();
+    let upgrade = titled(&records, "Network Upgrade");
+    // As before the correction, two hours later.
+    assert_eq!(upgrade.id, "lighter:1798065986");
+    assert_eq!(upgrade.at, Some(1_798_383_600_000));
+    assert_eq!(titled(&records, "Leverage").id, "lighter:1798065986:2");
+    // What left the list is off.
+    assert_eq!(lighter.source().reach, Reach::Ahead);
+}
+
+#[tokio::test]
+async fn bybits_notice_keeps_its_id_under_another_title() {
+    let (base, _) = serve(|path| {
+        let title = match path.contains("type=delistings") {
+            true => "delisting-of-flex-dec-25",
+            false => "delisting-of-flex-moved-to-dec-28",
+        };
+        let notice = serde_json::json!({
+            "title": "Delisting of FLEXUSDT", "publishTime": 1_798_019_725_000_u64,
+            "url": format!("https://announcements.bybit.com/en-US/article/{title}--blt1a2b/"),
+        });
+        Some(serde_json::json!({"result": {"list": [notice]}}).to_string())
+    })
+    .await;
+    let records = Bybit::new(&base).unwrap().read().await.unwrap();
+    assert_ne!(records[0].url, records[1].url);
+    assert_eq!(records[0].id, records[1].id);
 }
 
 #[tokio::test]

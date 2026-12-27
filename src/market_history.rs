@@ -37,7 +37,6 @@ use tokio::time::Instant;
 use crate::{
     config::Config,
     exchanges::{ccxt::CcxtService, registry::ExchangeRegistry, traits::ExchangeError},
-    market_stats::MarketStatsCoordinator,
     models::HistoryMetric,
     proxy_cache::{self, now_ms, Downloads, RefreshError},
     recorder::{Recorder, StoreError, DAY, HOUR, MINUTE},
@@ -110,6 +109,8 @@ pub enum HistoryError {
     RateLimited {
         exchange: &'static str,
         retry_after: Option<Duration>,
+        /// By Ferris's own budget, not by the exchange.
+        ours: bool,
     },
     #[error("{0}")]
     UpstreamRequest(String),
@@ -129,6 +130,10 @@ impl RefreshError for HistoryError {
 
     fn is_definitive(&self) -> bool {
         false
+    }
+
+    fn is_own_refusal(&self) -> bool {
+        matches!(self, Self::RateLimited { ours: true, .. })
     }
 
     fn internal(message: String) -> Self {
@@ -196,7 +201,6 @@ struct Entry {
 struct Inner {
     ccxt: CcxtService,
     registry: Arc<ExchangeRegistry>,
-    statistics: MarketStatsCoordinator,
     recorder: Recorder,
     upstream: Upstream,
     /// By exchange id.
@@ -219,7 +223,6 @@ impl MarketHistory {
         config: &Config,
         ccxt: CcxtService,
         registry: Arc<ExchangeRegistry>,
-        statistics: MarketStatsCoordinator,
         recorder: Recorder,
         is_off: fn(&str) -> bool,
     ) -> Result<Self, HistoryError> {
@@ -238,7 +241,6 @@ impl MarketHistory {
                 upstream: Upstream::new(config)?,
                 ccxt,
                 registry,
-                statistics,
                 recorder,
                 downloads,
                 pages: Default::default(),

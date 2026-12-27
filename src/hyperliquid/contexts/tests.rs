@@ -107,7 +107,7 @@ async fn a_recorded_message_gives_every_market_its_own_values() {
     assert_eq!(first(&names), "xyz:XYZ100", "the orders have to differ");
 
     let (peer, base) = peer(names).await;
-    let budget = budget_of(20);
+    let budget = budget_of(29);
     let contexts = Contexts::new(&base, budget.clone()).unwrap();
     assert!(contexts.latest().is_none());
     let mut updates = contexts.updates();

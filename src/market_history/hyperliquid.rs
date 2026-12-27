@@ -23,6 +23,7 @@ pub(super) fn feed(read: fn(&Values) -> Values) -> Feed {
         step: HOUR,
         page: ROWS * HOUR,
         late: HOUR,
+        runs: false,
         fetch,
         read,
     }

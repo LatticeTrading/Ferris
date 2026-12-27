@@ -25,7 +25,11 @@ use super::{
     unusual::{LISTED_FROM, NEEDED_HOURS},
     Funding, Group, Recorder, StoreError, MINUTE,
 };
-use crate::proxy_cache::{self, now_ms};
+use crate::{
+    errors::ApiError,
+    exchanges::traits::ExchangeError,
+    proxy_cache::{self, now_ms},
+};
 
 pub(super) const SOURCE: &str = "ferris";
 const STALE_AFTER: i64 = 3 * MINUTE;
@@ -72,12 +76,15 @@ pub(crate) enum RouteError {
     #[error("{0} is switched off on this server")]
     SourceOff(String),
     #[error(transparent)]
+    Exchange(#[from] ExchangeError),
+    #[error(transparent)]
     Store(#[from] StoreError),
 }
 
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
+            Self::Exchange(error) => return ApiError::Exchange(error.clone()).into_response(),
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             Self::InvalidExchange(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EXCHANGE"),
             Self::BadSymbol(_) => (StatusCode::BAD_REQUEST, "BAD_SYMBOL"),

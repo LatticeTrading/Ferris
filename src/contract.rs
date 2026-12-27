@@ -30,6 +30,7 @@ use tokio::time::Instant;
 
 use crate::{
     market_history::{about, HistoryError, Listing, MarketHistory},
+    market_stats::MarketStatsCoordinator,
     models::{AssetClass, UnifiedMarketType},
     proxy_cache::{self, Downloads, Policy},
 };
@@ -176,6 +177,7 @@ struct Entry {
 
 struct Inner {
     history: MarketHistory,
+    statistics: MarketStatsCoordinator,
     downloads: Downloads,
     markets: parking_lot::Mutex<HashMap<String, Entry>>,
     /// Answers that hold many markets, by question. There are a few dozen.
@@ -190,10 +192,11 @@ pub struct Contracts {
 
 impl Contracts {
     /// Shares the catalogs and the budgets of `history`.
-    pub fn new(history: MarketHistory) -> Self {
+    pub fn new(history: MarketHistory, statistics: MarketStatsCoordinator) -> Self {
         Self {
             inner: Arc::new(Inner {
                 history,
+                statistics,
                 downloads: Downloads::new(CONCURRENCY, PATIENCE),
                 markets: Default::default(),
                 shared: Default::default(),

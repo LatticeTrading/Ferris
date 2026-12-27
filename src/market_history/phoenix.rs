@@ -23,6 +23,7 @@ pub(super) fn feed(step: i64, read: fn(&Values) -> Values) -> Feed {
         step,
         page: 1_000 * step,
         late: 0,
+        runs: false,
         fetch,
         read,
     }
