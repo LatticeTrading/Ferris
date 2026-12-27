@@ -59,6 +59,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the markets added up by exchange and by coin: `GET /v1/market-totals`; the exchanges compared: `GET /v1/exchanges`; see [Recorder](#recorder)
 - The past of a market's figures, and the funding every perpetual of an exchange paid: `GET /v1/market-history`, `GET /v1/funding-summary/{exchange}`, `GET /v1/funding-grid/{exchange}`; see [Market history](#market-history)
+- The terms of one market, its leverage tiers and index among them: `GET /v1/contract`; see [Market history](#market-history)
 - Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
 - Large TWAPs running on Hyperliquid: `GET /v1/hyperliquid/twaps`; see [Census](#census)
 - Dated events, and what each exchange says of its own state: `GET /v1/events`, `GET /v1/exchange-status`; see [Events](#events)
