@@ -186,7 +186,7 @@ pub(super) fn durably<T>(
     result
 }
 
-pub(super) fn transact<T>(
+pub(crate) fn transact<T>(
     conn: &mut Connection,
     write: impl FnOnce(&Transaction) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {

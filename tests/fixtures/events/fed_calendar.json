@@ -1,0 +1,80 @@
+﻿{
+ "events": [
+  {
+   "description": "&lt;p&gt;Meeting of December 8-9&lt;/p&gt;",
+   "title": "FOMC Minutes",
+   "time": "2:00 p.m.",
+   "month": "2026-12",
+   "days": "30",
+   "type": "FOMC"
+  },
+  {
+   "link": "https://www.federalreserve.gov/live-broadcast.htm",
+   "title": "FOMC Press Conference",
+   "time": "2:30 p.m.",
+   "month": "2026-12",
+   "days": "9",
+   "type": "FOMC"
+  },
+  {
+   "description": "&lt;p&gt;Two-day meeting, December 8 - 9&lt;/p&gt;&#10;&#10;&lt;p&gt;Press Conference&lt;/p&gt;",
+   "title": "FOMC Meeting",
+   "time": "2:00 p.m.",
+   "month": "2026-12",
+   "days": "9",
+   "type": "FOMC"
+  },
+  {
+   "description": "&lt;p&gt;Two-day meeting, June 13-14&lt;br /&gt;&#10;Press Conference&lt;/p&gt;",
+   "title": "FOMC meeting",
+   "time": "2:00 p.m.",
+   "month": "2017-06",
+   "days": "14",
+   "type": "FOMC"
+  },
+  {
+   "description": "Supervision and Regulation",
+   "location": "At the Policy Roundtable: A discussion with federal and state financial regulators and industry leaders, Little Rock, Ark.",
+   "title": "Panel Discussion - Vice Chair for Supervision Michelle W. Bowman",
+   "time": "11:00 a.m.",
+   "month": "2026-12",
+   "days": "18",
+   "type": "Speeches"
+  },
+  {
+   "description": "Hearing on Oversight of Prudential Regulators",
+   "live": "https://www.banking.senate.gov/",
+   "location": "Before the U.S. Senate Committee on Banking, Housing, and Urban Affairs",
+   "title": "Testimony - Vice Chair for Supervision Michelle W. Bowman",
+   "time": "10:00 a.m.",
+   "month": "2026-12",
+   "days": "15",
+   "type": "Testimony"
+  },
+  {
+   "title": "Beige Book",
+   "time": "2:00 p.m.",
+   "month": "2026-11",
+   "days": "25",
+   "type": "Beige"
+  },
+  {
+   "title": "Z.1 - Financial Accounts of the United States",
+   "time": "12:00 p.m.",
+   "month": "2027-12",
+   "days": "9",
+   "type": "Stat"
+  },
+  {
+   "description": "Conversation with Governor Bowman",
+   "location": "At the Missouri Bankers Association Executive Management Conference (Virtual)",
+   "title": "Discussion -- Governor Michelle W. Bowman",
+   "time": "9:15 a.m.",
+   "month": "",
+   "days": "6",
+   "type": "events"
+  },
+  {}
+ ],
+ "announcement": {}
+}

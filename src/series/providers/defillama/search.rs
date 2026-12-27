@@ -1,5 +1,5 @@
 //! Finds protocols by words. DefiLlama's list of protocols does not say which
-//! of them earn something, so its overviews of fees are kept beside it.
+//! of them earn something or have trades, so its overviews are kept beside it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -60,16 +60,12 @@ async fn read(defillama: DefiLlamaService) -> Result<Earns, SeriesError> {
             ("excludeTotalDataChart", "true"),
             ("excludeTotalDataChartBreakdown", "true"),
         ];
-        let slugs = defillama.read(
-            Host::Api,
-            &["overview", "fees"],
-            &query,
-            |overview: Overview| {
-                let rows = overview.protocols.into_iter();
-                let earning = rows.filter(|row| row.total.is_some_and(|total| total != 0.0));
-                earning.map(|row| row.slug).collect::<Vec<_>>()
-            },
-        );
+        let segments = ["overview", measure.section];
+        let slugs = defillama.read(Host::Api, &segments, &query, |overview: Overview| {
+            let rows = overview.protocols.into_iter();
+            let earning = rows.filter(|row| row.total.is_some_and(|total| total != 0.0));
+            earning.map(|row| row.slug).collect::<Vec<_>>()
+        });
         for slug in slugs.await? {
             earns.entry(slug.to_lowercase()).or_default()[at] = true;
         }
