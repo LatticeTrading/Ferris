@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::Mutex;
 
 use crate::{
     coins,
@@ -19,7 +20,9 @@ use crate::{
     },
 };
 
+mod activity;
 mod fees;
+mod open_interest;
 mod search;
 mod stablecoins;
 
@@ -28,6 +31,9 @@ const GROUP: &str = "Protocols";
 pub struct DefiLlama {
     service: DefiLlamaService,
     lists: search::Lists,
+    venues: open_interest::Venues,
+    /// Held while one of the two largest replies is read.
+    large: Mutex<()>,
 }
 
 impl DefiLlama {
@@ -35,6 +41,8 @@ impl DefiLlama {
         Self {
             service: deps.defillama.clone(),
             lists: search::Lists::default(),
+            venues: open_interest::Venues::default(),
+            large: Mutex::default(),
         }
     }
 
@@ -94,7 +102,9 @@ impl Provider for DefiLlama {
 
     fn series(&self) -> Vec<SeriesInfo> {
         let mut rows = stablecoins::series();
+        rows.extend(activity::series());
         rows.extend(fees::series());
+        rows.extend(self.venues.series());
         rows
     }
 
@@ -103,6 +113,9 @@ impl Provider for DefiLlama {
     }
 
     async fn find(&self, id: &str) -> Result<Option<SeriesInfo>, SeriesError> {
+        if let Some(venue) = open_interest::find(id) {
+            return Ok(Some(venue));
+        }
         let named = id.strip_prefix("protocol.");
         let Some((slug, what)) = named.and_then(|named| named.rsplit_once('.')) else {
             return Ok(None);
@@ -132,13 +145,19 @@ impl Provider for DefiLlama {
         match dataset.split_once('/') {
             // From the service's own cache.
             Some(("tvl", _)) => Refresh::AT_HAND,
+            Some(("activity", _)) => Refresh::daily(Duration::from_secs(6 * 3600)),
             _ => Refresh::daily(Duration::from_secs(3600)),
         }
     }
 
-    async fn load(&self, dataset: &str, _: &Context) -> Result<Loaded, SeriesError> {
+    async fn load(&self, dataset: &str, ctx: &Context) -> Result<Loaded, SeriesError> {
         match dataset.split_once('/') {
+            _ if dataset == open_interest::DATASET => self.venues.load(&self.service, ctx).await,
             Some(("tvl", slug)) => self.tvl(slug).await,
+            Some(("activity", section)) => {
+                let _one_at_a_time = self.large.lock().await;
+                activity::load(&self.service, section).await
+            }
             Some(("stablecoins", which)) => stablecoins::load(&self.service, which).await,
             Some((what, slug)) => match fees::measure(what) {
                 Some(measure) => fees::load(&self.service, measure, slug).await,
