@@ -1228,6 +1228,12 @@ fn a_modules_tables_are_in_the_day_files_and_come_back() {
         (4, 1)
     );
 
+    // A row that was deleted on Tuesday.
+    Connection::open(&monday)
+        .unwrap()
+        .execute("INSERT INTO state VALUES ('gone', 1)", [])
+        .unwrap();
+
     let other = Folder::new();
     assert_eq!(restore(&other, &backups).unwrap(), 2);
     let content = |folder: &Path| -> Vec<(i64, String, i64, f64)> {
@@ -1245,6 +1251,10 @@ fn a_modules_tables_are_in_the_day_files_and_come_back() {
     let conn = open_read_only(&restored).unwrap();
     let state = conn.query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0));
     assert_eq!(state.unwrap(), 3);
+    assert_eq!(
+        (count(&restored, "state"), count(&restored, "kept")),
+        (1, 3)
+    );
     // What was not kept can be fetched again.
     assert!(conn.prepare("SELECT * FROM fetched").is_err());
     // The module finds its tables as it would have made them.
