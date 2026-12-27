@@ -16,8 +16,6 @@ pub(super) const MIN_CHANGE: f64 = 50_000.0;
 /// Changes of one wallet and market within this time are one.
 const MERGED_WITHIN: i64 = 10 * MINUTE;
 const MAX_CHANGES: usize = 5_000;
-/// Positions nobody confirmed for this long are dropped.
-const MAX_AGE: i64 = DAY;
 const STALE_AFTER: i64 = 30 * MINUTE;
 /// Of the file. One of another version is not read.
 const VERSION: u32 = 1;
@@ -407,8 +405,8 @@ impl VenueState {
         }
     }
 
-    /// Drops what is too old.
-    pub fn tidy(&mut self, now: i64) {
+    /// Drops what is too old, positions nobody confirmed for `max_age`.
+    pub fn tidy(&mut self, now: i64, max_age: i64) {
         let Self { open, changes, .. } = self;
         open.retain(|_, of_account| {
             of_account.retain(|open| {
@@ -429,7 +427,7 @@ impl VenueState {
         let named: HashSet<&str> = (self.changes.iter().map(|change| change.key.as_str()))
             .chain(self.open.keys().map(String::as_str))
             .collect();
-        let too_old = now - MAX_AGE;
+        let too_old = now - max_age;
         self.accounts.retain(|key, entry| {
             entry
                 .reading

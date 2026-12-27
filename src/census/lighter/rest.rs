@@ -52,7 +52,8 @@ impl Lighter {
             let turn = async {
                 match self.job(&plan) {
                     Some(job) => {
-                        self.budget.background().await;
+                        self.pace.background().await;
+                        self.limit.background().await;
                         self.work(job, &mut plan, census).await;
                     }
                     None => tokio::time::sleep(self.config.look_every).await,
@@ -114,10 +115,10 @@ impl Lighter {
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let after = answer.headers().get(reqwest::header::RETRY_AFTER);
             let after = after.and_then(|it| it.to_str().ok()?.parse().ok());
-            let wait = self.budget.refused(after.map(Duration::from_secs));
+            let wait = self.limit.refused(after.map(Duration::from_secs));
             anyhow::bail!("refused for its rate; the next request goes in {wait:?}");
         }
-        self.budget.answered();
+        self.limit.answered();
         anyhow::ensure!(status.is_success(), "HTTP {status}");
         Ok(answer.text().await?)
     }
@@ -203,9 +204,9 @@ impl Lighter {
         let found = found.ok_or_else(|| anyhow::anyhow!("another account"))?;
         let mut book = self.book.lock();
         let positions = wire::positions(&mut book, found.positions.iter());
-        // The socket's own word on the watched ones is newer.
-        if !book.is_live(account) {
-            book.reading(account, head, at, true, &positions);
+        match book.is_live(account) {
+            true => book.refresh(account, &positions),
+            false => book.reading(account, head, at, true, &positions),
         }
         book.owner(
             account,

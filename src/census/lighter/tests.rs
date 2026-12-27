@@ -23,7 +23,10 @@ use super::{
     book::{Detail, Print, Trade},
     *,
 };
-use crate::census::{Census, CensusConfig, Liquidation, Position};
+use crate::{
+    census::{Census, CensusConfig, Liquidation, Position},
+    recorder::MINUTE,
+};
 
 const TODAY: i64 = 20_000;
 const BTC: u32 = 1;
@@ -78,7 +81,7 @@ fn sizes(book: &mut Book) -> HashMap<i64, f64> {
 fn the_newest_trade_of_two_days_gives_the_position() {
     let mut book = book();
     book.live(&[other(1_000, TODAY * DAY + 5)]);
-    assert_eq!(book.next_day(TODAY - 1), Some(TODAY - 1));
+    assert_eq!(book.next_day(TODAY - 1, |_| false), Some(TODAY - 1));
     assert_eq!(book.take_changed(), [], "nothing before the first file");
 
     // Yesterday: 1 sells 3 and goes from long to short, 2 buys them.
@@ -90,7 +93,7 @@ fn the_newest_trade_of_two_days_gives_the_position() {
 
     // The day before: older trades of the same two change nothing, 3 is new,
     // and 4 closed its position.
-    assert_eq!(book.next_day(TODAY - 1), Some(TODAY - 2));
+    assert_eq!(book.next_day(TODAY - 1, |_| false), Some(TODAY - 2));
     book.file(&[
         trade(400, 2, 1, 5_000, (5_050, -4_900)),
         trade(401, 3, 4, 40, (0, -40)),
@@ -100,18 +103,24 @@ fn the_newest_trade_of_two_days_gives_the_position() {
 
     // Older still, 4 had one: it stays closed. This is the last day.
     assert!(book.is_seeding());
-    assert_eq!(book.next_day(TODAY - 1), Some(TODAY - 3));
+    assert_eq!(book.next_day(TODAY - 1, |_| false), Some(TODAY - 3));
     book.file(&[trade(100, 5, 4, 40, (0, -80))]);
     book.file_done(TODAY - 3, Some((90, 299)));
     assert_eq!(sizes(&mut book), [(5, -0.4)].into());
     assert!(!book.is_seeding());
-    assert_eq!(book.next_day(TODAY - 1), None, "today's file is tomorrow's");
+    assert_eq!(
+        book.next_day(TODAY - 1, |_| false),
+        None,
+        "today's file is tomorrow's"
+    );
 
     // Tomorrow its file closes the gap between the two.
     book.tidy();
     book.file(&[trade(950, 3, 6, 10, (-40, 0))]);
     book.file_done(TODAY, Some((901, 1_500)));
-    assert_eq!(sizes(&mut book), [(3, -0.5), (6, 0.1)].into());
+    // With it everybody stands again.
+    let all = [(1, -2.0), (2, 3.5), (3, -0.5), (5, -0.4), (6, 0.1)];
+    assert_eq!(sizes(&mut book), all.into());
     assert_eq!(book.confirmed_at(), Some(TODAY * DAY + 5));
 }
 
@@ -161,7 +170,7 @@ fn a_short_gap_is_filled_by_rest() {
     // 150 trades are missing. The newest one of 1 is known already.
     book.live(&[print(trade(1_151, 1, 5, 100, (-700, 0)), at)]);
     assert_eq!(book.confirmed_at(), Some(TODAY * DAY + 1_000));
-    assert_eq!(book.next_day(TODAY + 9), None, "REST is enough");
+    assert_eq!(book.next_day(TODAY + 9, |_| false), None, "REST is enough");
 
     assert_eq!(book.next_page(), Some(1_000));
     let page: Vec<_> = (1_001..=1_100)
@@ -201,8 +210,8 @@ fn a_long_gap_waits_for_the_file_of_its_day() {
     sizes(&mut book);
     assert_eq!(book.next_page(), None, "more than ten pages");
     assert_eq!(book.confirmed_at(), Some(at));
-    assert_eq!(book.next_day(TODAY - 1), None);
-    assert_eq!(book.next_day(TODAY), Some(TODAY));
+    assert_eq!(book.next_day(TODAY - 1, |_| false), None);
+    assert_eq!(book.next_day(TODAY, |_| false), Some(TODAY));
 
     book.file(&[
         trade(1_001, 2, 1, 300, (300, -300)),
@@ -211,13 +220,10 @@ fn a_long_gap_waits_for_the_file_of_its_day() {
         trade(5_001, 3, 4, 100, (-900, 300)),
     ]);
     book.file_done(TODAY, Some((1_000, 9_000)));
-    let healed = [(1, -2.0), (6, 2.0), (7, 6.0)];
-    assert_eq!(
-        sizes(&mut book),
-        healed.into(),
-        "3 and 4 have a newer trade"
-    );
-    assert_eq!(book.next_day(TODAY), None);
+    // 3 and 4 have a newer trade.
+    let healed = [(1, -2.0), (3, -10.0), (4, 4.0), (6, 2.0), (7, 6.0)];
+    assert_eq!(sizes(&mut book), healed.into());
+    assert_eq!(book.next_day(TODAY, |_| false), None);
     assert_eq!(book.confirmed_at(), Some(at + 9_001));
 
     // Ten pages without an answer: then it is the file's turn as well.
@@ -225,10 +231,10 @@ fn a_long_gap_waits_for_the_file_of_its_day() {
     while let Some(after) = book.next_page() {
         book.page(after, &[]);
     }
-    assert_eq!(book.next_day(TODAY), Some(TODAY));
+    assert_eq!(book.next_day(TODAY, |_| false), Some(TODAY));
     // There will never be one.
     book.file_done(TODAY, None);
-    assert_eq!(book.next_day(TODAY + 9), None);
+    assert_eq!(book.next_day(TODAY + 9, |_| false), None);
     assert_eq!(book.confirmed_at(), Some(at + 10_000));
 }
 
@@ -253,7 +259,11 @@ fn a_restart_goes_on_where_it_stopped() {
     assert_eq!(of(2).unwrap().0.address.as_deref(), Some("0xab"));
     assert_eq!(of(2).unwrap().2[0].size, 3.0);
     assert_eq!(of(77).unwrap().2, [], "nobody knows it any more");
-    assert_eq!(book.next_day(TODAY - 1), Some(TODAY - 2), "one day less");
+    assert_eq!(
+        book.next_day(TODAY - 1, |_| false),
+        Some(TODAY - 2),
+        "one day less"
+    );
     book.list(&[(BTC, 2, true)]);
     book.file(&[trade(300, 4, 1, 300, (0, 0))]);
     let sizes = sizes(&mut book);
@@ -263,7 +273,7 @@ fn a_restart_goes_on_where_it_stopped() {
     for mut book in [again(4, TODAY * DAY + HOUR), again(3, (TODAY + 4) * DAY)] {
         assert_eq!(book.head(), 0);
         book.live(&[other(9_000, (TODAY + 4) * DAY)]);
-        assert_eq!(book.next_day(TODAY + 3), Some(TODAY + 3));
+        assert_eq!(book.next_day(TODAY + 3, |_| false), Some(TODAY + 3));
     }
 }
 
@@ -312,6 +322,166 @@ fn what_was_read_of_a_position_ends_with_it() {
             .filter(|it| it.0 == 1)
             .collect()
     );
+}
+
+#[test]
+fn an_entry_price_is_gone_once_a_reduced_position_grows_again() {
+    let mut book = seeded();
+    book.reading(1, 1_000, 6, true, &[(BTC, detail(-100, Some(90_000.0)))]);
+    book.live(&[print(trade(1_001, 9, 1, 60, (0, -100)), 7)]);
+    book.live(&[print(trade(1_002, 1, 9, 50, (-40, 60)), 8)]);
+    let given = book.take_changed();
+    let of_one = given.iter().find(|it| it.0.id == Some(1)).unwrap();
+    let position = &of_one.2[0];
+    assert_eq!((position.size, position.entry_price), (-0.9, None));
+    assert_eq!(position.liquidation, Liquidation::Price(90_000.0));
+}
+
+#[test]
+fn rest_renews_the_details_of_an_account_on_the_socket() {
+    let mut book = seeded();
+    book.set_live(1, true);
+    let two = [
+        (BTC, detail(-300, Some(90_000.0))),
+        (7, detail(5, Some(1.0))),
+    ];
+    book.reading(1, 1_000, 6, true, &two);
+    // The socket speaks of the one that changed.
+    book.reading(1, 1_000, 7, false, &[(BTC, detail(-400, Some(80_000.0)))]);
+    // REST answers with the size before that, and a price that moved.
+    let answer = [
+        (BTC, detail(-300, Some(91_000.0))),
+        (7, detail(5, Some(2.0))),
+    ];
+    book.refresh(1, &answer);
+    let given = book.take_changed();
+    let of_one = given.into_iter().find(|it| it.0.id == Some(1)).unwrap();
+    let mut prices: Vec<_> = (of_one.2.iter())
+        .map(|it| (it.market.as_str(), it.size, it.liquidation))
+        .collect();
+    prices.sort_unstable_by_key(|it| it.0);
+    assert_eq!(
+        prices,
+        [
+            ("1", -4.0, Liquidation::Price(80_000.0)),
+            ("7", 5.0, Liquidation::Price(2.0)),
+        ]
+    );
+}
+
+#[test]
+fn a_position_that_drifted_is_counted() {
+    let mut book = seeded();
+    let at = TODAY * DAY + HOUR;
+    book.live(&[print(trade(1_001, 1, 2, 100, (-300, 300)), at)]);
+    let right = book.take_drift();
+    assert_eq!((right.compared, right.wrong), (2, 0));
+    // 1 has 4 short, not 5. Of 50 nothing was known: older than the seed.
+    book.live(&[print(trade(1_002, 1, 50, 100, (-500, 900)), at)]);
+    let wrong = book.take_drift();
+    assert_eq!((wrong.compared, wrong.wrong), (1, 1));
+    assert_eq!(wrong.last, Some((1, BTC, 1_002)));
+    // What was just read can be ahead of the trades.
+    book.reading(1, 1_002, at, true, &[(BTC, detail(-900, None))]);
+    book.live(&[print(trade(1_003, 1, 60, 100, (-600, 0)), at + 1)]);
+    assert_eq!(book.take_drift().wrong, 0);
+    // While trades are missing it says nothing.
+    book.live(&[print(trade(1_500, 2, 61, 100, (9_000, 0)), at + 2 * MINUTE)]);
+    assert_eq!(book.take_drift(), Default::default());
+}
+
+#[test]
+fn sums_above_the_open_interest_are_noticed() {
+    let mut book = seeded();
+    // Longs and shorts of 6 BTC at $50,000.
+    book.stats(BTC, "BTC", 50_000.0, 298_000.0);
+    assert_eq!(book.too_much(), []);
+    book.stats(BTC, "BTC", 50_000.0, 200_000.0);
+    // And a hundredth of others.
+    assert_eq!(book.too_much(), [("BTC".to_string(), 1.5025)]);
+    book.live(&[other(1_500, TODAY * DAY + HOUR)]);
+    assert_eq!(book.too_much(), []);
+}
+
+#[test]
+fn a_day_that_has_to_wait_holds_up_no_other() {
+    let mut book = book();
+    book.live(&[other(1_000, TODAY * DAY + 5)]);
+    book.file(&[trade(700, 1, 2, 300, (0, 0))]);
+    book.file_done(TODAY - 1, Some((600, 999)));
+    let confirmed_at = book.confirmed_at();
+    let unreadable = |day| day == TODAY - 2;
+    assert_eq!(book.next_day(TODAY - 1, unreadable), Some(TODAY - 3));
+    book.file_done(TODAY - 3, Some((90, 299)));
+    // The seed ends without it, and newer trades are as known as before.
+    assert!(!book.is_seeding());
+    assert_eq!(book.confirmed_at(), confirmed_at);
+    assert_eq!(book.next_day(TODAY - 1, unreadable), None);
+    assert_eq!(book.next_day(TODAY - 1, |_| false), Some(TODAY - 2));
+    let memory = book.memory().unwrap();
+    let again = Book::restore(3, memory, [].into_iter(), TODAY * DAY + 9).unwrap();
+    assert_eq!(again.confirmed_at(), confirmed_at);
+    // Read at last, or given up.
+    book.file_done(TODAY - 2, None);
+    assert_eq!(book.next_day(TODAY - 1, |_| false), None);
+}
+
+#[test]
+fn an_unreadable_file_is_tried_less_and_less_often() {
+    let start = Instant::now();
+    let mut wait = PutOff::default();
+    let minutes: Vec<_> = (0..8).map(|_| wait.failed(start).as_secs() / 60).collect();
+    assert_eq!(minutes, [10, 20, 40, 80, 160, 320, 360, 360]);
+    assert_eq!(wait.until, start + LONGEST_FILE_PAUSE);
+}
+
+#[test]
+fn positions_outlast_the_night_after_the_first_start() {
+    use crate::census::state::VenueState;
+    let day = TODAY * DAY;
+    let mut venue = VenueState::new("Lighter", "", day);
+    let held = Position {
+        market: "1".into(),
+        size: 1.0,
+        entry_price: None,
+        liquidation: Liquidation::NotRead,
+        leverage: None,
+        margin_mode: None,
+    };
+    let census = Lighter::new(quick("", PathBuf::new()));
+    let max_age = census.unwrap().max_age();
+    // The seed ends at midnight; that day's file comes 31 hours later.
+    venue.positions("9", day, vec![held], true);
+    venue.tidy(day + 31 * HOUR + 5 * MINUTE, max_age);
+    assert!(venue.accounts["9"].reading.is_some());
+    venue.tidy(day + 2 * DAY + 1, max_age);
+    assert!(venue.accounts.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_is_subscribed_to_again_after_half_an_hour() {
+    let mut session = socket::Session::new();
+    let sent = |session: &mut socket::Session| -> Option<(String, String)> {
+        loop {
+            let message: Value = serde_json::from_str(&session.next(&[5, 6])?).unwrap();
+            let text = |key: &str| message[key].as_str().unwrap_or_default().to_string();
+            if text("channel").starts_with("account") {
+                return Some((text("type"), text("channel")));
+            }
+        }
+    };
+    let now = |kind: &str, id: i64| Some((kind.to_string(), format!("account_all_positions/{id}")));
+    session.has_trades = true;
+    assert_eq!(sent(&mut session), now("subscribe", 5));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(sent(&mut session), now("subscribe", 6));
+    for id in [5, 6] {
+        session.answered(id);
+    }
+    assert_eq!(sent(&mut session), None);
+    tokio::time::advance(Duration::from_secs(1_799)).await;
+    assert_eq!(sent(&mut session), now("unsubscribe", 5));
+    assert_eq!(sent(&mut session), None, "6 is not due yet");
 }
 
 /// A book with the first of its three days.
@@ -544,6 +714,24 @@ async fn listen(app: Router) -> String {
     address.to_string()
 }
 
+/// A census that asks `address` and hardly waits.
+fn quick(address: &str, folder: PathBuf) -> LighterConfig {
+    let quick = Duration::from_millis(20);
+    LighterConfig {
+        rest_url: format!("http://{address}"),
+        ws_url: format!("ws://{address}/stream"),
+        files_url: format!("http://{address}/files"),
+        folder,
+        seed_days: 3,
+        requests: 6_000,
+        limit: Arc::new(Budget::new(10_000, Duration::from_secs(60), 6_000)),
+        message_every: Duration::from_millis(5),
+        look_every: quick,
+        rank_every: 5 * quick,
+        rest_between: quick,
+    }
+}
+
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("ferris-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -761,18 +949,9 @@ async fn the_routes_show_what_files_socket_and_rest_say_together() {
     let address = listen(app).await;
     let folder = folder("lighter-census");
     let start = || async {
-        let quick = Duration::from_millis(20);
         let lighter = Lighter::new(LighterConfig {
-            rest_url: format!("http://{address}"),
-            ws_url: format!("ws://{address}/stream"),
-            files_url: format!("http://{address}/files"),
-            folder: folder.clone(),
             seed_days: day_of(now()) - today + 2,
-            requests: 6_000,
-            message_every: Duration::from_millis(5),
-            look_every: quick,
-            rank_every: 5 * quick,
-            rest_between: quick,
+            ..quick(&address, folder.clone())
         });
         let config = CensusConfig {
             path: Some(folder.join("state.json")),
@@ -867,5 +1046,52 @@ async fn the_routes_show_what_files_socket_and_rest_say_together() {
         "{after:?}"
     );
     census.stop().await;
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_file_is_fetched_once_and_the_others_are_read() {
+    let last = day_of(now() - 7 * HOUR) - 1;
+    let path = |day| format!("/files/date={}/trades.parquet", date(day));
+    let good = parquet(&[vec![trade(1, 6, 5, 900, (0, 0))]], false);
+    let site = Arc::new(Site {
+        files: [
+            (path(last), b"no such thing as a Parquet file".to_vec()),
+            (path(last - 1), good),
+        ]
+        .into(),
+        ..Site::default()
+    });
+    let address = listen(Router::new().fallback(serve).with_state(site.clone())).await;
+    let folder = folder("lighter-broken");
+    let lighter = Lighter::new(LighterConfig {
+        seed_days: day_of(now()) - last + 1,
+        ..quick(&address, folder.clone())
+    })
+    .unwrap();
+    {
+        let mut book = lighter.book.lock();
+        book.list(&[(BTC, 2, true)]);
+        book.live(&[other(1_000, (last + 1) * DAY + 5)]);
+    }
+    let (sender, stop) = tokio::sync::watch::channel(false);
+    let asked = |day| {
+        let asked = site.asked.lock();
+        asked.iter().filter(|it| **it == path(day)).count()
+    };
+    let end = async {
+        while lighter.book.lock().is_seeding() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Many turns more.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sender.send_replace(true);
+    };
+    let both = async { tokio::join!(lighter.read_files(Stop(stop)), end) };
+    tokio::time::timeout(Duration::from_secs(10), both)
+        .await
+        .unwrap();
+    assert_eq!(asked(last), 1);
+    assert!(asked(last - 1) >= 1);
     std::fs::remove_dir_all(folder).unwrap();
 }

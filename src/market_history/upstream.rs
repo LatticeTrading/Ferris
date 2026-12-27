@@ -14,7 +14,7 @@ use super::{join::Row, HistoryError};
 use crate::{
     config::Config,
     exchanges::{
-        budget::{is_refusal, Budget, BINANCE_FUTURES_DATA},
+        budget::{self, is_refusal, Budget, BINANCE_FUTURES_DATA},
         phoenix,
     },
     hyperliquid::{self, budget::Refused},
@@ -45,6 +45,8 @@ pub(crate) struct Lane {
     /// The exchange's name in messages.
     name: &'static str,
     budget: Arc<Budget>,
+    /// What other parts of Ferris ask this exchange for counts here as well.
+    shared: Option<Arc<Budget>>,
 }
 
 impl Lane {
@@ -55,7 +57,33 @@ impl Lane {
         Self {
             name,
             budget: Arc::new(Budget::new(requests, window, a_minute)),
+            shared: None,
         }
+    }
+
+    /// Its own budget goes first: what it refuses is not counted in the other.
+    fn budgets(&self) -> impl Iterator<Item = &Budget> {
+        std::iter::once(&*self.budget).chain(self.shared.as_deref())
+    }
+
+    fn user(&self) -> Result<(), Duration> {
+        self.budgets().try_for_each(Budget::user)
+    }
+
+    async fn background(&self) {
+        for budget in self.budgets() {
+            budget.background().await;
+        }
+    }
+
+    /// How long nothing may be asked.
+    fn refused(&self, retry_after: Option<Duration>) -> Duration {
+        let waits = self.budgets().map(|budget| budget.refused(retry_after));
+        waits.max().unwrap_or_default()
+    }
+
+    fn answered(&self) {
+        self.budgets().for_each(Budget::answered);
     }
 }
 
@@ -119,6 +147,7 @@ impl Upstream {
             binance_data: Lane {
                 name: "Binance",
                 budget: BINANCE_FUTURES_DATA.clone(),
+                shared: None,
             },
             // A page of 1,000 candles costs 5 of 2,400 a minute, on Aster too.
             binance_candles: Lane::new("Binance", 96, 60),
@@ -130,7 +159,10 @@ impl Upstream {
             hyperliquid_url: url(&config.hyperliquid_base_url),
             lighter_url: url(&config.lighter_rest_base_url),
             // 60 a minute.
-            lighter: Lane::new("Lighter", 12, 60),
+            lighter: Lane {
+                shared: Some(budget::lighter(&config.lighter_rest_base_url)),
+                ..Lane::new("Lighter", 12, 60)
+            },
             extended_url: url(&config.extended_rest_base_url),
             // 1,000 a minute.
             extended: Lane::new("Extended", 200, 60),
@@ -170,25 +202,25 @@ impl Upstream {
         request: RequestBuilder,
         verdict: impl FnOnce(&T) -> Verdict,
     ) -> Result<T, HistoryError> {
-        let Lane { name, budget } = lane;
+        let name = lane.name;
         match self.pace {
-            Pace::User => budget.user().map_err(|wait| HistoryError::RateLimited {
+            Pace::User => lane.user().map_err(|wait| HistoryError::RateLimited {
                 exchange: name,
                 retry_after: Some(wait),
                 ours: true,
             })?,
-            Pace::Background | Pace::Once => budget.background().await,
+            Pace::Background | Pace::Once => lane.background().await,
         }
         let refused = |retry_after| HistoryError::RateLimited {
             exchange: name,
-            retry_after: Some(budget.refused(retry_after)),
+            retry_after: Some(lane.refused(retry_after)),
             ours: false,
         };
         let (status, wait, text) = self.send(name, request).await?;
         if is_refusal(status, &text) {
             return Err(refused(wait));
         }
-        budget.answered();
+        lane.answered();
         let body = parse(name, status, &text)?;
         match verdict(&body) {
             Verdict::Fine => Ok(body),

@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
 use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
-use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
+use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, recorder::DAY, sources};
 
 pub mod hyperliquid;
 pub mod jupiter;
@@ -60,6 +60,11 @@ pub trait Venue: Send + Sync + 'static {
     /// reading with the last.
     fn exact_changes(&self) -> bool {
         false
+    }
+
+    /// Positions nobody confirmed for this long are dropped.
+    fn max_age(&self) -> i64 {
+        DAY
     }
 
     /// What it wants to find in [`Restored::memory`] after a restart. Asked
@@ -369,7 +374,7 @@ fn restored(path: &Path, venues: &[Arc<dyn Venue>], now: i64) -> State {
         let mut found = known
             .remove(venue.id())
             .unwrap_or_else(|| VenueState::new(source, url, now));
-        found.tidy(now);
+        found.tidy(now, venue.max_age());
         // With nothing left it is a first pass again.
         found.ready &= found.accounts.values().any(|it| it.reading.is_some());
         state.venues.insert(venue.id().into(), found);
@@ -400,7 +405,10 @@ impl Inner {
                 () = stop.stopped() => return,
                 _ = tidy.tick() => {
                     if let Some(state) = self.state.write().as_mut() {
-                        state.venues.values_mut().for_each(|venue| venue.tidy(now()));
+                        for venue in &self.venues {
+                            let of_venue = state.venues.get_mut(venue.id());
+                            of_venue.expect("a known venue").tidy(now(), venue.max_age());
+                        }
                     }
                 }
                 _ = save.tick() => self.clone().save().await,

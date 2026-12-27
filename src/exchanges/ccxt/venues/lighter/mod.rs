@@ -19,6 +19,7 @@ use crate::{
 
 use super::scope_error;
 
+pub(in crate::exchanges::ccxt) mod limit;
 pub(in crate::exchanges::ccxt) mod rest;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;
