@@ -11,7 +11,7 @@
 //! as an exact one, and a coin only where it is written as a ticker, so a
 //! notice about "multiple contracts" names none.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, Weekday};
@@ -26,6 +26,7 @@ use crate::{
         record::{Importance, Kind, Precision, Record},
         time,
     },
+    exchanges::budget::{self, Budget},
 };
 
 /// Of Lighter's texts.
@@ -192,6 +193,7 @@ fn named(exchange: &str, ticker: &str) -> String {
 pub struct Lighter {
     client: reqwest::Client,
     url: Url,
+    budget: Arc<Budget>,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +229,7 @@ impl Lighter {
         Ok(Self {
             client: client(Self::SOURCE.id)?,
             url: endpoint(base_url, &["api", "v1", "announcement"])?,
+            budget: budget::lighter(base_url),
         })
     }
 
@@ -254,6 +257,7 @@ impl Reader for Lighter {
     }
 
     async fn read(&self) -> Result<Vec<Record>, SourceError> {
+        self.budget.background().await;
         let reply: LighterReply = fetch(self.client.get(self.url.clone())).await?;
         // Newest first. Two can be of one second and there is no id, so they are
         // counted from the oldest: a later one leaves their numbers alone. The

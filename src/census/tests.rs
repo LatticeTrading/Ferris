@@ -462,8 +462,8 @@ fn readings_become_changes() {
     assert_eq!(read(60, 900.0).last(), Some(&("open", 0.0, 900.0, 40)));
     assert_eq!(read(80, 300.0).last(), Some(&("reduce", 900.0, 300.0, 60)));
 
-    venue.tidy(start + 20 * MINUTE + DAY);
+    venue.tidy(start + 20 * MINUTE + DAY, DAY);
     assert_eq!(venue.changes().count(), 4);
-    venue.tidy(start + 70 * MINUTE + DAY);
+    venue.tidy(start + 70 * MINUTE + DAY, DAY);
     assert_eq!(venue.changes().count(), 1);
 }
