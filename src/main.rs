@@ -8,6 +8,7 @@ use axum::{
 use ferris_market_data_backend::{
     config::Config,
     defillama::{self, DefiLlamaService},
+    dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
@@ -130,6 +131,8 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start the market history")?;
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
+    let dex_pools = DexPoolsService::from_env(registry.clone())
+        .context("failed to start GeckoTerminal client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
     let mempool_space =
@@ -173,6 +176,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(defillama::router(defillama))
         .merge(network::router(network))
         .merge(outcomes::router(outcomes))
+        .merge(dex_pools::router(dex_pools))
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
