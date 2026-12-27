@@ -1,0 +1,414 @@
+#![cfg(unix)]
+//! The recorder as the server and its other modules use it: its switch, its
+//! routes and its database. Packing, restarts and midnight are tested beside
+//! the code, where time is a parameter.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Child,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use ferris_market_data_backend::{
+    models::UnifiedMarketType,
+    recorder::{
+        self,
+        read::{In, Of, Span},
+        Amount, Depth, Field, Fill, Identity, Job, Reading, Recorder, RecorderConfig, Round,
+        RoundRow, Sides, StoreError, Unit, DAY, HOUR, MINUTE,
+    },
+};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+#[path = "support/offline.rs"]
+mod offline;
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("ferris-recorder-routes-{}-{name}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        Self(folder)
+    }
+
+    fn config(&self) -> RecorderConfig {
+        RecorderConfig {
+            path: Some(self.0.clone()),
+            ..RecorderConfig::default()
+        }
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_millis() as i64
+}
+
+fn market_id(exchange: &str, base: &str) -> String {
+    format!("[\"{exchange}\",\"perp\",null,null,\"{base}USDT\"]")
+}
+
+fn row(exchange: &str, base: &str, mark: f64, coins: f64, received_at: i64) -> RoundRow {
+    RoundRow {
+        identity: Identity {
+            market_id: market_id(exchange, base),
+            exchange: exchange.into(),
+            native_id: format!("{base}USDT"),
+            symbol: format!("{base}/USDT"),
+            market_type: UnifiedMarketType::Perp,
+            base: base.into(),
+            quote: "USDT".into(),
+            settle: Some("USDT".into()),
+        },
+        oi_sides: Sides::One,
+        open_interest: Some(Amount {
+            coins: Some(coins),
+            dollars: None,
+            received_at,
+        }),
+        mark: Some(Reading {
+            value: mark,
+            received_at,
+        }),
+        index: None,
+        funding: None,
+        volume: None,
+    }
+}
+
+fn round(slot: i64, row: RoundRow) -> Round {
+    Round {
+        slot,
+        exchange: row.identity.exchange.clone(),
+        rows: vec![row],
+    }
+}
+
+async fn serve(recorder: &Recorder) -> String {
+    let exchanges = ["bybit", "binance", "nado"].map(String::from);
+    let app = recorder::router(recorder.clone(), exchanges);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    base
+}
+
+async fn get(base: &str, path: &str) -> (StatusCode, Value) {
+    let url = format!("{base}{path}");
+    let response = reqwest::get(url).await.unwrap();
+    (response.status(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn rounds_reach_the_routes_and_the_read_functions() {
+    let folder = Folder::new("rounds");
+    let slot = now() / MINUTE * MINUTE;
+    let recorder = Recorder::start(folder.config()).await;
+    assert!(recorder.is_on() && recorder.runs(Job::Rounds) && recorder.runs(Job::Books));
+    for row in [
+        row("bybit", "1000PEPE", 0.003762, 4.1e9, slot),
+        row("binance", "BTC", 49_300.0, 1_000.0, slot),
+        row("nado", "BTC", 49_300.0, 20.0, slot),
+    ] {
+        assert_eq!(recorder.record(round(slot, row)).await.unwrap(), 1);
+    }
+    let failed = recorder.round_failed("nado", "HTTP 429".into());
+    failed.await.unwrap();
+
+    // While it runs, nobody else writes there.
+    let second = Recorder::start(folder.config()).await;
+    assert!(!second.is_on() && !second.runs(Job::Rounds));
+    let refused = second.record(round(slot, row("nado", "BTC", 1.0, 1.0, slot)));
+    assert!(matches!(refused.await, Err(StoreError::Off)));
+    second.stop().await;
+
+    let day = Span {
+        from: slot - DAY,
+        until: slot + MINUTE,
+        step: HOUR,
+    };
+    let oi = Field::OpenInterest;
+    let btc = market_id("binance", "BTC");
+    let history = recorder.history(&btc, oi, In::Dollars, day).await.unwrap();
+    let points = history.unwrap().points;
+    assert_eq!((points.len(), points[0].value), (1, 49_300_000.0));
+    assert_eq!(
+        recorder.history("?", oi, In::Coins, day).await.unwrap(),
+        None
+    );
+    let exchanges = recorder.coin_history("BTC", oi, In::Coins, day).await;
+    assert_eq!(exchanges.unwrap().len(), 2);
+    assert_eq!(recorder.instant(oi, slot).await.unwrap().len(), 3);
+    assert!(recorder.totals(Of::All, slot - DAY, slot).await.is_ok());
+
+    let fill = |unit, time| Fill {
+        market_id: btc.clone(),
+        field: oi,
+        unit: Some(unit),
+        points: vec![(time, 900.0)],
+    };
+    let past = slot - 40 * DAY;
+    let wrong = recorder.fill(fill(Unit::Dollars, past)).await;
+    assert!(matches!(wrong, Err(StoreError::Invalid(_))));
+    assert_eq!(recorder.fill(fill(Unit::Coins, past)).await.unwrap(), 1);
+    recorder.note_backfill(&btc, oi, past, true).await.unwrap();
+    let fetched = recorder.backfills("binance", oi).await.unwrap()[&btc];
+    assert_eq!((fetched.oldest, fetched.done), (Some(past), true));
+    let closes = vec![(past, 1.0), (past + DAY, 2.0)];
+    recorder.record_closes(&btc, closes).await.unwrap();
+    let closes = recorder.closes(vec![btc.clone()], past, slot).await;
+    // The first day began before `past`.
+    let days = closes.unwrap().remove(&btc).unwrap();
+    assert_eq!(days.last().unwrap().value, 2.0);
+
+    // Books of a market under $5M are not shown.
+    let book = |market_id: String| Depth {
+        market_id,
+        hour: slot,
+        bids: 402_000.0,
+        asks: 388_000.0,
+        complete: true,
+    };
+    let books = vec![book(btc.clone()), book(market_id("nado", "BTC"))];
+    recorder.record_depth(books).await.unwrap();
+    recorder.stop().await;
+    let stopped = recorder.record(round(slot, row("nado", "BTC", 1.0, 1.0, slot)));
+    assert!(matches!(stopped.await, Err(StoreError::Stopped)));
+
+    // A start works the figures out at once, from the log.
+    let recorder = Recorder::start(folder.config()).await;
+    let base = serve(&recorder).await;
+    let (status, body) = get(&base, "/v1/recorder").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "ferris");
+    assert_eq!(
+        (&body["recordedAt"], &body["since"]),
+        (&json!(slot), &json!(slot))
+    );
+    assert_eq!((&body["stale"], &body["coins"]), (&json!(false), &json!(2)));
+    assert_eq!(body["intervalMs"], 60_000);
+    assert!(body["databaseBytes"].as_u64().unwrap() > 0);
+    // The start copied the day that was filled above.
+    assert!(body["lastBackupAt"].as_i64().unwrap() >= slot);
+    assert_eq!(
+        body["exchanges"][0],
+        json!({
+            "exchange": "binance", "markets": 1, "since": slot, "lastAt": slot,
+            "minutes24h": 1, "openInterestSince": past, "error": null,
+        })
+    );
+
+    let (status, body) = get(&base, "/v1/recorder/markets").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["readyAt"]["4h"], slot + 4 * HOUR);
+    assert_eq!(body["columns"].as_array().unwrap().len(), 21);
+    let find = |body: &Value, exchange: &str| {
+        let rows = body["rows"].as_array().unwrap();
+        rows.iter().find(|row| row[0] == exchange).cloned()
+    };
+    assert_eq!(
+        find(&body, "bybit").unwrap(),
+        json!([
+            "bybit",
+            market_id("bybit", "1000PEPE"),
+            "1000PEPE/USDT",
+            "PEPE",
+            1000.0,
+            4.1e12,
+            15_424_200.0,
+            0.000003762,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+        ])
+    );
+    let row = find(&body, "binance").unwrap();
+    let depth = &row.as_array().unwrap()[18..];
+    assert_eq!(depth, [json!(402_000.0), json!(388_000.0), json!(true)]);
+    assert_eq!(find(&body, "nado").unwrap()[18], Value::Null);
+
+    let (_, body) = get(
+        &base,
+        "/v1/recorder/markets?exchange=nado,binance&minOiUsd=5e6",
+    )
+    .await;
+    assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+    for (query, expected, code) in [
+        ("?exchange=nowhere", 422, "INVALID_EXCHANGE"),
+        ("?minOiUsd=-1", 400, "VALIDATION_ERROR"),
+        ("?unknown=1", 400, "VALIDATION_ERROR"),
+    ] {
+        let (status, body) = get(&base, &format!("/v1/recorder/markets{query}")).await;
+        assert_eq!((status.as_u16(), &body["code"]), (expected, &json!(code)));
+    }
+    let (status, _) = get(&base, "/v1/recorder?unknown=1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    recorder.stop().await;
+}
+
+#[tokio::test]
+async fn one_job_writes_here_while_the_rounds_come_from_production() {
+    let production = Folder::new("production");
+    let here = Folder::new("here");
+    let slot = now() / MINUTE * MINUTE;
+    let recording = Recorder::start(production.config()).await;
+    let btc = row("binance", "BTC", 49_300.0, 1_000.0, slot);
+    recording.record(round(slot, btc.clone())).await.unwrap();
+    let schema = "CREATE TABLE IF NOT EXISTS app_day (app TEXT PRIMARY KEY) WITHOUT ROWID";
+    let theirs = recording.store(true).unwrap();
+    theirs.create(schema).await.unwrap();
+
+    let recorder = Recorder::start(RecorderConfig {
+        path: Some(here.0.clone()),
+        read: Some(production.0.clone()),
+        jobs: Some(BTreeSet::from([Job::Rounds, Job::Books])),
+    })
+    .await;
+    // Production does the rounds, whatever the list says.
+    let runs = [Job::Rounds, Job::Books, Job::Past].map(|job| recorder.runs(job));
+    assert_eq!(runs, [false, true, false]);
+    let refused = recorder.record(round(slot, btc.clone())).await;
+    assert!(matches!(refused, Err(StoreError::ReadOnly)));
+    assert_eq!(recorder.markets().len(), 1);
+    assert_eq!(recorder.figures().await.unwrap().markets.len(), 1);
+
+    let count = |table: &'static str| {
+        move |db: &rusqlite::Connection| {
+            let query = format!("SELECT COUNT(*) FROM {table}");
+            db.query_row(&query, [], |row| row.get::<_, i64>(0))
+        }
+    };
+    let reads = recorder.store(false).unwrap();
+    assert!(!reads.writes());
+    let refused = reads.write(|db| db.execute("DELETE FROM market", []));
+    assert!(matches!(refused.await, Err(StoreError::ReadOnly)));
+    assert_eq!(reads.read(count("market")).await.unwrap(), 1);
+    // A table production does not have yet is empty, not an error.
+    assert_eq!(reads.read(count("long_short")).await.unwrap(), 0);
+    let missing_column = reads.read(|db| db.execute_batch("SELECT nothing FROM market"));
+    assert!(matches!(missing_column.await, Err(StoreError::Database(_))));
+
+    // The job's own table is written and read here.
+    let book = Depth {
+        market_id: btc.identity.market_id.clone(),
+        hour: slot,
+        bids: 1.0,
+        asks: 2.0,
+        complete: false,
+    };
+    recorder.record_depth(vec![book]).await.unwrap();
+    let own = recorder.store(recorder.runs(Job::Books)).unwrap();
+    assert_eq!(own.read(count("depth")).await.unwrap(), 1);
+    assert_eq!(reads.read(count("depth")).await.unwrap(), 0);
+
+    // A mistake in one task ends neither the thread nor the transaction rules.
+    let failed = own.write(|db| {
+        db.execute("DELETE FROM depth", [])?;
+        db.execute("DELETE FROM nowhere", [])
+    });
+    assert!(failed.await.is_err());
+    let panicked = own.write(|_| -> rusqlite::Result<()> { panic!("a mistake") });
+    assert!(panicked.await.is_err());
+    assert_eq!(own.read(count("depth")).await.unwrap(), 1);
+    recorder.stop().await;
+    recording.stop().await;
+}
+
+struct Server {
+    process: Child,
+    base: String,
+}
+
+impl Server {
+    async fn start(settings: &[(&str, &Path)]) -> Self {
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let mut command = offline::backend(port);
+        for name in ["RECORDER_PATH", "RECORDER_READ", "RECORDER_JOBS"] {
+            command.env_remove(name);
+        }
+        command.envs(settings.iter().copied());
+        let mut server = Self {
+            process: command.spawn().unwrap(),
+            base: format!("http://127.0.0.1:{port}"),
+        };
+        while reqwest::get(format!("{}/healthz", server.base))
+            .await
+            .is_err()
+        {
+            assert!(server.process.try_wait().unwrap().is_none(), "it exited");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        server
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[tokio::test]
+async fn the_server_runs_with_the_recorder_off_on_and_impossible() {
+    let folder = Folder::new("server");
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let file = folder.0.join("a file, not a folder");
+    std::fs::write(&file, "").unwrap();
+    let nowhere = folder.0.join("missing");
+    let off: [&[(&str, &Path)]; 3] = [
+        &[],
+        &[("RECORDER_PATH", &file)],
+        &[("RECORDER_READ", &nowhere)],
+    ];
+    for settings in off {
+        let server = Server::start(settings).await;
+        for path in ["/v1/recorder", "/v1/recorder/markets?exchange=bybit"] {
+            let (status, body) = get(&server.base, path).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{settings:?}");
+            assert_eq!(body["code"], "RECORDER_OFF");
+            assert!(body["message"].is_string());
+        }
+    }
+    assert!(!nowhere.exists(), "following creates nothing");
+
+    let path = folder.0.join("recorder");
+    let first = Server::start(&[("RECORDER_PATH", &path)]).await;
+    let (status, body) = get(&first.base, "/v1/recorder").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&body["recordedAt"], &body["stale"]),
+        (&Value::Null, &json!(true))
+    );
+    assert_eq!(body["exchanges"], json!([]));
+    // Another process on the same folder serves on without a recorder.
+    let second = Server::start(&[("RECORDER_PATH", &path)]).await;
+    let (status, _) = get(&second.base, "/v1/recorder").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // And one that follows needs no lock.
+    let third = Server::start(&[("RECORDER_READ", &path)]).await;
+    let (status, _) = get(&third.base, "/v1/recorder").await;
+    assert_eq!(status, StatusCode::OK);
+}
