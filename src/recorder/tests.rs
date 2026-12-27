@@ -781,6 +781,13 @@ fn day_files_restore_the_database() {
     bench.engine.tick(PACKED + DAY);
     let backups = folder.join(backup::FOLDER);
     assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+    // The first files had `depth`, and nothing of books.
+    let mut files = fs::read_dir(&backups).unwrap();
+    let first = Connection::open(files.next().unwrap().unwrap().path()).unwrap();
+    first
+        .execute_batch("DROP TABLE book; CREATE TABLE depth (market INTEGER)")
+        .unwrap();
+    drop(first);
 
     let other = Folder::new();
     assert_eq!(restore(&other, &backups).unwrap(), 2);
