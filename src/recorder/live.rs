@@ -27,6 +27,9 @@ pub(super) struct Live {
     pub minutes: HashMap<String, BTreeSet<i64>>,
     /// Why an exchange's last round failed.
     pub errors: BTreeMap<String, String>,
+    /// The newest round with open interest of each market, ms, by id. 0 if
+    /// there was none.
+    pub open_interest_at: Vec<i64>,
     /// The newest round, ms.
     pub recorded_at: Option<i64>,
 }
@@ -40,9 +43,19 @@ impl Live {
         let minute = (record.slot.rem_euclid(DAY) / MINUTE) as usize;
         day.store(minute, self.markets.len(), &record.rows, record.filled);
         let mut counted: Option<Arc<Market>> = None;
-        for (id, _) in &record.rows {
+        if !record.filled {
+            let ids = self.markets.len().max(self.open_interest_at.len());
+            self.open_interest_at.resize(ids, 0);
+        }
+        for (id, values) in &record.rows {
             if !record.filled {
                 self.markets.seen(*id, record.slot);
+                let newest = self.open_interest_at.get_mut(*id as usize);
+                if let Some(newest) =
+                    newest.filter(|_| !values[Field::OpenInterest as usize].is_nan())
+                {
+                    *newest = record.slot.max(*newest);
+                }
             }
             let Some(market) = self.markets.get(*id) else {
                 continue;

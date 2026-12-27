@@ -21,8 +21,8 @@ use ferris_market_data_backend::{
     impact,
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
-    recorder::{self, Recorder, RecorderConfig},
-    us_close,
+    recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    sources, us_close,
     web::{self, AppState},
 };
 use tokio::signal;
@@ -100,9 +100,15 @@ async fn main() -> anyhow::Result<()> {
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;
+    let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
     let state = AppState::new(registry.clone(), realtime);
+    let off: Vec<_> = sources::off().collect();
+    if !off.is_empty() {
+        info!(?off, "sources switched off");
+    }
+    let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
@@ -169,6 +175,8 @@ async fn main() -> anyhow::Result<()> {
     // Cancel acquisition before awaiting Axum's in-flight HTTP drain. Upgraded
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
+    past.stop().await;
+    rounds.stop().await;
     recorder.stop().await;
     state
         .shutdown_realtime()

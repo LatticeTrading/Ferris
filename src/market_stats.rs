@@ -247,6 +247,26 @@ impl MarketStatsCoordinator {
         Ok(project_snapshot(&topic, &latest))
     }
 
+    /// The newest observation somebody's demand has left, if it was received
+    /// within `max_age`. Reading it is no demand: it starts nothing and keeps
+    /// nothing running.
+    pub async fn observed(
+        &self,
+        exchange: &Arc<dyn MarketDataExchange>,
+        params: &Value,
+        max_age: Duration,
+    ) -> Option<Arc<MarketStatsSourceSnapshot>> {
+        let source = exchange.market_stats_source()?;
+        let params = source.acquisition_params(&source.normalize_params(params).ok()?);
+        let key = serde_json::to_string(&(exchange.id(), &params)).ok()?;
+        let state = self.inner.state.lock().await;
+        let latest = state.sources.get(&key)?.latest.borrow().clone();
+        latest
+            .received_at
+            .is_some_and(|at| at.elapsed() <= max_age)
+            .then_some(latest)
+    }
+
     pub async fn subscribe(
         &self,
         request: FetchMarketStatsRequest,

@@ -209,9 +209,13 @@ struct PhoenixBook {
     asks: Vec<(f64, f64)>,
 }
 
+pub(crate) fn api_url() -> String {
+    std::env::var("PHOENIX_API_URL").unwrap_or_else(|_| API.into())
+}
+
 impl PhoenixExchange {
     pub fn new() -> Result<Self, ExchangeError> {
-        let api = std::env::var("PHOENIX_API_URL").unwrap_or_else(|_| API.into());
+        let api = api_url();
         let ws = std::env::var("PHOENIX_WS_URL").unwrap_or_else(|_| WS.into());
         Self::with_urls(api, ws)
     }
