@@ -13,6 +13,8 @@
 //!   `RECORDER_PATH`.
 //! - With neither, there is no file and no job.
 //!
+//! What the exchanges themselves keep of the time before is fetched in [`past`].
+//!
 //! Nothing here stops the server: a folder that cannot be used is logged, and
 //! the recorder is off.
 
@@ -37,6 +39,7 @@ mod follower;
 mod live;
 mod log;
 mod market;
+pub mod past;
 pub mod read;
 mod routes;
 pub mod store;
