@@ -127,11 +127,16 @@ async fn binance_funding(State(mock): State<Mock>) -> Json<Value> {
     }]))
 }
 
-async fn binance_index(Query(query): Asked) -> Json<Value> {
+async fn binance_index(Query(query): Asked) -> Response {
+    if query["symbol"] == "WIFUSDT" {
+        let body = json!({"code": -1121, "msg": "Invalid symbol."});
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+    }
     Json(json!({"symbol": query["symbol"], "constituents": [
         {"exchange": "binance", "symbol": "BTCUSDT", "price": "49800.01", "weight": "0.43478261"},
         {"exchange": "OKEX", "symbol": "BTC-USDT", "price": "49799.1", "weight": "0.13043478"}
     ]}))
+    .into_response()
 }
 
 async fn binance_insurance() -> Json<Value> {
@@ -293,6 +298,8 @@ async fn binance_has_everything_but_tiers() {
     );
     let wif = h.contract("binance", BINANCE_WIF).await;
     assert_eq!(wif["fundingIntervalMs"], 14_400_000);
+    // Binance has no index of it to show, which is no failure.
+    assert_eq!((&wif["index"], &wif["failed"]), (&Value::Null, &json!([])));
     assert_eq!(wif["fundingCap"], 0.02);
     assert_eq!(wif["delistsAt"], 1_800_000_000_000_i64);
     assert_eq!(

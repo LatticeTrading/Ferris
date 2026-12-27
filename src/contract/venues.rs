@@ -149,6 +149,17 @@ fn fine(_: &Value) -> Verdict {
     Verdict::Fine
 }
 
+/// Binance and Aster say "Invalid symbol" of a market they trade when they
+/// have no such figure of it.
+fn or_none(answer: Result<Value, HistoryError>) -> Result<Value, HistoryError> {
+    match answer {
+        Err(HistoryError::UpstreamRequest(message)) if message.contains("Invalid symbol") => {
+            Ok(Value::Null)
+        }
+        answer => answer,
+    }
+}
+
 async fn binance(contracts: &Contracts, upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
     let id = native_id(listing);
     let (base, prefix) = match listing.is_inverse {
@@ -168,9 +179,7 @@ async fn binance(contracts: &Contracts, upstream: &Upstream, listing: &Listing, 
     let index = async {
         let url = format!("{base}/{prefix}/v1/constituents");
         let request = upstream.client.get(url).query(&[("symbol", index_name)]);
-        let body: Value = upstream
-            .ask(&upstream.binance_candles, request, fine)
-            .await?;
+        let body = or_none(upstream.ask(&upstream.binance_candles, request, fine).await)?;
         Answer::Ok(parts(&body["constituents"], "symbol"))
     };
     let fund = async {
@@ -180,9 +189,7 @@ async fn binance(contracts: &Contracts, upstream: &Upstream, listing: &Listing, 
         }
         let url = format!("{base}/{prefix}/v1/insuranceBalance");
         let request = upstream.client.get(url).query(&[("symbol", id)]);
-        let body: Value = upstream
-            .ask(&upstream.binance_candles, request, fine)
-            .await?;
+        let body = or_none(upstream.ask(&upstream.binance_candles, request, fine).await)?;
         let balance = |row: &Value| {
             Some(Balance {
                 asset: row["asset"].as_str()?.into(),
@@ -233,7 +240,7 @@ async fn aster(contracts: &Contracts, upstream: &Upstream, listing: &Listing, fa
     let index = async {
         let url = format!("{}/fapi/v3/indexreferences", upstream.aster_url);
         let request = upstream.client.get(url).query(&[("symbol", id)]);
-        let body: Value = upstream.ask(&upstream.aster_candles, request, fine).await?;
+        let body = or_none(upstream.ask(&upstream.aster_candles, request, fine).await)?;
         Answer::Ok(parts(&body["references"], "symbol"))
     };
     let (funding, index) = tokio::join!(funding, index);
