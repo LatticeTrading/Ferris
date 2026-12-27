@@ -7,6 +7,8 @@ use axum::{
 };
 use ferris_market_data_backend::{
     config::Config,
+    correlations,
+    daily_closes::DailyCloses,
     defillama::{self, DefiLlamaService},
     ethos::{self, EthosService},
     exchanges::{
@@ -23,7 +25,7 @@ use ferris_market_data_backend::{
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
-    sources, us_close,
+    sectors, sources, us_close,
     web::{self, AppState},
 };
 use tokio::signal;
@@ -109,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
+    let closes = DailyCloses::start(&recorder, &registry, sources::is_off);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     if let Err(error) = market_history::create_tables(&recorder).await {
         tracing::error!(%error, "no tables for the market history");
@@ -139,6 +142,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
+        .merge(correlations::router(registry.clone(), closes.clone()))
+        .merge(sectors::router(registry.clone()))
         .merge(impact::router(registry))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
@@ -190,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
     past.stop().await;
+    closes.stop().await;
     rounds.stop().await;
     recorder.stop().await;
     state

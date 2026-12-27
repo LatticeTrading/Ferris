@@ -47,6 +47,8 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`, and what lending, staking and saving pay, `GET /v1/defillama/yields`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- Which sector each market of an exchange belongs to: `GET /v1/sectors`; see [Sectors](#sectors)
+- How much an exchange's large perpetuals move like one market: `GET /v1/correlations`; see [Recorder](#recorder)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
@@ -1733,6 +1735,25 @@ Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVA
 
 `GET /v1/capabilities` lists the same for each exchange under `history`, by metric: `{state, reason, from, intervals, products}`. `from` is the earliest time of the exchange or the recorder, not of a market. `intervals` has only those that are really filled and is empty for `funding`.
 
+### Sectors
+
+`GET /v1/sectors?exchange=bybit`
+
+```json
+{
+  "exchange": "bybit", "listVersion": 2873410125, "fetchedAt": 1798344466107, "stale": false,
+  "sectors": [{"id": "layer1", "name": "Layer 1"}, {"id": "defi", "name": "DeFi"},
+    {"id": "ai", "name": "AI"}, {"id": "stocks", "name": "Stocks"}],
+  "markets": {"[\"bybit\",\"perp\",\"linear\",null,\"CVXSTOCKUSDT\"]": "stocks"}
+}
+```
+
+- `assetClass` decides first: `stock` and `preIpo` are in `stocks`, and only a `crypto` market is looked up by its coin in `src/data/coins.json`, where `sector` is kept by hand. Every other market is absent.
+- The markets are the active ones of the catalog without `params`, on Binance also those of COIN-M. Kept for 6 hours, Hyperliquid's for one.
+- `listVersion` is a number that changes with every edit of the table.
+- While Hyperliquid's categories cannot be read and none are known, its builder markets are absent, `stale` is `true`, and the next try is a minute later.
+- Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `502` when the catalog cannot be read.
+
 ### Recorder
 
 Ferris can keep the past of every perpetual and dated future: open interest, mark price, index price, funding and 24h volume, one value a minute, in one SQLite file. It is off unless a setting names a folder; `GET /v1/recorder…` then answers `503 RECORDER_OFF`. Neither route asks an exchange for anything.
@@ -1761,6 +1782,8 @@ The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that i
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
 Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+
+**Daily closes** (job `closes`). For each exchange somebody asked `GET /v1/correlations` about in the last 7 days, 366 daily closes of its 150 most traded perpetuals, fetched through `fetchOHLCV`: once, and from then on the new day at 00:10 UTC. One request at a time and at most 5 a second: Bitfinex 6 a minute, Lighter 12, Nado and Phoenix 24, TxFlow 60, Apex 120, Extended 200. Hyperliquid's come out of what its weight leaves for one-time loads, about 19 minutes for all. The backups leave them out.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
@@ -1834,6 +1857,32 @@ No parameters. Worked out once a minute.
 - `closedAt` is the last regular close of the New York Stock Exchange: 16:00 there, 13:00 on short days. Closed and short days are a table in `src/us_close.rs`, copied from the [NYSE's calendar](https://www.nyse.com/markets/hours-calendars). It covers 2026 to 2029: add a year before its January.
 - `price` is the market's mark price of the recorded minute nearest to the close, at most 10 minutes away. Markets without one are left out.
 - `closedAt` is `null`, and `prices` empty, when nothing was recorded around the close or the table does not cover the year. `nextCloseAt` is `null` where the table ends.
+
+#### `GET /v1/correlations`
+
+How much an exchange's 150 most traded perpetuals moved like one of its markets. A request asks no exchange and waits for none; it makes the job `closes` load what is missing, the asked market first.
+
+| Parameter | Meaning |
+|---|---|
+| `exchange` | Required. |
+| `market` | Required: the `marketId` of a recorded perpetual or dated future. |
+| `days` | 30 to 365, default 90. |
+
+```json
+{
+  "exchange": "bybit", "days": 90, "through": 1798243200000, "loaded": 150, "of": 150,
+  "market": {"marketId": "[\"bybit\",\"perp\",\"linear\",null,\"BTCUSDT\"]", "symbol": "BTC/USDT", "base": "BTC"},
+  "rows": [
+    {"marketId": "[\"bybit\",\"perp\",\"linear\",null,\"ETHUSDT\"]", "symbol": "ETH/USDT", "base": "ETH",
+     "correlation": 0.87, "beta": 1.31, "samples": 90}
+  ]
+}
+```
+
+- `correlation` is Pearson's, of the daily returns ln(close / close the day before), matched by day. `beta` says how many percent the row's market moved when the asked one moved 1%. Both are `null` with fewer than 20 shared days, which `samples` counts.
+- `through` is the start of the newest day used, never the running one; `null` until the asked market has a close.
+- Of the `of` markets, the asked one included, `loaded` have all their days or were refused by the exchange, which is asked again an hour later. While `loaded` is smaller, ask again after 15 seconds. The 150 are chosen once a day.
+- Errors: `400 VALIDATION_ERROR` and `BAD_SYMBOL` (a market never recorded), `422 INVALID_EXCHANGE`, `501 UNSUPPORTED_FEATURE` for an exchange without candles or switched off, `503 RECORDER_OFF`.
 
 #### `GET /v1/market-totals`
 

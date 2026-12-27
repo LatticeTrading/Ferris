@@ -166,11 +166,14 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     let fetched = recorder.backfills("binance", oi).await.unwrap()[&btc];
     assert_eq!((fetched.oldest, fetched.done), (Some(past), true));
     let closes = vec![(past, 1.0), (past + DAY, 2.0)];
-    recorder.record_closes(&btc, closes).await.unwrap();
+    let asked = (past, past + 2 * DAY);
+    recorder.record_closes(&btc, asked, closes).await.unwrap();
     let closes = recorder.closes(vec![btc.clone()], past, slot).await;
     // The first day began before `past`.
     let days = closes.unwrap().remove(&btc).unwrap();
-    assert_eq!(days.last().unwrap().value, 2.0);
+    assert_eq!(days.points.last().unwrap().value, 2.0);
+    let midnight = past / DAY * DAY;
+    assert_eq!(days.asked, Some((midnight, midnight + 2 * DAY)));
 
     // Books of a market under $5M are not shown.
     let book = |market_id: String| Depth {
