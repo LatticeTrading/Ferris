@@ -9,7 +9,7 @@ use super::{
 use crate::{
     models::{CapabilityState, HistoryCapability, HistoryMetric, UnifiedMarketType},
     proxy_cache::now_ms,
-    recorder::Recorder,
+    recorder::{Recorder, DAY, HOUR},
     sources,
 };
 
@@ -229,7 +229,9 @@ fn describe(
             "{name} publishes no past of this, and the recorder is switched off"
         ));
     }
-    let own_from = offer.own.as_ref().map(|own| own.oldest(now_ms() as i64));
+    // From the next full hour: two answers to the same question are the same.
+    let now = (now_ms() as i64 / HOUR + 1) * HOUR;
+    let own_from = offer.own.as_ref().map(|own| own.oldest(now));
     let recorded_from = match metric {
         HistoryMetric::Liquidations => liquidations::published_since(exchange),
         _ => recorded_since.filter(|_| records),

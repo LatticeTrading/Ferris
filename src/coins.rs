@@ -32,6 +32,19 @@ const UNIT_PREFIXES: [(&str, f64); 4] = [
 static TABLE: LazyLock<Table> =
     LazyLock::new(|| Table::parse(include_str!("data/coins.json")).expect("src/data/coins.json"));
 
+/// Changes with every edit of the table.
+pub fn version() -> u32 {
+    static VERSION: LazyLock<u32> = LazyLock::new(|| {
+        // FNV-1a.
+        include_bytes!("data/coins.json")
+            .iter()
+            .fold(0x811c_9dc5, |hash, byte| {
+                (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+            })
+    });
+    *VERSION
+}
+
 /// The coin of a market.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoinOf {

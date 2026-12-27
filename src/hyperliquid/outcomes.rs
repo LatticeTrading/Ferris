@@ -161,8 +161,9 @@ impl OutcomesService {
     }
 
     /// The open markets, at most a minute old unless Hyperliquid does not
-    /// answer. `who` is asked for only when they have to be read again.
-    pub(crate) async fn markets(&self, who: For) -> Result<Snapshot<Markets>, InfoError> {
+    /// answer. Never read as background work: all callers share the answer, so a
+    /// refusal by the budget would reach viewers.
+    pub(crate) async fn markets(&self) -> Result<Snapshot<Markets>, InfoError> {
         let inner = &self.inner;
         if inner.config.off {
             return Err(InfoError::SourceOff);
@@ -172,14 +173,14 @@ impl OutcomesService {
         let read =
             proxy_cache::read_refreshed(&inner.markets, &inner.lists, policy, "markets", || {
                 let service = self.clone();
-                async move { service.fetch_markets(who).await }
+                async move { service.fetch_markets().await }
             });
         let mut markets = read.await?;
         markets.stale |= markets.data.is_old;
         Ok(markets)
     }
 
-    async fn fetch_markets(&self, who: For) -> Result<Markets, InfoError> {
+    async fn fetch_markets(&self) -> Result<Markets, InfoError> {
         let inner = &self.inner;
         let config = &inner.config;
         let meta = proxy_cache::read_refreshed(
@@ -191,7 +192,7 @@ impl OutcomesService {
                 let service = self.clone();
                 async move {
                     let info = &service.inner.info;
-                    let meta: Meta = info.ask(who, "outcomeMeta", json!({})).await?;
+                    let meta: Meta = info.ask(For::Viewer, "outcomeMeta", json!({})).await?;
                     meta.check()
                 }
             },
@@ -206,7 +207,7 @@ impl OutcomesService {
                 async move {
                     let info = &service.inner.info;
                     let raw: Vec<RawTemplate> =
-                        info.ask(who, "outcomeTemplates", json!({})).await?;
+                        info.ask(For::Viewer, "outcomeTemplates", json!({})).await?;
                     Templates::project(raw)
                 }
             },
@@ -214,7 +215,7 @@ impl OutcomesService {
         let quotes = async {
             let contexts: SpotContexts = inner
                 .info
-                .ask(who, "spotMetaAndAssetCtxs", json!({}))
+                .ask(For::Viewer, "spotMetaAndAssetCtxs", json!({}))
                 .await?;
             Quotes::project(contexts)
         };
@@ -258,7 +259,7 @@ impl OutcomesService {
         id: &str,
         interval: Interval,
     ) -> Result<Snapshot<History>, OutcomesError> {
-        let markets = self.markets(For::Viewer).await?;
+        let markets = self.markets().await?;
         let mut outcomes = markets.data.list.iter().flat_map(|market| &market.outcomes);
         if !outcomes.any(|outcome| outcome.id == id) {
             return Err(OutcomesError::NotFound(id.to_string()));
@@ -377,7 +378,7 @@ async fn get_markets(
     query: Result<Query<MarketsQuery>, QueryRejection>,
 ) -> Result<Response, OutcomesError> {
     let Query(query) = query.map_err(|error| InfoError::Validation(error.body_text()))?;
-    let markets = service.markets(For::Viewer).await?;
+    let markets = service.markets().await?;
     let asset = query.asset.as_deref().map(str::trim);
     let wanted = |market: &&Market| {
         let is_asset = |asset: &str| {

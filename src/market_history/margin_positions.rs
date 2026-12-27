@@ -49,6 +49,8 @@ pub(super) fn feed(step: i64) -> Feed {
         step,
         page,
         late: 0,
+        // The newest minute stands for the running five.
+        runs: step < HOUR,
         fetch,
         read: |values| *values,
     }

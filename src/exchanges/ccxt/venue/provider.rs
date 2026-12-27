@@ -1,3 +1,5 @@
+use std::{pin::pin, task::Poll};
+
 use ccxt::{exchange::ThrottleHandle, exchanges, types::Market, TypedExchange};
 
 use crate::exchanges::traits::ExchangeError;
@@ -234,7 +236,27 @@ impl Provider {
         let spending = matches!(self, Self::Hyperliquid(_))
             .then(|| spending::Call::begin(method, &args))
             .flatten();
-        let mut result = dispatch!(self, exchange => exchange.call_raw(method, args).await);
+        let for_rows = spending.as_ref().map_or(0, spending::Call::for_rows);
+        let mut result = if for_rows > 0 {
+            let limiter = self.fork();
+            let take = [ccxt::Value::Int(for_rows.into())];
+            dispatch!(self, exchange => {
+                let mut call = pin!(exchange.call_raw(method, args));
+                // Polled once, each stands at the limiter: the call first, so
+                // that what its rows cost holds up only those after it.
+                match futures_util::poll!(&mut call) {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => {
+                        dispatch!(&limiter, limiter => {
+                            let _ = futures_util::poll!(pin!(limiter.exchange.throttle(&take)));
+                        });
+                        call.await
+                    }
+                }
+            })
+        } else {
+            dispatch!(self, exchange => exchange.call_raw(method, args).await)
+        };
         if let Err(error) = &mut result {
             dispatch!(self, exchange => {
                 keep_retry_after(error, &exchange.exchange.last_response_headers)

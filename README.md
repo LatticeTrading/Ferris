@@ -48,15 +48,21 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`, and what lending, staking and saving pay, `GET /v1/defillama/yields`; see [DefiLlama TVL](#defillama-tvl)
 - A coin's largest pools on decentralized exchanges, from GeckoTerminal: `GET /v1/dex/pools/{symbol}`; see [DEX pools](#dex-pools)
 - The Ethos accounts behind a coin, its project's and its founders': `GET /v1/ethos/tokens/{symbol}`; see [Ethos accounts of a coin](#ethos-accounts-of-a-coin)
+- Ethos' trust markets and users: the other routes under `GET /v1/ethos/`; see [Ethos markets and users](#ethos-markets-and-users)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- Which sector each market of an exchange belongs to: `GET /v1/sectors`; see [Sectors](#sectors)
+- How much an exchange's large perpetuals move like one market: `GET /v1/correlations`; see [Recorder](#recorder)
+- Options of Deribit, Bybit and Binance in one shape, and DVOL beside realised volatility: `GET /v1/options`, `GET /v1/options/{venue}/{underlying}`, `GET /v1/volatility/{coin}`; see [Options](#options)
 - Hyperliquid's traders and vaults ranked, and the names they chose: `GET /v1/hyperliquid/traders`, `GET /v1/hyperliquid/vaults`, `GET /v1/hyperliquid/names`; see [Hyperliquid traders and vaults](#hyperliquid-traders-and-vaults)
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; the markets added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the markets added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- The past of a market's figures, and the funding every perpetual of an exchange paid: `GET /v1/market-history`, `GET /v1/funding-summary/{exchange}`, `GET /v1/funding-grid/{exchange}`; see [Market history](#market-history)
 - Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
+- Large TWAPs running on Hyperliquid: `GET /v1/hyperliquid/twaps`; see [Census](#census)
+- Dated events, and what each exchange says of its own state: `GET /v1/events`, `GET /v1/exchange-status`; see [Events](#events)
+- Hyperliquid's buybacks, supply and revenue, and the apps built on it: `GET /v1/hyperliquid/network`, `GET /v1/hyperliquid/apps`; see [Hyperliquid as a business](#hyperliquid-as-a-business)
 - Hyperliquid's outcome markets, the Fed's next decision among them: `GET /v1/outcomes`, `GET /v1/outcomes/{id}/history`; see [Outcome markets](#outcome-markets)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
@@ -117,7 +123,7 @@ Book display depth uses top-level `limit`, then `params.levels`, `depth`, `limit
 - Unknown/unavailable options return 501 / `UNSUPPORTED_FEATURE`; invalid symbols or conflicting selectors return 400 / `BAD_SYMBOL`. Catalog errors retain the nested `{error:{code,message}}` envelope; ordinary snapshot errors remain flat `{code,message}`.
 - CCXT catalogs are loaded at start (venues side by side, each within its rate limit, without delaying start-up; one that fails is asked again after a growing pause of 5 seconds to 5 minutes) and shared per acquisition profile by every request. A copy older than 30 seconds is still served at once while one reload runs behind it. After a failed reload the copy is kept (statistics then report `enumerationComplete: false` and the failure in `sourceFailures`) and further reloads wait out the same growing pause. A copy older than one hour is no longer served: requests then wait for the venue and get its error if it is down. A symbol that is unknown to a copy at least 30 seconds old waits for one reload before it is rejected (at most one such extra reload per reuse period), so new listings are found on first request. Nothing reloads without a request, so an idle venue costs no upstream calls. The `timestamp` of a `fetchMarkets` response is when its rows were received from the venue, not when the request was answered; only Variational reports the answer's time, over its own 30-second cache.
 - Hyperliquid loads one catalog for every product: `spotMeta`, both context lists, `perpDexs` and one request per deployer DEX, at the default `info` weight against a 1,200-per-minute IP budget. It is reloaded once it is five minutes old (`HYPERLIQUID_CATALOG_TTL_MS`), whether or not somebody watches statistics, which come from [elsewhere](#hyperliquid-market-statistics). The classes of builder markets (`perpCategories`, one more request) are read at most once per `HYPERLIQUID_CATALOG_TTL_MS`; if that fails, the catalog loads all the same with the classes known before, or `null`.
-- One process counts the weight of all its Hyperliquid requests over 60 seconds. What a client asks for is always sent. Ferris's own background work is sent only while the total stays within `HYPERLIQUID_WEIGHT`, and stops for 60 seconds after a rate refusal, doubling to 10 minutes. The count is per process, the limit per IP address: processes that share an address have to share it out through that setting and `HYPERLIQUID_CONNECTIONS`.
+- One process counts the weight of all its Hyperliquid requests over 60 seconds. What a client asks for is always sent. Ferris's own background work is sent only while the total stays within 70% of `HYPERLIQUID_WEIGHT`, so that a catalog load and clients' requests fit beside it. It waits for the first 60 seconds after a start, because the process before may have spent that minute, and for 60 seconds after a rate refusal, doubling to 10 minutes. Candles and trades are spaced by the weight they really cost: after a chart of 5,000 candles the next request waits 5 seconds. The count is per process, the limit per IP address: processes that share an address have to share it out through that setting and `HYPERLIQUID_CONNECTIONS`.
 - Trades, candles and books of one CCXT exchange are fetched side by side, at most 16 calls of each kind at a time, within one stock CCXT rate limit. Catalog loads and statistics polls share another, so no request waits for the cost of those, or for a call of another kind that the exchange leaves unanswered. Hyperliquid snapshots and all Lighter, KuCoin and Nado requests are spaced wider than stock CCXT spaces them, to keep the exchange's total within its budget. After an upstream rate refusal the exchange gets one call at a time until it answers one otherwise, or leaves one unanswered for the whole request timeout. A failed call does not reload the exchange's metadata.
 - Equal CCXT `fetchTrades`, `fetchOHLCV`, and `fetchOrderBook` requests that are pending at the same time share one upstream call, and every caller receives its result or its error. If the connection to the exchange is lost before a complete answer and at least two callers are still waiting, the call is made once more before the error is returned; timeouts are not retried, and of the exchange's own answers only a Bybit rate-limit refusal is (next item). Equal means the same exchange, `symbol` spelling, `limit`, `since`, `timeframe`, and `params`, where only the key order inside `params` is ignored. This is not a cache: once the answer is delivered, the next request makes its own call. A queued request whose callers have all disconnected is not sent upstream.
 - When Bybit refuses a `fetchTrades`, `fetchOHLCV`, or `fetchOrderBook` call for its rate (`retCode` 10006, or HTTP 429 without a JSON body), the call is made again after a pause of half a second, at most four times, only while a caller is still waiting, and not once the request is eight seconds old. That adds at most two seconds plus the time of the repeated calls, and more only if several are refused at once, which then also wait for each other's pauses; if the last one is refused too, its error is returned as `UPSTREAM_REQUEST_FAILED`. No other Bybit trades, candles or book request is sent during a pause, not even one that was waiting for the rate limit already, and the refused one then goes first. Statistics polls, metadata loads and other exchanges are neither delayed nor retried.
@@ -335,7 +341,7 @@ Unsubscribe command:
 
 Control frames. `subscribed`, `alreadySubscribed`, `unsubscribed` and `error` name the channel they answer, because two channels can share a topic (a market's `trades` and `liquidations`). `channel` is the canonical name: `trades`, `orderbook`, `ohlcv`, `liquidations` or `marketstats`, whatever alias the command used.
 
-```json
+```jsonl
 {"type":"subscribed","op":"subscribe","channel":"trades","topic":{"exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}}
 {"type":"unsubscribed","op":"unsubscribe","channel":"trades","topic":{"exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}}
 {"type":"error","code":"INVALID_TOPIC","message":"unsupported feature: hyperliquid: ...","channel":"liquidations","topic":{"exchange":"hyperliquid","symbol":"BTC/USDC:USDC","params":{}}}
@@ -402,7 +408,7 @@ One place to read forced executions, whatever the venue's own mechanism. A row e
 
 Subscribe. `symbol` is omitted on a venue whose source is one stream for every market (Binance) and required everywhere else:
 
-```json
+```jsonl
 {"op":"subscribe","channel":"liquidations","exchange":"binance"}
 {"op":"subscribe","channel":"liquidations","exchange":"bybit","symbol":"BTC/USDT:USDT","params":{"category":"linear"}}
 {"op":"subscribe","channel":"liquidations","exchange":"extended","symbol":"[\"extended\",\"perp\",null,null,\"BTC-USD\"]"}
@@ -520,7 +526,7 @@ Server order book update:
 
 `"mode": "delta"` on the subscribe command, beside `channel` and not in `params`, asks for the whole book once and then only for what changed. `features.realtime.orderbook.updateModes` in `GET /v1/capabilities` is `["snapshot","delta"]` where it can be asked for; without the member, or with any other value, frames are exactly the whole books above. The mode is not part of the topic: acknowledgements and frames name the topic without it, `unsubscribe` does not need it, and asking for a topic already subscribed on the connection returns `alreadySubscribed` and keeps its mode.
 
-```json
+```jsonl
 {"type":"orderbook","topic":{"exchange":"binance","symbol":"BTC/USDT:USDT","params":{"levels":20}},"mode":"snapshot","revision":1,"data":{"asks":[[100.2,1.5],[100.3,0.9]],"bids":[[100.1,2.1]],"timestamp":1771718400000,"nonce":7,"...":"every member of a whole book"}}
 {"type":"orderbook","topic":{"exchange":"binance","symbol":"BTC/USDT:USDT","params":{"levels":20}},"mode":"delta","previousRevision":1,"revision":2,"data":{"asks":[[100.2,0.0],[100.4,3.0]],"bids":[],"timestamp":1771718400100,"nonce":8}}
 ```
@@ -1762,6 +1768,27 @@ Pause polling when the tab is hidden (`document.visibilityState`).
 - `marketId` in an account is the trust market about it.
 - Errors: `404 TOKEN_NOT_MAPPED` for a coin without accounts here, also for a ticker that is both a coin and a stock when no `marketId` says which.
 
+### Ethos markets and users
+
+[Ethos](https://app.ethos.network) scores people by the reviews and vouches others give them, and has markets on whether someone is trusted. Every reply has `source`, `sourceUrl`, `fetchedAt` and `stale`; amounts and prices are in WHUF, and a field Ethos does not send is `null`. `{id}` is a market's number, `{userkey}` one of Ethos' keys, such as `profileId:13` or `service:x.com:username:<name>`.
+
+| Route | Answers | Query |
+|---|---|---|
+| `GET /v1/ethos/overview` | `prices` of WHUF and ETH in dollars, all `markets` added up, `users` and `scoreDistribution` by level | – |
+| `GET /v1/ethos/markets` | `whufUsd`, `summary`, `total` and `markets` with `subject`, both prices, `backing`, `volume24h`, `priceChange24h` | `sort` (`volume24h`, `volumeTotal`, `backing`, `priceChange24h`, `trustPrice`, `createdAt`, `score`), `order`, `search`, `limit` (1 to 1,000, default 100) |
+| `GET /v1/ethos/markets/{id}` | one `market`, also with `holderCount` | – |
+| `GET /v1/ethos/markets/{id}/candles` | `candles`, laid out as in `fetchOHLCV` with the volume `null` | `interval` (`1m`, `5m`, `15m`, `1h`, `1d`, `1w`, `1mo`, `1y`; default `1h`), `side` (`trust`, `distrust`), `since`, `until` |
+| `GET /v1/ethos/markets/{id}/trades` | `trades` and `nextCursor` | `trader` (an address), `cursor`, `limit` (1 to 100, default 50) |
+| `GET /v1/ethos/markets/{id}/holders` | `holders` with their `side` and `shares`, and `nextCursor` | `side`, `cursor`, `limit` (as above) |
+| `GET /v1/ethos/trades` | the `trades` of all markets, and `nextCursor` | `minScore` (of the trader), `cursor`, `limit` (as above) |
+| `GET /v1/ethos/leaderboard` | `rows` with `rank`, `user`, `pnl`, `pnlPercent` and `trades` | `direction` (`winners`, `losers`), `metric` (`realized`, `unrealized`), `window` (`1d`, `1w`, `1m`, `all`), `limit` (1 to 20, default 10) |
+| `GET /v1/ethos/users` | `total` and `users` with `score`, `level`, `reviews` and `marketId` | `search` (2 to 100 characters, required), `limit` (1 to 50, default 20) |
+| `GET /v1/ethos/users/{userkey}` | one `user` in full, and the `market` about it or `null` | – |
+| `GET /v1/ethos/users/{userkey}/score-history` | `points` of `[ms, score]` | `duration` (`1d`, `7d`, `30d`, `90d`, `6m`, `1y`, `all`; default `30d`) |
+| `GET /v1/ethos/raw/{path}` | Ethos' own JSON for its public read endpoints, unchanged; its age is in the headers `x-ethos-fetched-at` and `x-ethos-stale` | passed on |
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, `503 SOURCE_OFF`.
+
 ### Fear & Greed Index
 
 The [alternative.me Crypto Fear & Greed Index](https://alternative.me/crypto/fear-and-greed-index/): one value per UTC day from 0 (extreme fear) to 100 (extreme greed), with full daily history since 2018-02-01 (about 3,200 points). The frontend calls Ferris, never alternative.me.
@@ -1820,6 +1847,7 @@ Ratios are fractions: `0.0127` is 1.27%. Amounts are US dollars, addresses lower
 | `order` | `desc` (default) or `asc` |
 | `minAccountValue` | Least account value |
 | `search` | Text contained in the name or address. Case-insensitive |
+| `holders` | `1` adds wallets that only hold; default `0` |
 | `limit` | 1 to 1,000, default 500 |
 
 ```bash
@@ -1833,12 +1861,29 @@ curl 'http://127.0.0.1:8787/v1/hyperliquid/traders?limit=5'
   "fetchedAt": 1798364400000,
   "stale": false,
   "period": "month",
-  "total": 48875,
+  "total": 18134,
+  "holdersLeftOut": 30736,
   "traders": [
     {
-      "address": "0x85ecf584f25db6f146718b86d493e33c5af72052", "name": null,
-      "accountValue": 53033399.74, "pnl": 2308289.97, "roi": 0.0346719886, "volume": 35924370192.51
+      "address": "0x87f9cd15f5050a9283b8896300f7c8cf69ece2cf", "name": null,
+      "accountValue": 98384898.97, "pnl": 21180928.26, "roi": 0.1321210519, "volume": 21396021233.29
     }
+  ]
+}
+```
+
+`total` counts the matches before `limit`. A wallet that traded nothing in the period, or whose profit or loss is larger than everything it traded in it, did not make it by trading but by holding coins. Such wallets are left out, and `holdersLeftOut` says how many would have matched. With `holders=1` they are in the list and the count is 0. A search for a whole address finds the wallet in any case.
+
+#### `GET /v1/hyperliquid/vaults`
+
+`period`, `order`, `search` and `limit` as above, `sort` by `tvl` (default), `apr`, `pnl` or `createdAt`, `minTvl`, and `closed=true` to add closed vaults. Rows have `address`, `name`, `leader`, `relationship` (`normal`, `parent` or `child`), `tvl`, `apr`, `pnl`, `createdAt` and `closed`. Children, such as the strategies of HLP, appear only when `search` finds them, because their money is part of the parent's `tvl`.
+
+#### `GET /v1/hyperliquid/names`
+
+Every name of an open vault or a wallet, about 4,500, as rows of `[address, name, kind]` with the kind `vault` or `wallet`. Names are cut at 40 characters. `fetchedAt` is the older of the two files'. If one of them cannot be had, the names of the other are the answer, with `stale: true`. No parameters.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, and `503 SOURCE_OFF` if `SOURCES_OFF` names `hyperliquid`.
+
 ### Series
 
 Published figures over time, from many sources in one shape. Nothing is asked before somebody looks; a reply of a source (a dataset, which can hold many series) is then kept for as long as the source needs to change, and served with `stale: true` for up to 48 hours (weekly figures 8 days) while the source fails.
@@ -1860,6 +1905,7 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | `asset.btc.korea-premium`, and of `eth` and `xrp`: how far Upbit's price in won is above Binance's in USDT at the exchange rate, since 2017; `asset.usdt.korea-premium`: the same of a USDT against the dollar, since 2024-06-07. `facts` has the rate and its day: there is none at weekends | Upbit, Binance, Frankfurter | 5 min; days before the last 200 for 24 h |
 | `asset.btc.` with `realized-price` (what all holders paid on average), `short-term-cost` (those of the last 155 days), `mvrv`; daily since 2011. `asset.eth.mvrv` is from Coin Metrics | Explore21 | 6 h |
 | `market.open-interest`, `exchange.{id}.open-interest`; for coins that had $10M open since the start `asset.{coin}.` with `open-interest`, `open-interest-share`, `funding`. Hourly | the [recorder](#recorder); without it they are not listed | 1 min |
+| `market.breadth-above-50d.{exchange}`, `market.breadth-above-200d.{exchange}`, `market.breadth-up.{exchange}` for `binance`, `bybit` and `hyperliquid`: the share of its coins that closed above the average of their last 50 or 200 daily closes, or higher than the day before. A coin counts once, on days with every close it needs; a day with fewer than 30 coins has no point, nor has the newest one until nine tenths of the coins are in. No stocks, indexes or commodities. Coins delisted before recording began are missing. `503` with `Retry-After` until the first closes are loaded | the [recorder](#recorder)'s daily closes; without it they are not listed | 5 min |
 
 A source named in `SOURCES_OFF` is left out, and so is every figure computed from it.
 
@@ -1890,6 +1936,75 @@ curl 'http://127.0.0.1:8787/v1/series/market.fear-greed?since=1797638400000'
 The newest values of `ids` (1 to 40, comma-separated), each with the one before (`previous`) and the last one at or before `ago` days earlier (up to 5 numbers from 1 to 3,650). One that fails has `null` values and the code in `error`; the reply is a 200 all the same.
 
 Errors: `404 SERIES_NOT_FOUND`, also for a series that has never been anything but zero; `400 VALIDATION_ERROR`; `422 INVALID_EXCHANGE`; `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, also when a source takes longer than 30 seconds (it goes on, ask again); `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`.
+
+### Options
+
+Options of [Deribit](https://docs.deribit.com/), [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers) and [Binance](https://developers.binance.com/docs/derivatives/option/market-data) in one shape, over their public HTTP APIs without a key. Nothing is asked before somebody looks. A chain is then kept for 30 seconds, Binance's open interest for 5 minutes, the lists and volatility for an hour. While a venue fails, the last chain is served with `stale: true` for up to 10 minutes, a list or volatility for up to 48 hours. A venue that answers 429 or 418 is not asked for anything here until the time it names, or a minute, has passed; after a 403, Bybit's ban of the address, for at least 10 minutes. No answer waits longer than 5 seconds for a venue's list, or for Binance's index or open interest: it has the last one then, or `null`, and the reading goes on for the next request.
+
+The same on every venue: volatility in percent (58.44), prices in dollars per coin (USDT and USDC count as dollars, `quote` says which), open interest and volume in coins, greeks per coin with gamma for $1, vega for a point of volatility and theta for a day. What a venue does not say, and a quote nobody makes, is `null`.
+
+- **Deribit** sends no greeks and no volatility of bid and ask. Both are computed with Black-76 on its mark volatility and forward, rate 0, a year of 365 days. Its open interest is 8 hours old by its own documentation. `BTC` settles in coins, `BTC_USDC` is a chain of its own.
+- **Bybit** also has options on stocks. They expire when New York closes, the others at 08:00 UTC.
+- **Binance** quotes a contract, which can be 100 XRP or 1,000 DOGE; prices and volume are converted. Its volume is that of the 24 hours before a contract's last trade: with no trade for 24 hours it is 0 here, and `null` where it reaches back further than 24 hours from now. It has no forward, so that is the median over the five strikes nearest the index of what call and put say.
+
+#### `GET /v1/options`
+
+What each venue has options on. `underlyings` is `null` for a venue whose list could not be read, or not within 5 seconds; the others still answer.
+
+#### `GET /v1/options/{venue}/{underlying}`
+
+`venue` is `deribit`, `bybit` or `binance`, `underlying` an `id` from the list. `contracts=false` leaves out `columns` and `contracts`.
+
+```bash
+curl 'http://127.0.0.1:8787/v1/options/deribit/BTC?contracts=false'
+```
+
+```json
+{
+  "source": "Deribit",
+  "sourceUrl": "https://www.deribit.com",
+  "fetchedAt": 1798367474471,
+  "stale": false,
+  "venue": "deribit",
+  "underlying": "BTC",
+  "coin": "BTC",
+  "settle": "BTC",
+  "quote": "USD",
+  "indexPrice": 49827.36,
+  "openInterestAt": 1798338674471,
+  "expiries": [
+    {
+      "expiry": 1801209600000,
+      "days": 32.89,
+      "forward": 49964.19,
+      "atmIv": 57.79,
+      "call25Iv": 54.85,
+      "put25Iv": 62.64,
+      "riskReversal25": -7.79,
+      "butterfly25": 0.96,
+      "range1Sd": [42007, 59429],
+      "maxPain": 52000,
+      "callOpenInterest": 46151.2,
+      "putOpenInterest": 38160.8,
+      "volume24h": 273.6
+    }
+  ]
+}
+```
+
+- `atmIv` is the volatility at the forward, `call25Iv` and `put25Iv` that of the options with a delta of 0.25 and -0.25, each on a line between the nearest strikes, from options out of the money. `null` where the strikes don't reach. `riskReversal25` is call minus put, `butterfly25` their mean minus `atmIv`, `range1Sd` one standard deviation around the forward.
+- `maxPain` is the listed strike at which all open options of the expiry together pay the least, the lowest if several do; `null` if nothing is open.
+- `contracts` are arrays in the order of `columns`, sorted by expiry, strike, then calls before puts. `bidIv` and `askIv` are `null` where no volatility gives the price, as below what exercising would pay.
+- `volume24h` of an expiry is `null` when that of one of its contracts is not known.
+- `stale` is also true when only Binance's index is an old one.
+- `openInterestAt` is `null` when the open interest could not be read, and so are the figures made from it.
+
+#### `GET /v1/volatility/{coin}`
+
+For `BTC` and `ETH`: `history` has `[time, dvol, realized]` for each UTC day since 2021-03-24, oldest first, in yearly percent. `dvol` is the close of Deribit's volatility index, which looks 30 days ahead; the last day is still running. `realized` looks back: `√(365 / 30 × Σ r²) × 100` over the 30 daily log returns of the perpetual that end with the last closed day, `null` where one is missing. `days` (1 to 3,650) returns only the newest.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, also for an unknown venue; `404 UNDERLYING_NOT_FOUND`, also for a venue named in `SOURCES_OFF`; `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED` with `Retry-After`; volatility answers `503 SOURCE_OFF` when `SOURCES_OFF` names `deribit`.
+
 ### DEX pools
 
 A coin's largest pools on decentralized exchanges, from [GeckoTerminal](https://www.geckoterminal.com), with the coin's contracts from CoinGecko. **Show the source with a link beside the data**; both ask for it.
@@ -1917,17 +2032,6 @@ A coin's largest pools on decentralized exchanges, from [GeckoTerminal](https://
 }
 ```
 
-`total` counts the matches before `limit`.
-
-#### `GET /v1/hyperliquid/vaults`
-
-`period`, `order`, `search` and `limit` as above, `sort` by `tvl` (default), `apr`, `pnl` or `createdAt`, `minTvl`, and `closed=true` to add closed vaults. Rows have `address`, `name`, `leader`, `relationship` (`normal`, `parent` or `child`), `tvl`, `apr`, `pnl`, `createdAt` and `closed`. Children, such as the strategies of HLP, appear only when `search` finds them, because their money is part of the parent's `tvl`.
-
-#### `GET /v1/hyperliquid/names`
-
-Every name of an open vault or a wallet, about 4,500, as rows of `[address, name, kind]` with the kind `vault` or `wallet`. Names are cut at 40 characters. `fetchedAt` is the older of the two files'. If one of them cannot be had, the names of the other are the answer, with `stale: true`. No parameters.
-
-Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, and `503 SOURCE_OFF` if `SOURCES_OFF` names `hyperliquid`.
 - Sorted by `liquidityUsd`, largest first: what both sides of the pool are worth, not what can be traded at the price. These are top pools from the 20 busiest of each chain, never all of them, so they have no total.
 - `priceUsd` is what one coin costs, whichever side of the pool it is on. `multiplier` is how many coins one unit of the market is: 1000 for `kPEPE` and `1000PEPE`.
 - A pool counts only if its other token is a known dollar coin, or a wrapped or staked major (`src/dex_pools/contracts.rs`). GeckoTerminal's busiest SOL pools include some that claim a billion dollars of a token somebody made up. Pools of three tokens are left out, because the third is not named.
@@ -2001,9 +2105,9 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | Bybit | all accounts, since 2020-08-04; none for its contracts in USDC | none |
 | Bitfinex | none | spot pairs: `1h` and longer since 2021-02-22, `5m` and `15m` since 2016-11-06, 20 days a request |
 
-The others publish neither and answer `501`. A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
+The others publish neither and answer `501`. A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Those of Variational and TxFlow are read from the table the job `funding` of the [recorder](#recorder) fills, each with the interval the market had then; without that job they are empty and `stale`. Variational's swaps (`…-SWAP`) answer `501`: they pay at 17:00 New York time from Monday to Friday, and Ferris stores no payments of them. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
 
-A page whose last bucket has ended is kept for 24 hours, the newest one until its next bucket, 60 seconds at least; at most 2,000 pages in all. Each exchange gets at most a fifth of its published limit from this route. Binance's `/futures/data` shares the budget of the recorder, and Hyperliquid's requests count as background work in `HYPERLIQUID_WEIGHT`.
+A page whose last bucket has ended is kept for 24 hours, the newest one until its next bucket, 60 seconds at least, and only 60 seconds if it holds the running bucket; at most 2,000 pages in all. Each exchange gets at most a fifth of its published limit from this route. Binance's `/futures/data` shares the budget of the recorder, and Hyperliquid's requests are refused only while all of `HYPERLIQUID_WEIGHT` is spent. A refusal by Ferris's own limits is not kept: the next request tries again.
 
 Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVALID_EXCHANGE`, `501 UNSUPPORTED_FEATURE` with one sentence when neither the exchange nor the recorder will have it (also for an exchange named in `SOURCES_OFF`), `502 UPSTREAM_REQUEST_FAILED` and `UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, and `503 RECORDER_OFF` where only the recorder has it.
 
@@ -2027,6 +2131,7 @@ What every perpetual of an exchange paid, read from the table the job `funding` 
 - `paid…Percent` is the sum of the settled rates of the 7, 30 and 90 days up to the last settlement, in percent of the position. It is `null` when the market has less than the window, when settlements are missing in it, and when the last one is overdue.
 - `percentile90d` is the share of the last 90 days' settlements at or below the last one, each restated per year first, because intervals change. `null` with less than 14 days.
 - `by` is `venue` where the exchange publishes what was settled. Hyperliquid and Lighter settle every hour and are asked once a day: the hours since then are the rate the recorder saw just before each full hour, until the exchange's own take their place. `by` is `recorder` for Bitfinex, Nado, Variational and TxFlow, whose settlements are all such rates.
+- `note` says what is left out, or is `null`: Variational's swaps pay by a calendar, and their rows are `null`.
 - `since` is the oldest settlement held of any market: for `recorder`, the first one after recording began. `complete` is false until every market's 90 days have been fetched. `fetchedAt` is when the exchange, or the recorder, was last read. `stale` is true when every market's last settlement is overdue.
 
 #### `GET /v1/funding-grid/{exchange}`
@@ -2048,6 +2153,25 @@ The mean settled rate of every perpetual per day or per 8 hours, in percent a ye
 ```
 
 A bucket holds the settlements from its start until the next one's, so the settlement of 00:00 belongs to the day that begins then. `null` where there was none. Both routes answer `422 INVALID_EXCHANGE`, `400 VALIDATION_ERROR`, `503 RECORDER_OFF` and `503 SOURCE_OFF`.
+
+### Sectors
+
+`GET /v1/sectors?exchange=bybit`
+
+```json
+{
+  "exchange": "bybit", "listVersion": 2873410125, "fetchedAt": 1798344466107, "stale": false,
+  "sectors": [{"id": "layer1", "name": "Layer 1"}, {"id": "defi", "name": "DeFi"},
+    {"id": "ai", "name": "AI"}, {"id": "stocks", "name": "Stocks"}],
+  "markets": {"[\"bybit\",\"perp\",\"linear\",null,\"CVXSTOCKUSDT\"]": "stocks"}
+}
+```
+
+- `assetClass` decides first: `stock` and `preIpo` are in `stocks`, and only a `crypto` market is looked up by its coin in `src/data/coins.json`, where `sector` is kept by hand. Every other market is absent.
+- The markets are the active ones of the catalog without `params`, on Binance also those of COIN-M. Kept for 6 hours, Hyperliquid's for one.
+- `listVersion` is a number that changes with every edit of the table.
+- While Hyperliquid's categories cannot be read and none are known, its builder markets are absent, `stale` is `true`, and the next try is a minute later.
+- Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `502` when the catalog cannot be read.
 
 ### Recorder
 
@@ -2078,10 +2202,13 @@ A day's file also holds what other modules keep of that day and cannot fetch aga
 | Nado | since 17 November 2025, 5 min | index price | 60, for 4 markets each |
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
-Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+Each value stands at the time it was true. When a longer interval than a minute is read, one from before recording is the end of the bucket before its mark, as it is in the exchange's own history. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
 
 **Binance's long/short ratios** (job `ratios`). Binance drops them after 30 days, so each of the three series of every contract is fetched once a day, at 5 minutes, into the table `long_short`. The first start takes the 30 days there are: about 45,000 requests at 40 a minute, 19 hours, the oldest days of all markets first. It waits while the job `past` fetches from Binance, because both have the same limit. What an answer lacks is asked for once more a day later. A server that was down for less than 30 days misses nothing.
-**Settled funding** (job `funding`). Nine exchanges publish what perpetuals paid. A task for each fetches 90 days of every one, the most traded first and the last weeks of all before anything older, and then each settlement a few minutes after it, Hyperliquid's and Lighter's once a day. Binance USD-M and Aster answer for all markets at once. The requests share the budgets of `/v1/market-history` and go after its users', Hyperliquid's first fill within 240 weight a minute: it takes about 6 hours for 391 markets, the others up to two. A restart goes on where it stopped. A few minutes after every full hour the job also notes the rate the rounds saw in the ten minutes before, for Hyperliquid, Lighter, Bitfinex, Nado, Variational and TxFlow.
+
+**Daily closes** (job `closes`). 1,000 daily closes of every dollar perpetual of a coin on Binance USD-M, Bybit and Hyperliquid itself, for the series `market.breadth-…`; and for each exchange somebody asked `GET /v1/correlations` about in the last 7 days, 366 of its 150 most traded perpetuals, which go first. All fetched through `fetchOHLCV`: once, and from then on the new day at 00:10 UTC. New listings are looked for every hour. One request at a time and at most 5 a second: Binance 96 a minute for 1,000 closes each (a fifth of its limit, about 9 minutes for all), Bitfinex 6 a minute, Lighter 12, Nado and Phoenix 24, TxFlow 60, Apex 120, Extended 200. Hyperliquid's come out of what its weight leaves for one-time loads, about 19 minutes for 150 markets of 366 closes and 90 for all of 1,000. The backups leave them out.
+
+**Settled funding** (job `funding`). Nine exchanges publish what perpetuals paid. A task for each fetches 90 days of every one, the most traded first and the last weeks of all before anything older, and then each settlement a few minutes after it, Hyperliquid's and Lighter's once a day. Binance USD-M and Aster answer for all markets at once. The requests share the budgets of `/v1/market-history` and go after its users', Hyperliquid's first fill within 240 weight a minute: it takes about 6 hours for 391 markets, the others up to two. A restart goes on where it stopped. A few minutes after every full hour the job also notes the rate the rounds saw in the ten minutes before, for Hyperliquid, Lighter, Bitfinex, Nado, Variational and TxFlow. How often markets of the last two settle changes, so they are asked five minutes before the hour. A settlement whose interval was not known within the hour before it, nor the same before and after it, is left out.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
@@ -2148,16 +2275,6 @@ What is far from a market's own last 30 days now. Worked out once a minute.
 |---|---|
 | `minTimes` | Only what is at least this many times the usual large move away, 2 to 100. Default 2. |
 | `limit` | 1 to 500 rows, the furthest first. Default 200. |
-#### `GET /v1/recorder/oi-profile`
-
-How much of a market's open interest was added and removed at each price. Worked out from the stored minutes, at most once a minute for the same question.
-
-| Parameter | Meaning |
-|---|---|
-| `marketId` | Required. |
-| `from` | ms, required. |
-| `to` | ms, exclusive, at most 366 days after `from`. Absent: now, and then an older `from` becomes 366 days ago. |
-| `rows` | How many price ranges, 20 to 120, default 60. |
 
 ```json
 {
@@ -2175,6 +2292,21 @@ How much of a market's open interest was added and removed at each price. Worked
 - `usual` is the median of the last 720 full hours, `usualLarge` how far from it 95 of 100 of them stay: at least 1%, 0.5%, 5 points a year and 25%. `times` is |`value` − `usual`| ÷ `usualLarge`.
 - `since` stands until the measure falls under 1.5 times, or has had no value for an hour. A restart finds it again in the recorded minutes.
 - Only markets with over $1M of open interest are looked at. A measure counts once 168 hours of it are known, those from the exchange's own past included, so open interest can be there days before price. `learning` counts the markets that have no such measure yet, `historyDays` is the most any market has of one, at most 30.
+
+#### `GET /v1/recorder/oi-profile`
+
+How much of a market's open interest was added and removed at each price. Worked out from the stored minutes, at most once a minute for the same question.
+
+| Parameter | Meaning |
+|---|---|
+| `marketId` | Required. |
+| `from` | ms, required. |
+| `to` | ms, exclusive, at most 366 days after `from`. Absent: now, and then an older `from` becomes 366 days ago. |
+| `rows` | How many price ranges, 20 to 120, default 60. |
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
   "marketId": "[\"binance\",\"perp\",\"linear\",null,\"BTCUSDT\"]", "coin": "BTC",
   "from": 1797735600000, "to": 1798340400000, "coveredFrom": 1797735600000,
   "skippedSteps": 3, "net": 1240.5,
@@ -2204,6 +2336,32 @@ How much of a market's open interest was added and removed at each price. Worked
 - `closedAt` is the last regular close of the New York Stock Exchange: 16:00 there, 13:00 on short days. Closed and short days are a table in `src/us_close.rs`, copied from the [NYSE's calendar](https://www.nyse.com/markets/hours-calendars). It covers 2026 to 2029: add a year before its January.
 - `price` is the market's mark price of the recorded minute nearest to the close, at most 10 minutes away. Markets without one are left out.
 - `closedAt` is `null`, and `prices` empty, when nothing was recorded around the close or the table does not cover the year. `nextCloseAt` is `null` where the table ends.
+
+#### `GET /v1/correlations`
+
+How much an exchange's 150 most traded perpetuals moved like one of its markets. A request asks no exchange and waits for none; it makes the job `closes` load what is missing, the asked market first.
+
+| Parameter | Meaning |
+|---|---|
+| `exchange` | Required. |
+| `market` | Required: the `marketId` of a recorded perpetual or dated future. |
+| `days` | 30 to 365, default 90. |
+
+```json
+{
+  "exchange": "bybit", "days": 90, "through": 1798243200000, "loaded": 150, "of": 150,
+  "market": {"marketId": "[\"bybit\",\"perp\",\"linear\",null,\"BTCUSDT\"]", "symbol": "BTC/USDT", "base": "BTC"},
+  "rows": [
+    {"marketId": "[\"bybit\",\"perp\",\"linear\",null,\"ETHUSDT\"]", "symbol": "ETH/USDT", "base": "ETH",
+     "correlation": 0.87, "beta": 1.31, "samples": 90}
+  ]
+}
+```
+
+- `correlation` is Pearson's, of the daily returns ln(close / close the day before), matched by day. `beta` says how many percent the row's market moved when the asked one moved 1%. Both are `null` with fewer than 20 shared days, which `samples` counts.
+- `through` is the start of the newest day used, never the running one; `null` until the asked market has a close.
+- Of the `of` markets, the asked one included, `loaded` have all their days or were refused by the exchange, which is asked again an hour later. While `loaded` is smaller, ask again after 15 seconds. The 150 are chosen once a day.
+- Errors: `400 VALIDATION_ERROR` and `BAD_SYMBOL` (a market never recorded), `422 INVALID_EXCHANGE`, `501 UNSUPPORTED_FEATURE` for an exchange without candles or switched off, `503 RECORDER_OFF`.
 
 #### `GET /v1/liquidations`
 
@@ -2360,7 +2518,35 @@ Positions opened, added to, reduced, closed or flipped, newest first: `market`, 
 - It happened between `after` and `before`, two readings of the account. Where changes come from trades both are the trade's time.
 - Changes of one wallet and market within 10 minutes are one. The last 5,000 are kept, for 24 hours.
 
+#### `GET /v1/hyperliquid/twaps`
+
+Every large TWAP running on Hyperliquid's main exchange and on `xyz`, whoever's it is, the one with the most dollars left first. It runs with the census.
+
+| Parameter | Meaning |
+|---|---|
+| `minNotional` | Only TWAPs that trade at least this much in all, in dollars. Default 0. |
+| `limit` | 1 to 500, default 200. |
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798368986091, "stale": false, "watchingSince": 1798368797554,
+  "twaps": [
+    {"id": 3273391, "address": "0xd7a46fef2cc321fdd9959dfabb58e92ae2085a06", "coin": "ETH", "side": "buy",
+     "size": 300.0, "filledSize": 153.4303, "averagePrice": 1594.71, "notional": 477600.0,
+     "reduceOnly": false, "randomize": false,
+     "startedAt": 1798361609532, "endsAt": 1798376009532, "lastSliceAt": 1798368962098}
+  ]
+}
+```
+
+- Hyperliquid has no list of them. Each slice trades in public with the wallet's address, and a wallet whose slices of one market reach $1,000 within five minutes is asked what it runs. A smaller TWAP is listed only if its wallet has a larger one too.
+- `size` and `filledSize` are in the coin, `notional` is `size` at the last price. `filledSize` and `averagePrice` are `null` until they were read: at once on the main exchange, while on `xyz` thousands of slices may have to be added up first, which can take minutes. Of two alike of one wallet they are up to five minutes old.
+- `watchingSince` is since when the trades are read, interruptions of under ten minutes not counted. `stale` is true while the socket is down.
+- It takes at most 240 of Hyperliquid's request weight a minute, beside the census's 230. A TWAP leaves the list when Hyperliquid no longer has it: it is asked when time is up, everything is filled, or no slice came for three minutes.
+
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 CENSUS_OFF`, `503 SOURCE_OFF` if `SOURCES_OFF` names the exchange.
+
 ### Events
 
 What is dated: US economic releases, the Fed's meetings, networks' upgrades, votes, large mints and burns of stablecoins. Ferris reads every source on its own timer, also with nobody connected, so this needs `EVENTS=1`. With `RECORDER_PATH` the events are kept in the recorder's database and outlive a restart; without it the sources fill the list again.
@@ -2479,8 +2665,8 @@ Defaults:
 - `PORT` (default: `8787`)
 - `HYPERLIQUID_BASE_URL` (default: `https://api.hyperliquid.xyz`)
 - `HYPERLIQUID_CATALOG_TTL_MS` (default: `300000`; how old loaded Hyperliquid market metadata gets before a request refreshes it in the background. For every other venue this is 30 seconds)
-- `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder with `builder_fills`, the daily files behind `/v1/hyperliquid/apps`)
-- `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute above which this process sends no background requests to Hyperliquid, 1 to 1200. Hyperliquid allows 1,200 per IP address)
+- `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder of the files `leaderboard` and `vaults`, and of `builder_fills`, the daily files behind `/v1/hyperliquid/apps`)
+- `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute this process may spend at Hyperliquid, 1 to 1200. Background requests stop at 70% of it. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
 - `SOLANA_RPC_URL` (default: `https://api.mainnet-beta.solana.com`; asked only with `CENSUS_STATE_PATH`); see [Census](#census)
 - `CENSUS_STATE_PATH`, `CENSUS_READ` (default: unset, no census is taken); see [Census](#census). Like `RECORDER_PATH`, the first keeps the socket of Hyperliquid's perpetuals open without viewers
@@ -2506,35 +2692,38 @@ Defaults:
 - `TXFLOW_WS_URL` (default: the network's `wss://…/ws`)
 - `TXFLOW_API_WS_URL` (default: the network's `wss://…/api-ws`)
 - `TXFLOW_NETWORK` (`mainnet` | `testnet`; derived from the API host, required for custom hosts; mixed-network URLs fail at startup)
+- `VARIATIONAL_METADATA_URL` (default: `https://omni-client-api.prod.ap-northeast-1.variational.io/metadata/v2/stats`; the whole address, path included)
 - `DEFILLAMA_BASE_URL` (default: `https://api.llama.fi`; root of DefiLlama's TVL API. A paid plan uses `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths)
 - `DEFILLAMA_STABLECOINS_BASE_URL` (default: `https://stablecoins.llama.fi`; on a paid plan `https://pro-api.llama.fi/{KEY}/stablecoins`)
 - `DEFILLAMA_YIELDS_BASE_URL` (default: `https://yields.llama.fi`; on a paid plan `https://pro-api.llama.fi/{KEY}/yields`)
 - `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list, each protocol's TVL and the chains are reused before DefiLlama is asked again)
+- `ETHOS_BASE_URL` (default: `https://api.ethos.network/api/v2`)
+- `ETHOS_CLIENT_NAME` (default: `ferris-market-data-backend@<version>`; sent as `X-Ethos-Client`, which gives this server a rate limit of its own)
+- `ETHOS_REQUESTS_PER_MINUTE` (default: `120`; upstream budget across all `/v1/ethos` routes)
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
-- `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder of the files `leaderboard` and `vaults`)
 - `TREASURY_BASE_URL` (default: `https://home.treasury.gov`; the US Treasury's yield curves, for the `us.yield.*`, `us.real-yield.*`, `us.spread.*` and `us.breakeven.10y` series of `/v1/series`)
 - `NEWYORKFED_BASE_URL` (default: `https://markets.newyorkfed.org`), `FISCALDATA_BASE_URL` (default: `https://api.fiscaldata.treasury.gov/services/api/fiscal_service`) and `FEDERALRESERVE_BASE_URL` (default: `https://www.federalreserve.gov`): the Fed's rates and reverse repo, the Treasury's account, and the Fed's balance sheet and broad dollar index, for the other `us.*` series of `/v1/series`
 - `CFTC_BASE_URL` (default: `https://publicreporting.cftc.gov`; who holds CME's bitcoin and ether futures, for the `asset.btc.cme-*` and `asset.eth.cme-*` series of `/v1/series`)
+- `DERIBIT_BASE_URL` (default: `https://www.deribit.com/api/v2`; options and volatility. Those of Bybit use `BYBIT_BASE_URL`, those of Binance `https://eapi.binance.com` unless `BINANCE_BASE_URL` names a gateway)
 - `GECKOTERMINAL_BASE_URL` (default: `https://api.geckoterminal.com/api/v2`)
 - `GECKOTERMINAL_CACHE_TTL_SECONDS` (default: `300`; how long a chain's DEX pools are reused)
 - `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; the contracts behind the DEX pools, market caps and exchange volumes in `/v1/series`)
-- `FERRIS_CONTACT_EMAIL` (default: unset; whom the SEC can write to, which it asks of everybody who reads its filings. Without it the `asset.mstr.*` and `asset.bmnr.*` series of `/v1/series` end with `src/data/treasury_companies.csv`), `SEC_DATA_BASE_URL` (default: `https://data.sec.gov`) and `SEC_BASE_URL` (default: `https://www.sec.gov`)
+- `SEC_DATA_BASE_URL` (default: `https://data.sec.gov`) and `SEC_BASE_URL` (default: `https://www.sec.gov`): the filings behind the `asset.mstr.*` and `asset.bmnr.*` series of `/v1/series`, and from the second the SEC's press releases
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
-- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views. The Bureau of Labor Statistics refuses some addresses without it, and the SEC's press releases are only read with it)
+- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views. So does the SEC of everybody who reads its filings: without it the `asset.mstr.*` and `asset.bmnr.*` series end with `src/data/treasury_companies.csv`, and its press releases are not read. The Bureau of Labor Statistics refuses some addresses without it)
 - `WIKIMEDIA_BASE_URL` (default: `https://wikimedia.org/api/rest_v1`; daily views of coins' Wikipedia articles)
 - `HACKER_NEWS_BASE_URL` (default: `https://hn.algolia.com/api/v1`; stories a week about BTC and ETH)
 - `ETHBEAT_BASE_URL` (default: `https://api.ethbeat.org/v1`; value secured by layer 2s and their transactions in `/v1/series`)
 - `EVENTS` (default: unset; `1` reads the sources of [events](#events) and the [status of exchanges](#get-v1exchange-status))
 - `NOTICES_OFF` (default: empty; exchanges whose notices are left out of the events, by id and separated by commas, such as `bybit,kucoin`)
-- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL`, `SEC_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`, `https://www.sec.gov`)
+- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`; the sources of [events](#events))
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
-- `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; market caps in `/v1/series`)
 - `UPBIT_BASE_URL` (default: `https://api.upbit.com/v1`) and `FRANKFURTER_BASE_URL` (default: `https://api.frankfurter.dev/v1`): the Korea premium in `/v1/series`
 - `COINBASE_BASE_URL` (default: `https://api.exchange.coinbase.com`; the Coinbase premium in `/v1/series`)
 - `EXPLORE21_KEY` (default: unset; a [free key](https://charts.explore21.com/data/key) for what bitcoin's holders paid. Without one the series of `/v1/series` have the days until 2026-12-26, which come with the program, and the newest one) and `EXPLORE21_BASE_URL` (default: `https://data.explore21.com/v1`)

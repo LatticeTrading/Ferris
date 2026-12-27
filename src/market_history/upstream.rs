@@ -1,8 +1,8 @@
 //! Requests to the exchanges, apart from those for charts and books: a client
 //! of their own, and for each limit of an exchange a budget of at most a fifth
 //! of it. The exceptions share a budget with other parts of Ferris: Binance's
-//! `/futures/data`, and Hyperliquid's weight, where these requests count as
-//! background work.
+//! `/futures/data`, and Hyperliquid's weight, of which nobody's requests leave a
+//! part to the users'.
 
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -170,12 +170,14 @@ impl Upstream {
             Pace::User => budget.user().map_err(|wait| HistoryError::RateLimited {
                 exchange: name,
                 retry_after: Some(wait),
+                ours: true,
             })?,
             Pace::Background | Pace::Once => budget.background().await,
         }
         let refused = |retry_after| HistoryError::RateLimited {
             exchange: name,
             retry_after: Some(budget.refused(retry_after)),
+            ours: false,
         };
         let (status, wait, text) = self.send(name, request).await?;
         if is_refusal(status, &text) {
@@ -202,7 +204,7 @@ impl Upstream {
         let budget = hyperliquid::budget();
         loop {
             let spent = match self.pace {
-                Pace::User => budget.ask("marketHistory", weight),
+                Pace::User => budget.ask_for_viewer("marketHistory", weight),
                 Pace::Background => budget.ask("funding", weight),
                 Pace::Once => budget.ask_once("funding", weight),
             };
@@ -218,6 +220,7 @@ impl Upstream {
                     return Err(HistoryError::RateLimited {
                         exchange: NAME,
                         retry_after,
+                        ours: true,
                     })
                 }
                 (
@@ -235,6 +238,7 @@ impl Upstream {
             return Err(HistoryError::RateLimited {
                 exchange: NAME,
                 retry_after,
+                ours: false,
             });
         }
         parse(NAME, status, &text)

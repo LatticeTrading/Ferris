@@ -134,7 +134,8 @@ const COMMON: &str = "MSTR Stock";
 const PREFERRED_MILLIONS: f64 = 100.0 / 1e6;
 
 /// Strategy's Monday report: shares sold and bought back, bitcoin, dollars.
-/// Shares are told as changes, so the report has to follow `last` without a gap.
+/// Shares are told as changes: when it does not follow `last` without a gap,
+/// those of the time between are missing from then on.
 pub(super) fn strategy(text: &str, last: &State) -> Report {
     if !text.contains("BTC Update") {
         return Report::Other;
@@ -145,9 +146,11 @@ pub(super) fn strategy(text: &str, last: &State) -> Report {
     if to <= last.date {
         return Report::Other;
     }
-    if last.date.checked_add_days(Days::new(1)) != Some(from) {
-        return Report::Unreadable("it does not follow the last one");
+    if from <= last.date {
+        // Its changes are partly counted already.
+        return Report::Unreadable("it begins before the last one ended");
     }
+    let follows = last.date.checked_add_days(Days::new(1)) == Some(from);
     let cells: Vec<&str> = text.split('|').map(str::trim).collect();
 
     // In which direction the shares of the table at hand went.
@@ -222,6 +225,7 @@ pub(super) fn strategy(text: &str, last: &State) -> Report {
             .preferred
             .map(|millions| millions + preferred * PREFERRED_MILLIONS),
         cash: Some(cash),
+        lacks_changes: last.lacks_changes || !follows,
         ..last.clone()
     })
 }

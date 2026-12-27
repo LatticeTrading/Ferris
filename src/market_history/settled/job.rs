@@ -15,7 +15,10 @@ use std::{
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-use super::{interval_of, write_own, write_samples, Fill, Rate, Sample, KEPT, SCHEMA};
+use super::{
+    drop_guesses, interval_at, interval_of, stretches, write_own, write_samples, write_stretches,
+    Fill, Rate, Sample, Stretch, KEPT, SCHEMA,
+};
 use crate::{
     exchanges::traits::MarketDataExchange,
     market_history::{
@@ -59,6 +62,10 @@ pub(super) const SAMPLED: [&str; 6] = [
     "txflow",
 ];
 
+/// Of these, the markets settle at paces of their own, which change and which
+/// only the running statistics say.
+const LEARNED: [&str; 2] = ["variational", "txflow"];
+
 /// Beyond what is shown: the settlement before the first gives its interval.
 const FIRST_FILL: i64 = KEPT + DAY;
 /// A window of settlements without one, and a market has nothing older.
@@ -78,6 +85,10 @@ const FAILURES: u32 = 5;
 const MANY: usize = 20;
 /// After the hour: a recorder that is followed is a minute behind.
 const SAMPLED_AFTER: i64 = 3 * MINUTE;
+/// Intervals are learned so long before the hour: after it they may be new ones.
+const LEARNED_BEFORE: i64 = 5 * MINUTE;
+/// Until an exchange that did not say them is asked again after the hour.
+const LEARN_AGAIN: i64 = 5 * MINUTE;
 const STATISTICS_TIMEOUT: Duration = Duration::from_secs(50);
 
 /// The running job. [`Settlements::stop`] it before the recorder.
@@ -105,7 +116,7 @@ impl Settlements {
                         history: history.clone(),
                         store,
                         exchanges: SAMPLED.iter().filter(is_wanted).copied().collect(),
-                        intervals: HashMap::new(),
+                        learned_at: HashMap::new(),
                     };
                     tasks.push(tokio::spawn(sampler.run()));
                 }
@@ -136,6 +147,13 @@ pub(super) async fn open(recorder: &Recorder) -> Result<Store, StoreError> {
     };
     store.keep("funding_settled", daily).await?;
     store.keep("funding_sampled", Keep::Whole).await?;
+    store.keep("funding_interval", Keep::Whole).await?;
+    let learned = LEARNED.iter().flat_map(|it| recorder.markets_since(it, 0));
+    let learned: Vec<u32> = learned.map(|market| market.id).collect();
+    let dropped = store.write(move |db| drop_guesses(db, &learned)).await?;
+    if dropped > 0 {
+        tracing::info!(dropped, "dropped settlements whose interval nobody knew");
+    }
     Ok(store)
 }
 
@@ -614,31 +632,72 @@ struct Sampler {
     history: MarketHistory,
     store: Store,
     exchanges: Vec<&'static str>,
-    /// The last that Variational and TxFlow said, by market id, ms.
-    intervals: HashMap<String, i64>,
+    /// When each of [`LEARNED`] last said how often its markets settle, ms.
+    learned_at: HashMap<&'static str, i64>,
+}
+
+/// When the sampler has something to do again: a settlement to sample, or
+/// intervals to learn before the next one, which were learned at `learned_at`.
+fn next_look(now: i64, learned_at: Option<i64>) -> i64 {
+    let sample = floor(now - SAMPLED_AFTER, HOUR) + HOUR + SAMPLED_AFTER;
+    let learn = floor(now, HOUR) + HOUR - LEARNED_BEFORE;
+    let learn = match learned_at {
+        Some(at) if at >= learn => learn + HOUR,
+        // Refused just now: once more before the hour is over.
+        _ => learn.max(now + MINUTE),
+    };
+    sample.min(learn)
 }
 
 impl Sampler {
     async fn run(mut self) {
         loop {
+            let learned = self.learned();
+            for exchange in &learned {
+                let is_near = floor(now(), HOUR) + HOUR - now() <= LEARNED_BEFORE;
+                let at = self.learned_at.get(exchange).copied().unwrap_or(0);
+                if is_near && now() - at > LEARNED_BEFORE {
+                    self.learn(exchange).await;
+                }
+            }
             // What it has yet to bring would count as missing.
             if self.history.inner.recorder.is_behind(now()) {
                 sleep_ms(MINUTE).await;
                 continue;
             }
+            let mut is_done = true;
             for exchange in self.exchanges.clone() {
-                if let Err(error) = self.sample(exchange, now()).await {
-                    tracing::error!(exchange, %error, "no rates at the last settlement");
+                match self.sample(exchange, now()).await {
+                    Ok(done) => is_done &= done,
+                    Err(error) => {
+                        tracing::error!(exchange, %error, "no rates at the last settlement")
+                    }
                 }
             }
-            let next = floor(now() - SAMPLED_AFTER, HOUR) + HOUR + SAMPLED_AFTER;
-            sleep_ms((next - now()).max(MINUTE)).await;
+            let now = now();
+            let looks = learned
+                .iter()
+                .map(|exchange| next_look(now, self.learned_at.get(exchange).copied()));
+            let mut next = looks
+                .min()
+                .unwrap_or_else(|| next_look(now, Some(now + HOUR)));
+            if !is_done {
+                next = next.min(now + LEARN_AGAIN);
+            }
+            sleep_ms((next - now).max(1_000)).await;
         }
     }
 
-    async fn sample(&mut self, exchange: &'static str, now: i64) -> Result<(), StoreError> {
-        let recorder = &self.history.inner.recorder;
-        let last = floor(now - SAMPLED_AFTER, HOUR);
+    fn learned(&self) -> Vec<&'static str> {
+        let wanted = LEARNED.iter().filter(|it| self.exchanges.contains(it));
+        wanted.copied().collect()
+    }
+
+    /// `false` if some settlements have to wait until the exchange says how
+    /// often its markets settle.
+    async fn sample(&mut self, exchange: &'static str, now: i64) -> Result<bool, StoreError> {
+        let recorder = self.history.inner.recorder.clone();
+        let mut last = floor(now - SAMPLED_AFTER, HOUR);
         let looked: Vec<i64> = self
             .store
             .read(move |db| {
@@ -653,16 +712,25 @@ impl Sampler {
                 let markets = recorder.markets_since(exchange, 0);
                 match markets.iter().map(|market| market.first_seen).min() {
                     Some(first) => floor(first, HOUR),
-                    None => return Ok(()),
+                    None => return Ok(true),
                 }
             }
         };
         let mut since = since.max(floor(now - KEPT, HOUR));
         if since >= last {
-            return Ok(());
+            return Ok(true);
         }
-        if matches!(exchange, "variational" | "txflow") {
-            self.learn_intervals(exchange).await;
+        let mut is_done = true;
+        let mut stretches = HashMap::new();
+        if LEARNED.contains(&exchange) {
+            stretches = self.stretches(exchange).await?;
+            if told_until(&stretches) < last {
+                self.learn(exchange).await;
+                stretches = self.stretches(exchange).await?;
+            }
+            // Later ones are not given up: the next answer may tell.
+            is_done = told_until(&stretches) >= last;
+            last = last.min(told_until(&stretches));
         }
         while since < last {
             let until = (since + DAY).min(last);
@@ -671,59 +739,92 @@ impl Sampler {
                 until,
                 step: NEAR,
             };
-            let histories = self
-                .history
-                .inner
-                .recorder
+            let histories = recorder
                 .exchange_history(exchange, Field::Funding, span)
                 .await?;
             let mut samples = Vec::new();
             for history in histories {
-                let ids = &history.market.identity;
-                let every = match exchange {
+                if history.market.identity.market_type != UnifiedMarketType::Perp {
+                    continue;
+                }
+                let market = history.market.id;
+                let every = |time| match exchange {
                     "bitfinex" => Some(BITFINEX_EVERY),
-                    "variational" | "txflow" => self.intervals.get(&ids.market_id).copied(),
+                    "variational" | "txflow" => interval_at(stretches.get(&market)?, time),
                     _ => Some(HOUR),
                 };
-                let Some(every) = every.filter(|_| ids.market_type == UnifiedMarketType::Perp)
-                else {
-                    continue;
-                };
-                samples.extend(
-                    history
-                        .points
-                        .iter()
-                        .map(|point| (point.time + NEAR, point.value))
-                        .filter(|(time, _)| time % every == 0)
-                        .map(|(time, a_year)| Sample {
-                            market: history.market.id,
-                            time,
-                            rate: tidy(six_digits(a_year) * every as f64 / YEAR as f64),
-                            interval: every,
-                        }),
-                );
+                samples.extend(history.points.iter().filter_map(|point| {
+                    let time = point.time + NEAR;
+                    let interval = every(time).filter(|every| time % every == 0)?;
+                    let rate = six_digits(point.value) * interval as f64 / YEAR as f64;
+                    Some(Sample {
+                        market,
+                        time,
+                        rate: tidy(rate),
+                        interval,
+                    })
+                }));
             }
             self.store
                 .write(move |db| write_samples(db, exchange, until, &samples))
                 .await?;
             since = until;
         }
-        Ok(())
+        Ok(is_done)
     }
 
-    /// Markets settle at different paces there. One that is not named keeps
-    /// what was known of it.
-    async fn learn_intervals(&mut self, exchange: &str) {
+    /// What is known of how often each market settled.
+    async fn stretches(&self, exchange: &str) -> Result<HashMap<u32, Vec<Stretch>>, StoreError> {
+        let markets = self.history.inner.recorder.markets_since(exchange, 0);
+        self.store
+            .read(move |db| {
+                let of = |id| Ok((id, stretches(db, id)?));
+                markets.iter().map(|market| of(market.id)).collect()
+            })
+            .await
+    }
+
+    /// Asks how often markets settle now, and notes it.
+    async fn learn(&mut self, exchange: &'static str) {
         let Some(adapter) = self.history.inner.registry.get(exchange) else {
             return;
         };
-        match intervals(&*adapter).await {
-            Ok(intervals) => self.intervals.extend(intervals),
+        let said = match intervals(&*adapter).await {
+            Ok(said) => said,
             Err(error) => {
-                tracing::warn!(exchange, error, "how often markets settle is not known")
+                tracing::warn!(exchange, error, "how often markets settle is not known");
+                return;
             }
+        };
+        // Not before the answer: it may be of the time after a settlement.
+        let at = now();
+        let recorder = &self.history.inner.recorder;
+        let said: Vec<_> = said
+            .iter()
+            .filter_map(|(market_id, every)| Some((recorder.market(market_id)?.id, *every)))
+            .collect();
+        match self
+            .store
+            .write(move |db| write_stretches(db, at, &said))
+            .await
+        {
+            Ok(()) => {
+                self.learned_at.insert(exchange, at);
+            }
+            Err(error) => tracing::error!(exchange, %error, "how often markets settle is lost"),
         }
     }
+}
+
+/// The last settlement that [`interval_at`] will say the same of whatever the
+/// exchange answers from now on, ms.
+fn told_until(stretches: &HashMap<u32, Vec<Stretch>>) -> i64 {
+    let last = stretches
+        .values()
+        .flatten()
+        .map(|stretch| stretch.last)
+        .max();
+    last.map_or(0, |last| floor(last + HOUR, HOUR))
 }
 
 async fn intervals(exchange: &dyn MarketDataExchange) -> Result<BTreeMap<String, i64>, String> {
@@ -748,7 +849,11 @@ async fn intervals(exchange: &dyn MarketDataExchange) -> Result<BTreeMap<String,
                 return None;
             };
             let every = funding.payment_interval_ms? as i64;
-            let id = row.market.identity.as_ref()?.market_id.clone();
+            let ids = row.market.identity.as_ref()?;
+            if funding::has_calendar(&row.market.exchange, &ids.exchange_market_id) {
+                return None;
+            }
+            let id = ids.market_id.clone();
             (every >= HOUR && every <= DAY && every % HOUR == 0).then_some((id, every))
         })
         .collect())

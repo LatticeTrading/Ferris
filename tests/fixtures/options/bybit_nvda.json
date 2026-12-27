@@ -1,0 +1,13 @@
+{"retCode":0,
+"retMsg":"SUCCESS",
+"result":{"category":"option",
+"list":[
+{"symbol":"NVDA-29JAN27-147.5-C-USDT","bid1Price":"4.9","bid1Iv":"0.381","ask1Price":"5.92","ask1Iv":"0.4406","markPrice":"5.62631199","markIv":"0.4236","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"68","volume24h":"0","delta":"0.44119732","gamma":"0.02144223","vega":"0.1714538","theta":"-0.1085718"},
+{"symbol":"NVDA-29JAN27-145-P-USDT","bid1Price":"8.67","bid1Iv":"0.455","ask1Price":"9.82","ask1Iv":"0.5213","markPrice":"8.19599397","markIv":"0.4277","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"0","volume24h":"0","delta":"-0.50527118","gamma":"0.02146719","vega":"0.17332506","theta":"-0.11082568"},
+{"symbol":"NVDA-29JAN27-145-C-USDT","bid1Price":"5.85","bid1Iv":"0.3762","ask1Price":"7.88","ask1Iv":"0.4934","markPrice":"6.74037431","markIv":"0.4277","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"77","volume24h":"10","delta":"0.49472883","gamma":"0.02146719","vega":"0.17332506","theta":"-0.11082568"},
+{"symbol":"NVDA-29JAN27-147.5-P-USDT","bid1Price":"10.17","bid1Iv":"0.4577","ask1Price":"11.36","ask1Iv":"0.5268","markPrice":"9.58193165","markIv":"0.4236","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"0","volume24h":"0","delta":"-0.55880269","gamma":"0.02144223","vega":"0.1714538","theta":"-0.1085718"},
+{"symbol":"NVDA-29JAN27-142.5-C-USDT","bid1Price":"6.94","bid1Iv":"0.371","ask1Price":"8.07","ask1Iv":"0.4366","markPrice":"8.37284482","markIv":"0.4543","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"79","volume24h":"0","delta":"0.5484943","gamma":"0.02006208","vega":"0.17205796","theta":"-0.11686016"},
+{"symbol":"NVDA-29JAN27-140-P-USDT","bid1Price":"6.11","bid1Iv":"0.4532","ask1Price":"7.13","ask1Iv":"0.5138","markPrice":"6.12862963","markIv":"0.4544","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"5","volume24h":"0","delta":"-0.40108139","gamma":"0.01958236","vega":"0.16798399","theta":"-0.11412045"},
+{"symbol":"NVDA-29JAN27-140-C-USDT","bid1Price":"8.16","bid1Iv":"0.3639","ask1Price":"9.36","ask1Iv":"0.4357","markPrice":"9.67300997","markIv":"0.4544","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"70","volume24h":"0","delta":"0.59891862","gamma":"0.01958236","vega":"0.16798399","theta":"-0.11412045"},
+{"symbol":"NVDA-29JAN27-142.5-P-USDT","bid1Price":"7.31","bid1Iv":"0.4531","ask1Price":"8.41","ask1Iv":"0.5171","markPrice":"7.32846448","markIv":"0.4543","indexPrice":"141.86527689","underlyingPrice":"143.54420638","openInterest":"0","volume24h":"0","delta":"-0.45150571","gamma":"0.02006208","vega":"0.17205796","theta":"-0.11686016"}
+]}}

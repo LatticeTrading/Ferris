@@ -55,6 +55,7 @@ pub(super) fn feed(metric: HistoryMetric, market: &Market, step: i64) -> Option<
         step,
         page: 480 * step,
         late: 0,
+        runs: false,
         fetch,
         read: |values| *values,
     };

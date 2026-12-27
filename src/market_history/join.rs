@@ -81,6 +81,9 @@ pub(super) struct Feed {
     pub page: i64,
     /// From the start of a row's bucket to the time the row carries, ms.
     pub late: i64,
+    /// Whether the newest row is of a bucket that still runs, so that its
+    /// value moves.
+    pub runs: bool,
     pub fetch: Fetch,
     /// The metric's values from those of a row.
     pub read: fn(&Values) -> Values,
@@ -158,11 +161,12 @@ async fn recorded(
     }
 }
 
-/// How long the newest page is kept: until its next bucket is out.
-fn fresh_for(now: i64, step: i64) -> Duration {
-    let into = now.rem_euclid(step);
-    let left = Duration::from_millis((step - into) as u64);
-    if into < PUBLISHED_AFTER.min(step / 5) {
+/// How long the newest page is kept: until its next bucket is out, or shortly
+/// if it holds the running one.
+pub(super) fn fresh_for(feed: &Feed, now: i64) -> Duration {
+    let into = now.rem_euclid(feed.step);
+    let left = Duration::from_millis((feed.step - into) as u64);
+    if feed.runs || into < PUBLISHED_AFTER.min(feed.step / 5) {
         SHORTEST_TTL
     } else {
         left.max(SHORTEST_TTL)
@@ -199,7 +203,7 @@ impl MarketHistory {
         let key = json!([market.id, feed.name, feed.step, index, is_closed]).to_string();
         let ttl = match is_closed {
             true => CLOSED_TTL,
-            false => fresh_for(now, feed.step),
+            false => fresh_for(feed, now),
         };
         let policy = Policy {
             source: "market history",
@@ -408,6 +412,8 @@ impl MarketHistory {
             let field = crate::recorder::Field::OpenInterest;
             let fetched = recorder.backfills(&market.exchange, field).await?;
             let oldest = fetched.get(&market.id).and_then(|past| past.oldest);
+            // The finest bucket that value ended.
+            let oldest = oldest.map(|oldest| oldest - 5 * MINUTE);
             since = since.min(oldest.unwrap_or(since));
         }
         Ok(Some(since))

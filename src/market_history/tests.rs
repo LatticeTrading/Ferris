@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::{
     funding,
-    join::{Feed, Row, Window},
+    join::{fresh_for, Feed, Row, Window},
     long_short, margin_positions,
     market::Market,
     open_interest, premium,
@@ -97,6 +97,25 @@ fn read(feed: &Feed, rows: Vec<Row>) -> Vec<(i64, [Option<f64>; 2])> {
         (row.time - feed.late, [values[0], values[1]])
     };
     rows.iter().map(values).collect()
+}
+
+#[test]
+fn a_page_with_the_running_bucket_is_soon_read_again() {
+    let kept = |feed: Option<Feed>| fresh_for(&feed.unwrap(), T + HOUR).as_secs() / 60;
+    // At 09:00 the day has 15 hours to go, and the four hours three.
+    for exchange in ["binance", "bybit", "extended"] {
+        let market = market(exchange, "BTC");
+        assert_eq!(kept(premium::feed(&market, DAY)), 1, "{exchange}");
+        assert_eq!(kept(premium::feed(&market, 4 * HOUR)), 1, "{exchange}");
+    }
+    assert_eq!(
+        kept(open_interest::feed(&market("extended", "BTC"), DAY)),
+        1
+    );
+    // Nothing runs in these: a snapshot ends its bucket, and Aster's running
+    // candle is left out.
+    assert_eq!(kept(open_interest::feed(&market("bybit", "BTC"), DAY)), 900);
+    assert_eq!(kept(premium::feed(&market("aster", "BTC"), 4 * HOUR)), 180);
 }
 
 #[tokio::test]
