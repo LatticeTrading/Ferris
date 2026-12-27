@@ -26,6 +26,7 @@ use ferris_market_data_backend::{
         network::{self, NetworkConfig, NetworkService},
         outcomes::{self, OutcomesConfig, OutcomesService},
     },
+    hyperliquid_stats::{self, HyperliquidStats},
     impact, liquidation_history,
     market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
@@ -135,6 +136,8 @@ async fn main() -> anyhow::Result<()> {
         .context("failed to start GeckoTerminal client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
+    let hyperliquid_stats =
+        HyperliquidStats::from_env().context("failed to start Hyperliquid statistics client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
     let series = SeriesService::new(series::Deps {
@@ -193,6 +196,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(events::router(events.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
