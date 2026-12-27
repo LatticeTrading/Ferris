@@ -120,7 +120,7 @@ async fn only_the_newest_page_is_read_again() {
 
 #[tokio::test]
 async fn it_needs_both_exchanges() {
-    let premiums = "?group=Premiums";
+    let premiums = "?search=coinbase-premium";
     let (_upstream, _binance, harness) = start(|_| {}).await;
     let coins = ["btc", "eth", "sol"];
     assert_eq!(

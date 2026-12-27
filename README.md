@@ -1853,6 +1853,7 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | `market.fear-greed` | alternative.me | as [`/v1/fear-greed`](#fear--greed-index) |
 | `asset.btc.` with `hashrate`, `difficulty`, `block-reward`, `block-fees` | mempool.space | 1 h |
 | `asset.btc.coinbase-premium`, and of `eth` and `sol`: how far Coinbase's dollar price is above Binance's in USDT, at Coinbase's price of USDT, in basis points; since 2021-05-04, today with the prices of now | Coinbase, Binance | 5 min; days before the last 300 for 24 h |
+| `asset.btc.korea-premium`, and of `eth` and `xrp`: how far Upbit's price in won is above Binance's in USDT at the exchange rate, since 2017; `asset.usdt.korea-premium`: the same of a USDT against the dollar, since 2024-06-07. `facts` has the rate and its day: there is none at weekends | Upbit, Binance, Frankfurter | 5 min; days before the last 200 for 24 h |
 | `asset.btc.` with `realized-price` (what all holders paid on average), `short-term-cost` (those of the last 155 days), `mvrv`; daily since 2011. `asset.eth.mvrv` is from Coin Metrics | Explore21 | 6 h |
 | `market.open-interest`, `exchange.{id}.open-interest`; for coins that had $10M open since the start `asset.{coin}.` with `open-interest`, `open-interest-share`, `funding`. Hourly | the [recorder](#recorder); without it they are not listed | 1 min |
 
@@ -2354,6 +2355,7 @@ Defaults:
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
 - `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; market caps in `/v1/series`)
+- `UPBIT_BASE_URL` (default: `https://api.upbit.com/v1`) and `FRANKFURTER_BASE_URL` (default: `https://api.frankfurter.dev/v1`): the Korea premium in `/v1/series`
 - `COINBASE_BASE_URL` (default: `https://api.exchange.coinbase.com`; the Coinbase premium in `/v1/series`)
 - `EXPLORE21_KEY` (default: unset; a [free key](https://charts.explore21.com/data/key) for what bitcoin's holders paid. Without one the series of `/v1/series` have the days until 2026-12-26, which come with the program, and the newest one) and `EXPLORE21_BASE_URL` (default: `https://data.explore21.com/v1`)
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
