@@ -1260,7 +1260,7 @@ Query: `group` (`rates`, `price`, `other`; default all), `asset` (a coin, as in 
   "markets": [
     { "id": "q816", "group": "rates", "type": "decision",
       "title": "Federal Open Market Committee January 2027 rate decision",
-      "asset": null, "level": null, "low": null, "high": null, "impliedPrice": null,
+      "asset": null, "perp": null, "level": null, "low": null, "high": null, "impliedPrice": null,
       "expiresAt": 1801076400000,
       "outcomes": [
         { "id": "660630", "name": "Increase", "probability": 0.896014, "mid": 0.88993,
@@ -1275,6 +1275,7 @@ Query: `group` (`rates`, `price`, `other`; default all), `asset` (a coin, as in 
 ```
 
 - `type` is `decision`, `touch` (the price reaches `level` at any time before `expiresAt`), `above` (it is above `level` then), `bucket`, `range` (pays the more, the higher the price is between `low` and `high`) or `other`.
+- `perp` is Hyperliquid's own name of the perpetual a market settles on (`BTC`, `xyz:GOLD`), `null` where it names none. `asset` is the coin's name on every other route (`XAU`).
 - `probability` and `change24h` are fractions: `change24h` 0.0042 is 0.42 points. In a question the probabilities are the mids divided by their sum, and all `null` when one has no mid. A `range` has none, but an `impliedPrice`.
 - `mid` is `null` where nobody quotes both sides, and also where it is exactly 0.5, nobody has ever traded and Hyperliquid's own mark is its placeholder of 0.5: somebody bids nothing and asks a dollar there.
 - `volume24h` is in USDC over both sides, `shares` are those of the side that says it happens.
