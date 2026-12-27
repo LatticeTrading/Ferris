@@ -12,12 +12,13 @@ use super::{
     block, day_of, hour_of,
     live::{stored_block, unpack, Live},
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
+    oi_profile::{profile, Change},
     store::or_empty,
-    Field, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
+    Field, OiProfile, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
 };
 
 /// An instant is answered with the last value at most this old.
-const MAX_AGE_MINUTES: i64 = 10;
+pub(super) const MAX_AGE_MINUTES: i64 = 10;
 
 /// A stretch of the past, and how fine it is wanted.
 #[derive(Debug, Clone, Copy)]
@@ -208,6 +209,32 @@ impl Recorder {
         recorded
             .readers
             .read(move |conn| histories(&live, conn, markets, field, In::Stored, span))
+            .await
+    }
+
+    /// How much of a market's open interest was added and removed at each
+    /// price, in `rows` price ranges. `until` is exclusive. `None` for a market
+    /// never recorded.
+    pub async fn oi_profile(
+        &self,
+        market_id: &str,
+        from: i64,
+        until: i64,
+        rows: usize,
+    ) -> Result<Option<OiProfile>, StoreError> {
+        let recorded = self.recorded()?;
+        let Some(market) = recorded.live.read().markets.find(market_id).cloned() else {
+            return Ok(None);
+        };
+        let live = recorded.live.clone();
+        let span = Span {
+            from,
+            until,
+            step: MINUTE,
+        };
+        recorded
+            .readers
+            .read(move |conn| oi_profile(&live, conn, &market, span, rows).map(Some))
             .await
     }
 
@@ -479,8 +506,31 @@ pub(super) fn read_hour(
     Ok(true)
 }
 
+/// The hourly values of every market as stored: those of id 0 first, oldest
+/// first, then those of id 1. NaN where there is none.
+pub(super) fn read_hours(
+    conn: &Connection,
+    field: Field,
+    hours: std::ops::RangeInclusive<i64>,
+    ids: usize,
+) -> rusqlite::Result<Vec<f32>> {
+    let length = hours.clone().count();
+    let mut values = vec![f32::NAN; length * ids];
+    let mut of_hour = vec![f32::NAN; ids];
+    for (place, hour) in hours.enumerate() {
+        of_hour.fill(f32::NAN);
+        if read_hour(conn, field, hour, &mut of_hour)? {
+            let places = values.iter_mut().skip(place).step_by(length);
+            for (value, found) in places.zip(&of_hour) {
+                *value = *found;
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// One market's stored values, the last of each bucket.
-fn thinned(
+pub(super) fn thinned(
     live: &RwLock<Live>,
     conn: &Connection,
     market: &Market,
@@ -575,6 +625,32 @@ pub(super) fn histories(
             Ok(History { market, points })
         })
         .collect()
+}
+
+pub(super) fn oi_profile(
+    live: &RwLock<Live>,
+    conn: &Connection,
+    market: &Market,
+    span: Span,
+    rows: usize,
+) -> rusqlite::Result<OiProfile> {
+    let mut oi = thinned(live, conn, market, Field::OpenInterest, span)?;
+    let marks = thinned(live, conn, market, Field::Mark, span)?;
+    let units = market.coin_units;
+    let change = match market.oi_unit {
+        Some(Unit::Dollars) if market.identity.is_inverse() => Change::Dollars(units),
+        Some(Unit::Dollars) => {
+            // The exchange multiplied coins by its own price. At the median of
+            // the coin's markets their difference would look like trading.
+            oi.retain(|time, dollars| {
+                let mark = marks.get(time).filter(|mark| **mark > 0.0);
+                mark.map(|mark| *dollars /= mark).is_some()
+            });
+            Change::Coins(units)
+        }
+        _ => Change::Coins(units),
+    };
+    Ok(profile(&oi, &marks, change, rows))
 }
 
 /// A coin's price in dollars at the end of each bucket: the median of its

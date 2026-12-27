@@ -1,4 +1,5 @@
 pub mod breadth;
+pub mod census;
 pub mod coins;
 pub mod config;
 pub mod correlations;
@@ -8,6 +9,7 @@ pub mod dex_pools;
 pub mod errors;
 pub mod ethos;
 pub mod events;
+pub mod exchange_status;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;
