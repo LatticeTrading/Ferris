@@ -56,7 +56,7 @@ async fn views_of_the_article_by_day_and_a_missing_day_is_not_zero() {
     let body = harness.body("/v1/series/asset.sol.wikipedia-views").await;
     assert_eq!(body["name"], "Solana views on Wikipedia");
     // Its article has too few readers.
-    assert!(harness.ids("?asset=AAVE").await.is_empty());
+    assert!(harness.ids("?asset=AAVE&group=Attention").await.is_empty());
 }
 
 #[tokio::test]
@@ -72,7 +72,7 @@ async fn without_a_contact_wikipedia_is_left_out() {
         (status, &body["code"]),
         (StatusCode::NOT_FOUND, &json!("SERIES_NOT_FOUND"))
     );
-    let ids = harness.ids("?asset=BTC").await;
+    let ids = harness.ids("?asset=BTC&group=Attention").await;
     assert_eq!(ids, ["asset.btc.hacker-news-stories"]);
     assert!(upstream.calls().is_empty());
 }

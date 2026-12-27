@@ -100,6 +100,7 @@ impl Setup {
         let settings = [
             "COINGECKO_BASE_URL",
             "HACKER_NEWS_BASE_URL",
+            "TREASURY_BASE_URL",
             "WIKIMEDIA_BASE_URL",
         ]
         .map(|name| (name.to_string(), NOWHERE.to_string()));
