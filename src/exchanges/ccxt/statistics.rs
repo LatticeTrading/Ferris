@@ -250,15 +250,17 @@ pub(in crate::exchanges::ccxt) fn build_fields(
             ),
             CapabilityState::Partial | CapabilityState::Supported => {
                 let profile = venues::statistics_profile(venue);
-                if (!bulk
+                if !bulk
                     && !(name == MarketStatsFieldName::OpenInterest
-                        && selected_open_interest(venue, product).is_some()))
-                    || (product == UnifiedMarketType::Perp
-                        && profile.live_perp_fields.contains(&name))
+                        && selected_open_interest(venue, product).is_some())
                 {
                     (not_requested(), None)
                 } else if !entry.market.active {
                     (unavailable("inactive-market"), None)
+                } else if product == UnifiedMarketType::Perp
+                    && profile.live_perp_fields.contains(&name)
+                {
+                    (not_requested(), None)
                 } else {
                     let (field, receipt) = venues::dispatch!(venue, exchange => exchange::statistics::observe(entry, name, data));
                     (field, receipt)

@@ -15,6 +15,7 @@ fn feed() -> StatisticsFeed {
     statistics_profile::live_statistics(Venue::Lighter)
         .unwrap()
         .feed
+        .unwrap()
 }
 use serde_json::json;
 

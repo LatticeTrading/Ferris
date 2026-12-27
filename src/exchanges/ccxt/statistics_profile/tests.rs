@@ -21,7 +21,10 @@ fn selected_oi_and_live_qualification_are_independent() {
                 venue == Venue::Binance && product == UnifiedMarketType::Option
             );
         }
-        assert_eq!(live_statistics(venue).is_some(), venue == Venue::Lighter);
+        assert_eq!(
+            live_statistics(venue).is_some(),
+            matches!(venue, Venue::Hyperliquid | Venue::Lighter)
+        );
     }
     for venue in [Venue::Binance, Venue::Bybit] {
         let params = super::normalize_params(venue, &json!({"type":"future"})).unwrap();
@@ -33,6 +36,37 @@ fn selected_oi_and_live_qualification_are_independent() {
     }
     let spot = super::normalize_params(Venue::Lighter, &json!({"type":"spot"})).unwrap();
     assert_eq!(acquisition_params(Venue::Lighter, &spot), json!({}));
+}
+
+#[test]
+fn hyperliquid_asks_for_spot_only_where_a_topic_selects_it() {
+    let perp = r#"["hyperliquid","perp",null,"xyz","xyz:GOLD"]"#;
+    let spot = r#"["hyperliquid","spot",null,null,"@107"]"#;
+    let topic = |params, ids: Option<&[&str]>| crate::models::MarketStatsTopic {
+        exchange: "hyperliquid".into(),
+        params,
+        market_ids: ids.map(|ids| ids.iter().map(ToString::to_string).collect()),
+        fields: Vec::new(),
+    };
+    for (topic, expected) in [
+        (topic(json!({}), None), json!({"type":"swap"})),
+        (topic(json!({"dex":"xyz"}), None), json!({"type":"swap"})),
+        (
+            topic(json!({"type":"swap"}), Some(&[perp])),
+            json!({"type":"swap"}),
+        ),
+        (topic(json!({}), Some(&[perp])), json!({"type":"swap"})),
+        (topic(json!({"type":"spot"}), None), json!({"type":"spot"})),
+        (topic(json!({}), Some(&[spot])), json!({"type":"spot"})),
+        (topic(json!({}), Some(&[perp, spot])), json!({})),
+    ] {
+        assert_eq!(super::acquisition(Venue::Hyperliquid, &topic), expected);
+        assert_eq!(
+            super::normalize_params(Venue::Hyperliquid, &expected).unwrap(),
+            expected,
+            "the owner takes it as it is"
+        );
+    }
 }
 
 #[tokio::test]
@@ -69,7 +103,7 @@ async fn unqualified_venues_never_prepare_or_subscribe_statistics() {
     for venue in Venue::ALL {
         let exchange = CcxtExchange::new(venue, service.clone());
         let result = exchange.subscribe_market_stats().await;
-        if venue == Venue::Lighter {
+        if live_statistics(venue).is_some() {
             assert!(result.is_err(), "qualified feed must go through the owner");
         } else {
             assert!(

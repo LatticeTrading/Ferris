@@ -1,29 +1,34 @@
-//! Hyperliquid statistics: native field semantics over the catalog's own load.
+//! Hyperliquid statistics: acquisition and native field semantics.
 //!
-//! Stock `fetchTickers` repeats `fetchMarkets` request for request, and a
-//! market's `info` already holds its live context (mark, oracle, funding, open
-//! interest, volume). So the values are read from the loaded catalog, under the
-//! receipt of the load that brought them, and nothing is asked twice.
+//! Perpetuals come from the one socket of `crate::hyperliquid::contexts`, see
+//! `live.rs`, and cost no request. Spot has a request of its own, made only
+//! while a topic selects spot. Neither loads the catalog.
+
+use std::collections::HashMap;
 
 use ccxt::{value::get_value_k, Value};
 use serde_json::{json, Map, Value as JsonValue};
 use tokio::time::Instant;
 
 use crate::{
-    exchanges::ccxt::{
-        catalog::CatalogMarket,
-        owner::CatalogSnapshot,
-        statistics::{
-            acquisition::Acquired,
-            fields::{
-                funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
-                price_field, volume_field,
+    exchanges::{
+        ccxt::{
+            catalog::CatalogMarket,
+            owner::CatalogSnapshot,
+            statistics::{
+                acquisition::{run_call, Acquired},
+                failure,
+                fields::{
+                    funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
+                    price_field, volume_field,
+                },
+                scalars::{exchange_time, nonneg_number},
+                Receipt,
             },
-            scalars::{exchange_time, nonneg_number},
-            Receipt,
+            statistics_profile::{LiveStatisticsPolicy, Profile},
+            venue::{CatalogScope, Provider, Venue},
         },
-        statistics_profile::Profile,
-        venue::{CatalogScope, Provider},
+        traits::ExchangeError,
     },
     models::{
         FetchMarketStatsParams, FundingKind, FundingRateUnit, MarketStatsField,
@@ -33,35 +38,85 @@ use crate::{
 };
 
 const HYPERLIQUID_LOAD: &str = "hyperliquid:ccxt:loadMarkets";
+/// Source of the perpetuals' fields.
+pub(super) const CONTEXTS: &str = "hyperliquid:ws/allDexsAssetCtxs";
+const SPOT_CONTEXTS: &str = "hyperliquid:info/spotMetaAndAssetCtxs";
+
+/// What [`CONTEXTS`] brings; the polls leave these out.
+pub(super) const LIVE_FIELDS: &[MarketStatsFieldName] = &[
+    MarketStatsFieldName::Funding,
+    MarketStatsFieldName::MarkPrice,
+    MarketStatsFieldName::IndexPrice,
+    MarketStatsFieldName::Volume24h,
+    MarketStatsFieldName::OpenInterest,
+    MarketStatsFieldName::PriceChange24h,
+];
 
 pub(in crate::exchanges::ccxt) async fn acquire(
-    _provider: &mut Provider,
+    provider: &mut Provider,
     _scope: CatalogScope,
-    snapshot: &CatalogSnapshot,
+    _snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
     acquired: &mut Acquired,
-    _failures: &mut Vec<MarketStatsSourceFailure>,
+    failures: &mut Vec<MarketStatsSourceFailure>,
 ) {
-    if params.include_bulk {
-        let rows = snapshot
-            .catalog
-            .entries()
-            .iter()
-            .map(|entry| {
-                let ticker = json!({"symbol": entry.ccxt_symbol, "info": entry.raw["info"]});
-                (entry.ccxt_symbol.clone(), Value::from_json(&ticker))
-            })
-            .collect();
-        acquired.rows.insert(HYPERLIQUID_LOAD, Ok(rows));
-        acquired.receipts.insert(
-            HYPERLIQUID_LOAD,
-            Receipt {
-                at: snapshot.received_at,
-                wall: snapshot.timestamp,
-            },
-        );
-        acquired.any_bulk_ok = true;
+    if !params.include_bulk {
+        return;
     }
+    if params.params.get("type").and_then(JsonValue::as_str) == Some("swap") {
+        // Nothing to ask for, so nothing failed.
+        acquired.any_bulk_ok = true;
+        return;
+    }
+    let request = Value::from_json(&json!({"type": "spotMetaAndAssetCtxs"}));
+    let reply = run_call(
+        provider,
+        Venue::Hyperliquid,
+        "public_post_info",
+        vec![request],
+    )
+    .await;
+    let rows = reply.and_then(|reply| spot_rows(&reply));
+    match &rows {
+        Ok(_) => {
+            acquired.any_bulk_ok = true;
+            acquired.receipts.insert(SPOT_CONTEXTS, Receipt::now());
+        }
+        Err(error) => failures.push(failure(SPOT_CONTEXTS, error)),
+    }
+    acquired.rows.insert(SPOT_CONTEXTS, rows);
+}
+
+/// By `exchangeMarketId`. The list of values is longer than the list of markets
+/// and in another order, so they are joined by the name both give.
+fn spot_rows(reply: &Value) -> Result<HashMap<String, Value>, ExchangeError> {
+    let invalid = || ExchangeError::UpstreamData("unexpected spotMetaAndAssetCtxs reply".into());
+    let parts = reply.as_array().ok_or_else(invalid)?;
+    let [meta, contexts] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    let markets = get_value_k(meta, "universe");
+    let markets = markets.as_array().ok_or_else(invalid)?;
+    let contexts: HashMap<String, &Value> = contexts
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter_map(|context| Some((text(context, "coin")?, context)))
+        .collect();
+    Ok(markets
+        .iter()
+        .filter_map(|market| {
+            let context = contexts.get(&text(market, "name")?)?;
+            let index = get_value_k(market, "index").as_i64()?;
+            let mut row = ccxt::Params::none().into_value_object();
+            ccxt::set_value(&mut row, &Value::from("info"), (*context).clone());
+            Some((format!("@{index}"), row))
+        })
+        .collect())
+}
+
+fn text(row: &Value, key: &str) -> Option<String> {
+    get_value_k(row, key).as_str().map(str::to_string)
 }
 
 pub(in crate::exchanges::ccxt) fn observe(
@@ -71,7 +126,10 @@ pub(in crate::exchanges::ccxt) fn observe(
 ) -> (MarketStatsField, Option<Instant>) {
     let base = entry.market.base.as_str();
     let quote = entry.market.quote.as_str();
-    let source = HYPERLIQUID_LOAD;
+    let source = match entry.market.market_type {
+        Spot => SPOT_CONTEXTS,
+        _ => CONTEXTS,
+    };
     let ticker = data.row(source, entry);
     match name {
         MarketStatsFieldName::Funding => funding_field(
@@ -173,8 +231,14 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     percent: false,
     selected_open_interest: None,
     expire_funding_at_payment: false,
-    live: None,
-    live_perp_fields: &[],
+    live: Some(&LiveStatisticsPolicy {
+        feed: None,
+        scope: CatalogScope::Default,
+        source: CONTEXTS,
+        failure_products: &[Perp],
+        failure_fields: LIVE_FIELDS,
+    }),
+    live_perp_fields: LIVE_FIELDS,
     limitations: &[
         "price-change-24h-open-price-only",
         "volume-quote-only",
@@ -211,9 +275,29 @@ pub(in crate::exchanges::ccxt) fn normalize(
     params
 }
 
-pub(in crate::exchanges::ccxt) fn acquisition_params(_params: &JsonValue) -> JsonValue {
-    // Product and DEX selection are projections of the one shared load.
-    json!({})
+/// DEX selection is a projection. The product is not: only spot costs a request.
+pub(in crate::exchanges::ccxt) fn acquisition_params(params: &JsonValue) -> JsonValue {
+    acquisition(params, None)
+}
+
+/// `{}` stands for both products. A topic without `marketIds` or a type means
+/// perpetuals.
+pub(in crate::exchanges::ccxt) fn acquisition(
+    params: &JsonValue,
+    market_ids: Option<&[String]>,
+) -> JsonValue {
+    let kind = params.get("type").and_then(JsonValue::as_str);
+    let spot = |id: &String| {
+        // `[exchange, product, category, dex, native]`, validated with the topic.
+        let id = serde_json::from_str::<JsonValue>(id);
+        id.is_ok_and(|id| id[1] == "spot")
+    };
+    match (kind, market_ids) {
+        (Some("spot"), _) => json!({"type": "spot"}),
+        (None, Some(ids)) if ids.iter().all(spot) => json!({"type": "spot"}),
+        (None, Some(ids)) if ids.iter().any(spot) => json!({}),
+        _ => json!({"type": "swap"}),
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn selection_matches(

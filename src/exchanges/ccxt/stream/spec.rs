@@ -78,6 +78,7 @@ impl LiveSpec {
         statistics_profile::live_statistics(self.venue)
             .expect("prepared statistics feed is qualified")
             .feed
+            .expect("prepared statistics feed is a stock stream")
     }
 
     pub(super) fn candle_key(&self) -> &str {
