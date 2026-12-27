@@ -5,6 +5,9 @@
 //! first start that takes all of them through the 30 days side by side, the
 //! oldest page of each first, before Binance drops it. Afterwards it spreads
 //! the daily requests over the day.
+//!
+//! What an answer lacks is asked for once more a day later, and the daily
+//! requests overlap by a few hours.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -12,7 +15,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use super::{
     feed,
-    kept::{self, Kind, Share, STEP},
+    kept::{self, Kind, Progress, Share, STEP},
     BINANCE_KEEPS,
 };
 use crate::{
@@ -30,6 +33,11 @@ const EXCHANGE: &str = "binance";
 const ROWS: i64 = 500;
 /// A snapshot is out by this long after its mark.
 const PUBLISHED: i64 = 5 * MINUTE;
+/// A daily request begins this long before the end of the last one.
+const OVERLAP: i64 = 3 * HOUR;
+/// Between the two requests for a value that is missing, at least. The daily
+/// ones are a few minutes less than a day apart.
+const AGAIN: i64 = DAY - HOUR;
 /// Until a series that failed is tried again, ms.
 const RETRY: i64 = HOUR;
 /// So many failures in a row are the exchange's: everything waits.
@@ -67,15 +75,15 @@ impl Ratios {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Series {
     pub market_id: String,
-    /// Everything before it was asked for, ms.
-    pub until: Option<i64>,
+    /// `None` before the first answer.
+    pub progress: Option<Progress>,
     pub not_before: i64,
 }
 
 impl Series {
     fn due(&self) -> i64 {
-        self.until
-            .map_or(0, |until| until + DAY)
+        self.progress
+            .map_or(0, |progress| progress.until + DAY)
             .max(self.not_before)
     }
 }
@@ -85,25 +93,57 @@ type Key = (u32, Kind);
 /// The series to ask for now, or when there will be one.
 pub(super) fn next(series: &BTreeMap<Key, Series>, now: i64) -> Result<Key, i64> {
     let due = series.iter().filter(|(_, series)| series.due() <= now);
-    let oldest = due.min_by_key(|(key, series)| (series.until, **key));
+    let oldest =
+        due.min_by_key(|(key, series)| (series.progress.map(|progress| progress.until), **key));
     oldest.map(|(key, _)| *key).ok_or_else(|| {
         let dues = series.values().map(Series::due);
         dues.min().unwrap_or(i64::MAX)
     })
 }
 
-/// The buckets to ask for, from the first one on that nobody asked for and
-/// Binance still has. Empty if there are none.
-pub(super) fn window(until: Option<i64>, listed_at: Option<i64>, now: i64) -> Window {
-    let from = until.max(listed_at).unwrap_or(0).max(now - BINANCE_KEEPS);
-    let from = floor(from, STEP);
-    let end = floor(now - PUBLISHED, STEP);
-    Window {
+/// The buckets to look through for values that are missing and can be asked for
+/// once more, if it is time for that.
+pub(super) fn unchecked(known: Progress, now: i64) -> Option<(i64, i64)> {
+    let from = known.checked.max(floor(now - BINANCE_KEEPS, STEP));
+    (now - known.asked >= AGAIN && from < known.until).then_some((from, known.until))
+}
+
+/// The buckets to ask for, and how far the series is with their answer: first
+/// again from the `hole` in what is [`unchecked`], then from the first one on
+/// that nobody asked for and Binance still has. Empty if there are none.
+pub(super) fn plan(
+    known: Option<Progress>,
+    hole: Option<i64>,
+    listed_at: Option<i64>,
+    now: i64,
+) -> (Window, Progress) {
+    let window = |from, until| Window {
         from,
-        until: end.min(from + ROWS * STEP).max(from),
+        until,
         step: STEP,
         now,
+    };
+    if let (Some(known), Some(hole)) = (known, hole) {
+        let checked = known.until.min(hole + ROWS * STEP);
+        return (window(hole, checked), Progress { checked, ..known });
     }
+    let oldest = floor(listed_at.unwrap_or(0).max(now - BINANCE_KEEPS), STEP);
+    let from = known.map_or(oldest, |known| known.until.max(oldest));
+    let until = floor(now - PUBLISHED, STEP)
+        .min(from + ROWS * STEP)
+        .max(from);
+    let progress = Progress {
+        until,
+        asked: now,
+        checked: match known {
+            None => from,
+            Some(known) if now - known.asked >= AGAIN => known.until,
+            Some(known) => known.checked,
+        },
+    };
+    // Only as far as the answer has room.
+    let overlap = (from - OVERLAP).max(until - ROWS * STEP).max(oldest);
+    (window(overlap.min(from), until), progress)
 }
 
 async fn run(history: MarketHistory, mut past: Option<watch::Receiver<bool>>) {
@@ -143,7 +183,7 @@ async fn work(
                         .find(|(id, of, _)| (*id, *of) == (market.id, kind as u8));
                     Series {
                         market_id: market.identity.market_id.clone(),
-                        until: known.map(|(_, _, until)| *until),
+                        progress: known.map(|(_, _, progress)| *progress),
                         not_before: 0,
                     }
                 });
@@ -159,14 +199,21 @@ async fn work(
             }
         };
         let one = series.get_mut(&key).expect("it was just found");
-        match page(history, &upstream, key.1, one).await {
-            Ok((shares, until)) => {
+        let (market, kind) = key;
+        let hole = match one.progress.and_then(|known| unchecked(known, now)) {
+            Some((from, until)) => {
+                let hole = store.read(move |db| kept::hole(db, market, kind, from, until));
+                hole.await?
+            }
+            None => None,
+        };
+        match page(history, &upstream, kind, one, hole).await {
+            Ok((shares, progress)) => {
                 in_a_row = 0;
-                let (market, kind) = key;
                 store
-                    .write(move |db| kept::write(db, market, kind, &shares, until, now))
+                    .write(move |db| kept::write(db, market, kind, &shares, progress, now))
                     .await?;
-                one.until = Some(until);
+                one.progress = Some(progress);
             }
             // The budget holds back the next request for as long as it has to.
             Err(HistoryError::RateLimited { .. }) => {}
@@ -185,17 +232,18 @@ async fn work(
     }
 }
 
-/// The next values of a series, and up to when it is known then.
+/// The next values of a series, and how far it is with them.
 async fn page(
     history: &MarketHistory,
     upstream: &Upstream,
     kind: Kind,
     series: &Series,
-) -> Result<(Vec<Share>, i64), HistoryError> {
+    hole: Option<i64>,
+) -> Result<(Vec<Share>, Progress), HistoryError> {
     let market = history.market(EXCHANGE, &series.market_id).await?;
-    let window = window(series.until, market.listed_at, now_ms() as i64);
+    let (window, progress) = plan(series.progress, hole, market.listed_at, now_ms() as i64);
     if window.from == window.until {
-        return Ok((Vec::new(), window.until));
+        return Ok((Vec::new(), progress));
     }
     let feed = feed(kind.metric(), &market, STEP)
         .ok_or_else(|| HistoryError::Internal("Binance has no ratios".into()))?;
@@ -205,5 +253,5 @@ async fn page(
         .filter(|row| (window.from..window.until).contains(&row.time))
         .filter_map(|row| Some((row.time, row.values[0]?)))
         .collect();
-    Ok((shares, window.until))
+    Ok((shares, progress))
 }

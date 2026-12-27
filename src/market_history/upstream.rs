@@ -17,7 +17,7 @@ use crate::{
         budget::{is_refusal, Budget, BINANCE_FUTURES_DATA},
         phoenix,
     },
-    hyperliquid,
+    hyperliquid::{self, budget::Refused},
 };
 
 /// What the body of a `200` can still say.
@@ -35,6 +35,8 @@ pub(super) enum Pace {
     User,
     /// Nobody: in its turn, after the users'.
     Background,
+    /// Nobody, and it is part of a big load that is made once.
+    Once,
 }
 
 /// Requests of one kind to one exchange, and what they may spend.
@@ -169,7 +171,7 @@ impl Upstream {
                 exchange: name,
                 retry_after: Some(wait),
             })?,
-            Pace::Background => budget.background().await,
+            Pace::Background | Pace::Once => budget.background().await,
         }
         let refused = |retry_after| HistoryError::RateLimited {
             exchange: name,
@@ -198,11 +200,34 @@ impl Upstream {
     ) -> Result<T, HistoryError> {
         const NAME: &str = "Hyperliquid";
         let budget = hyperliquid::budget();
-        let spent = budget.ask("marketHistory", weight);
-        drop(spent.map_err(|refused| HistoryError::RateLimited {
-            exchange: NAME,
-            retry_after: refused.retry_after,
-        })?);
+        loop {
+            let spent = match self.pace {
+                Pace::User => budget.ask("marketHistory", weight),
+                Pace::Background => budget.ask("funding", weight),
+                Pace::Once => budget.ask_once("funding", weight),
+            };
+            match (spent.map(drop), self.pace) {
+                (Ok(()), _) => break,
+                (Err(Refused { retry_after }), Pace::User)
+                | (
+                    Err(Refused {
+                        retry_after: retry_after @ None,
+                    }),
+                    _,
+                ) => {
+                    return Err(HistoryError::RateLimited {
+                        exchange: NAME,
+                        retry_after,
+                    })
+                }
+                (
+                    Err(Refused {
+                        retry_after: Some(wait),
+                    }),
+                    _,
+                ) => tokio::time::sleep(wait).await,
+            }
+        }
         let url = format!("{}/info", self.hyperliquid_url);
         let (status, retry_after, text) = self.send(NAME, self.client.post(url).json(body)).await?;
         if status == 429 {

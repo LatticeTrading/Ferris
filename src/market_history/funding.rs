@@ -24,11 +24,11 @@ use crate::{
     },
 };
 
-const YEAR: i64 = 365 * DAY;
+pub(super) const YEAR: i64 = 365 * DAY;
 /// Bitfinex settles at 00:00, 08:00 and 16:00.
-const BITFINEX_EVERY: i64 = 8 * HOUR;
+pub(super) const BITFINEX_EVERY: i64 = 8 * HOUR;
 /// A recorded rate this long before a settlement still counts as the one at it.
-const NEAR: i64 = 10 * MINUTE;
+pub(super) const NEAR: i64 = 10 * MINUTE;
 
 pub(super) fn offer(exchange: &str) -> Result<Offer, String> {
     let own = |since| Offer {
@@ -143,6 +143,46 @@ fn rates<'a>(
         .await
     }
     .boxed()
+}
+
+/// Settlements in an answer for all markets.
+pub(super) const OF_ALL: usize = 1_000;
+
+/// Every market's settlements in a span, oldest first, on Binance USD-M and
+/// Aster: the first [`OF_ALL`] of them.
+pub(super) async fn of_all(
+    upstream: &Upstream,
+    exchange: &str,
+    first: i64,
+    last: i64,
+) -> Result<Vec<(String, (i64, f64))>, HistoryError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Item {
+        symbol: String,
+        funding_time: i64,
+        funding_rate: Value,
+    }
+    let (lane, url) = match exchange {
+        "aster" => (&upstream.aster_funding, &upstream.aster_url),
+        _ => (&upstream.binance_funding, &upstream.binance_url),
+    };
+    let request = upstream
+        .client
+        .get(format!("{url}/fapi/v1/fundingRate"))
+        .query(&[
+            ("limit", OF_ALL as i64),
+            ("startTime", first),
+            ("endTime", last),
+        ]);
+    let items: Vec<Item> = upstream.ask(lane, request, |_| Verdict::Fine).await?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            let rate = percent(signed(&item.funding_rate))[0]?;
+            Some((item.symbol, (item.funding_time, rate)))
+        })
+        .collect())
 }
 
 fn binance<'a>(upstream: &'a Upstream, market: &'a Market, window: Window) -> Rows<'a> {

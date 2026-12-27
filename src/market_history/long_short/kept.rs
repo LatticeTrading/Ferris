@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS long_short_fill (
     market INTEGER NOT NULL,
     kind INTEGER NOT NULL,
     until INTEGER NOT NULL,   -- everything before it was asked for, ms
+    asked INTEGER NOT NULL,   -- when that was, ms
+    checked INTEGER NOT NULL, -- what is missing before it was asked for twice
     PRIMARY KEY (market, kind)
 ) WITHOUT ROWID;
 ";
@@ -85,6 +87,17 @@ impl Kind {
 /// percent.
 pub(super) type Share = (i64, f64);
 
+/// How far a series is, all in ms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Progress {
+    /// Everything before it was asked for.
+    pub until: i64,
+    /// When that was.
+    pub asked: i64,
+    /// What is missing before it was missing twice, about a day apart.
+    pub checked: i64,
+}
+
 /// The known values of a day, oldest first.
 fn shares(day: i64, data: &[u8]) -> impl DoubleEndedIterator<Item = Share> + '_ {
     let values = data.chunks_exact(2).enumerate();
@@ -95,14 +108,14 @@ fn shares(day: i64, data: &[u8]) -> impl DoubleEndedIterator<Item = Share> + '_ 
     })
 }
 
-/// Stores values beside those there are, and that everything before `until`
-/// was asked for. `now` in ms.
+/// Stores values beside those there are, and how far the series is with them.
+/// `now` in ms.
 pub(super) fn write(
     db: &Transaction,
     market: u32,
     kind: Kind,
     new: &[Share],
-    until: i64,
+    progress: Progress,
     now: i64,
 ) -> rusqlite::Result<()> {
     let mut days: BTreeMap<i64, Vec<Share>> = BTreeMap::new();
@@ -121,27 +134,74 @@ pub(super) fn write(
     for (day, new) in days {
         let key = (market, kind as u8, day);
         let data: Option<Vec<u8>> = select.query_row(key, |row| row.get(0)).optional()?;
-        let mut data = data.unwrap_or_default();
+        let known = data.unwrap_or_default();
+        let mut data = known.clone();
         data.resize(A_DAY * 2, u8::MAX);
         for (time, share) in new {
             let at = (time.rem_euclid(DAY) / STEP) as usize * 2;
             let value = (share * HUNDREDTHS).round() as u16;
             data[at..at + 2].copy_from_slice(&value.to_le_bytes());
         }
+        if data == known {
+            continue;
+        }
         insert.execute((market, kind as u8, day, data, now.div_euclid(DAY)))?;
     }
     db.prepare_cached(
-        "INSERT OR REPLACE INTO long_short_fill (market, kind, until) VALUES (?1, ?2, ?3)",
+        "INSERT OR REPLACE INTO long_short_fill (market, kind, until, asked, checked)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?
-    .execute((market, kind as u8, until))?;
+    .execute((
+        market,
+        kind as u8,
+        progress.until,
+        progress.asked,
+        progress.checked,
+    ))?;
     Ok(())
 }
 
-/// Up to when each series was asked for, by market and kind.
-pub(super) fn filled(db: &Connection) -> rusqlite::Result<Vec<(u32, u8, i64)>> {
-    db.prepare("SELECT market, kind, until FROM long_short_fill")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+/// How far each series is, by market and kind.
+pub(super) fn filled(db: &Connection) -> rusqlite::Result<Vec<(u32, u8, Progress)>> {
+    db.prepare("SELECT market, kind, until, asked, checked FROM long_short_fill")?
+        .query_map([], |row| {
+            let progress = Progress {
+                until: row.get(2)?,
+                asked: row.get(3)?,
+                checked: row.get(4)?,
+            };
+            Ok((row.get(0)?, row.get(1)?, progress))
+        })?
         .collect()
+}
+
+/// The first bucket without a value among those that start in `from..until`.
+pub(super) fn hole(
+    db: &Connection,
+    market: u32,
+    kind: Kind,
+    from: i64,
+    until: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let mut query = db.prepare_cached(
+        "SELECT day, data FROM long_short
+         WHERE market = ?1 AND kind = ?2 AND day BETWEEN ?3 AND ?4 ORDER BY day",
+    )?;
+    let days = (from.div_euclid(DAY), until.div_euclid(DAY));
+    let mut rows = query.query((market, kind as u8, days.0, days.1))?;
+    let mut missing = from;
+    while let Some(row) = rows.next()? {
+        let data: Vec<u8> = row.get(1)?;
+        for (time, _) in shares(row.get(0)?, &data) {
+            if time > missing {
+                return Ok((missing < until).then_some(missing));
+            }
+            if time == missing {
+                missing += STEP;
+            }
+        }
+    }
+    Ok((missing < until).then_some(missing))
 }
 
 /// The last value of each bucket of `span`, by the bucket's start.

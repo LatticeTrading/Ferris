@@ -7,19 +7,22 @@
 
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::NaiveDate;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{base_url, client, endpoint, fetch, Source, SourceError};
+use super::{base_url, client, endpoint, fetch, Reach, Reader, Source, SourceError};
 use crate::events::record::{Importance, Kind, Precision, Record};
 
-pub const SOURCE: Source = Source {
+const SOURCE: Source = Source {
     id: "forkcast",
+    part: "",
     name: "Forkcast",
     url: SITE,
     every: Duration::from_secs(6 * 3600),
+    reach: Reach::Ahead,
 };
 const SITE: &str = "https://forkcast.org";
 
@@ -59,9 +62,16 @@ impl Forkcast {
             url: endpoint(base_url, &["api", "upgrades.json"])?,
         })
     }
+}
+
+#[async_trait]
+impl Reader for Forkcast {
+    fn source(&self) -> Source {
+        SOURCE
+    }
 
     /// Every upgrade with a date, shipped ones included.
-    pub async fn read(&self) -> Result<Vec<Record>, SourceError> {
+    async fn read(&self) -> Result<Vec<Record>, SourceError> {
         let reply: Reply = fetch(self.client.get(self.url.clone())).await?;
         let upgrades = reply.upgrades.into_iter();
         let records: Vec<_> = upgrades
@@ -95,7 +105,9 @@ fn record(upgrade: Upgrade) -> Option<Record> {
     let detail: Vec<_> = caution.into_iter().chain(upgrade.tagline).collect();
     Some(Record {
         id: format!("{}:{}", SOURCE.id, upgrade.id),
-        source: SOURCE.id,
+        source: SOURCE.id.into(),
+        topic: None,
+        exchange: None,
         kind: Kind::Upgrade,
         importance: if planning {
             Importance::Low
