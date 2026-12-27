@@ -1595,6 +1595,8 @@ Ferris can keep the past of every perpetual and dated future: open interest, mar
 | both | Rounds, totals and markets come from `RECORDER_READ`. The jobs named in `RECORDER_JOBS` write their own tables to `RECORDER_PATH`. |
 | `RECORDER_JOBS=<names>` | The jobs that may run, comma-separated (default: all): `rounds`, `past`, `funding`, `ratios`, `books`, `closes`, `liquidations`, `apps`, `network`. An unknown name stops the start. |
 
+Each exchange has its place in the first 40 seconds of every minute. Its round takes what a viewer's statistics poll brought in the 45 seconds before, or else asks the exchange itself, as one poll does; it never counts as a viewer. Lighter and Hyperliquid send their values over a socket that stays open, so they cost no requests. Open interest on Binance and Aster comes from the sweep described under `/v1/fetchMarketStats`, which then runs all the time: 60 seconds apart for Binance's 80 largest markets, 5 minutes for the others. Binance COIN-M is asked every 5 minutes. A value is stored once, in the minute of the first round after it was received, so a figure that has not been read again leaves its minute empty. An exchange that refuses a request for its rate is asked half as often for an hour. A failed round leaves only that exchange's minute empty.
+
 The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
@@ -1736,6 +1738,7 @@ Defaults:
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
+- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. So far the recorder skips an exchange named here)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)

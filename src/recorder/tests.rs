@@ -153,6 +153,7 @@ fn row(exchange: &str, base: &str, mark: f64, received_at: i64) -> RoundRow {
             base: base.into(),
             quote: "USDT".into(),
             settle: Some("USDT".into()),
+            asset_class: None,
         },
         oi_sides: Sides::One,
         open_interest: None,
@@ -352,6 +353,8 @@ impl Stats<'_> {
                 min_order_size: None,
                 tick_size: None,
                 contract_size: Some(1.0),
+                asset_class: None,
+                expiry: None,
                 info: UnifiedMarketInfo::default(),
                 identity: Some(MarketIdentity {
                     market_id: format!("[\"{}\",\"{}\"]", self.exchange, self.native_id),
@@ -939,4 +942,24 @@ fn a_short_book_makes_a_depth_a_lower_bound_only_where_it_counts() {
     bench.engine.tick(MONDAY + TICK_AT);
     let depth = bench.figure("bybit:BTC").depth.unwrap();
     assert_eq!((depth.bids, depth.complete), (17.5, false));
+}
+
+#[test]
+fn a_ticker_of_two_assets_keeps_its_key_while_the_class_is_missing() {
+    use crate::models::AssetClass;
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let classes = [
+        (None, "CVX@bybit"),
+        (Some(AssetClass::Stock), "CVX.stock"),
+        (None, "CVX.stock"),
+        (Some(AssetClass::Crypto), "CVX"),
+        (None, "CVX"),
+    ];
+    for (minutes, (class, coin)) in (0..).zip(classes) {
+        let mut cvx = row("bybit", "CVX", 1.0, minute(minutes));
+        cvx.identity.asset_class = class;
+        bench.record(minute(minutes), vec![cvx]);
+        assert_eq!(bench.coin("bybit:CVX"), coin, "minute {minutes}");
+    }
 }
