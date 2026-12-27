@@ -43,7 +43,7 @@ const BROADCAST_CAPACITY: usize = 512;
 /// Ceiling on upstream connections of all venues together. The per-venue
 /// budgets below sum to at most this, so the ceiling is never what refuses a
 /// venue that is within its own budget.
-pub(super) const MAX_OWNERS: usize = 128;
+pub(super) const MAX_OWNERS: usize = 131;
 const MAX_SHARED_FEEDS: usize = 200;
 /// Bitfinex's public connection limit is 30 native subscriptions.
 const BITFINEX_FEEDS: usize = 30;
@@ -669,9 +669,6 @@ fn first_book_wait(venue: Venue) -> Option<Duration> {
         Venue::Binance | Venue::Extended => None,
         // No snapshot on subscribe: the first frame is the next change.
         Venue::Kucoin => Some(Duration::from_secs(75)),
-        // Aster sends no snapshot either, but active books change several times
-        // a second. A quiet one (spot: minutes) costs a repeated request, which
-        // Aster ignores.
         _ => Some(Duration::from_secs(10)),
     }
 }
@@ -1142,7 +1139,6 @@ async fn run_session(
                 // A native retirement cannot be cancelled locally: the peer
                 // may already have processed it. Serialize re-add behind ACK,
                 // while all unrelated hashes continue to run on this socket.
-                // Another shape of the same hash (book aggregation) waits too.
                 if retiring.values().any(|retired| {
                     retired.spec.hash == feed.spec.hash
                         && LiveProvider::unsubscribe_mode(&retired.spec) == UnsubscribeMode::Native
@@ -1256,8 +1252,13 @@ async fn run_session(
             result = provider.next(url, &hashes) => result,
         };
         last_data = tokio::time::Instant::now();
+        let mut kept = None;
         let result = match result {
             Ok(LiveEvent::Data(result)) => result,
+            Ok(LiveEvent::Book(symbol)) => {
+                kept = Some(symbol);
+                ccxt::Value::Null
+            }
             Ok(LiveEvent::Unsubscribed(hash)) => {
                 let key = retiring
                     .iter()
@@ -1355,12 +1356,13 @@ async fn run_session(
         } else if statistics_key.is_some() {
             statistics_key
         } else {
-            let symbol = ccxt::value::get_value_k(&raw, "symbol");
+            let named = ccxt::value::get_value_k(&raw, "symbol");
+            let symbol = kept.as_deref().or(named.as_str());
             active
                 .iter()
                 .find(|(_, current)| {
                     current.feed.spec.channel == LiveChannel::Client(RealtimeChannel::OrderBook)
-                        && symbol.as_str() == Some(current.feed.spec.symbol.as_str())
+                        && symbol == Some(current.feed.spec.symbol.as_str())
                 })
                 .map(|(key, _)| key.clone())
         };
@@ -1373,7 +1375,7 @@ async fn run_session(
             continue;
         };
         let spec = Arc::clone(&current.feed.spec);
-        if spec.channel != LiveChannel::Statistics {
+        if spec.channel != LiveChannel::Statistics && kept.is_none() {
             current.retained = Some(raw.clone());
         }
         // Convert only as deep as the deepest current viewer renders; the
@@ -1384,9 +1386,17 @@ async fn run_session(
         let update = match spec.channel {
             LiveChannel::Client(RealtimeChannel::OrderBook) => {
                 let demanded = current.feed.delivery.depth.required();
+                let converted = if kept.is_some() {
+                    match provider.kept_book(&spec, demanded) {
+                        Some(book) => Ok(book),
+                        None => continue,
+                    }
+                } else {
+                    convert_book_to_depth(raw, &spec.symbol, demanded)
+                };
                 book_policy(current, &spec)
                     .and_then(|policy| {
-                        convert_book_to_depth(raw, &spec.symbol, demanded).map(|(book, served)| {
+                        converted.map(|(book, served)| {
                             book_depth = served;
                             book.with_policy(policy)
                         })

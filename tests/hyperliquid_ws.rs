@@ -20,7 +20,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use axum::{
     extract::{
         ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade},
-        State,
+        RawQuery, State,
     },
     http::StatusCode,
     response::IntoResponse,
@@ -353,11 +353,16 @@ async fn info_handler(State(upstream): State<Upstream>, Json(request): Json<Valu
     Json(response)
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(upstream): State<Upstream>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| serve_socket(socket, upstream))
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    RawQuery(query): RawQuery,
+    State(upstream): State<Upstream>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| serve_socket(socket, query.is_some(), upstream))
 }
 
-async fn serve_socket(socket: WebSocket, upstream: Upstream) {
+/// A `grouped` connection carries books only.
+async fn serve_socket(socket: WebSocket, grouped: bool, upstream: Upstream) {
     upstream.set_counters(|counters| {
         counters.connections += 1;
         counters.active += 1;
@@ -371,6 +376,7 @@ async fn serve_socket(socket: WebSocket, upstream: Upstream) {
             tokio::select! {
                 _ = writer_close.recv() => break,
                 payload = outbound.recv() => match payload {
+                    Ok(frame) if grouped && matches!(frame["channel"].as_str(), Some("trades" | "candle")) => continue,
                     Ok(frame) => {
                         if sender
                             .send(AxumWsMessage::Text(frame.to_string().into()))
@@ -1433,7 +1439,8 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
                 && upstream.subscribe_frames("candle", "xyz:BTC").len() == 1
         })
         .await;
-    assert_eq!(h.upstream.counters().connections, 1);
+    // A grouped book has a connection of its own.
+    assert_eq!(h.upstream.counters().connections, 2);
 
     // Aggregation is routed to stock, not silently dropped.
     let book = h.upstream.subscribe_frames("l2", "BTC");
@@ -1458,7 +1465,8 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
     assert_eq!(candles["data"][0][0], json!(TIME));
     assert_eq!(candles["data"][0][4], json!(200.0));
 
-    // Unsubscribing releases exactly this viewer and routes the native coin.
+    // Unsubscribing releases exactly this viewer: its connection closes, and
+    // the other one goes on.
     send_json(
         &mut client,
         command(
@@ -1472,13 +1480,10 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
     let unsubscribed = next_typed(&mut client, "unsubscribed", BTC).await;
     assert_eq!(unsubscribed["topic"]["symbol"], json!(BTC));
     h.upstream
-        .wait_until("primary book native-coin unsubscribe", |upstream| {
-            upstream.unsubscribe_frames("l2", "BTC").len() == 1
+        .wait_until("the end of the grouped connection", |upstream| {
+            upstream.counters().active == 1
         })
         .await;
-    let frame = &h.upstream.unsubscribe_frames("l2", "BTC")[0];
-    assert_eq!(frame["subscription"]["c"], json!("BTC"));
-    assert_eq!(frame["subscription"]["s"], json!(5));
     assert!(h
         .upstream
         .unsubscribe_frames("trades", "abc:BTC")
