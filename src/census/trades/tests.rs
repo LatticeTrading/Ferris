@@ -28,6 +28,8 @@ pub(in crate::census) struct Peer {
     /// Positions by wallet; others hold nothing.
     pub holdings: Arc<Mutex<HashMap<String, Value>>>,
     pub asked: Arc<Mutex<Vec<String>>>,
+    /// The answers to other types of request.
+    pub answers: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 /// The values of one exchange: mark and open interest of both sides.
@@ -58,6 +60,7 @@ impl Peer {
             subscribed: Arc::default(),
             holdings: Arc::default(),
             asked: Arc::default(),
+            answers: Arc::default(),
         };
         let app = Router::new()
             .route("/info", post(info))
@@ -96,7 +99,10 @@ async fn info(State(peer): State<Peer>, Json(request): Json<Value>) -> Json<Valu
             peer.asked.lock().push(user);
             json!({"assetPositions": holdings.unwrap_or(json!([]))})
         }
-        other => panic!("asked for {other}"),
+        other => {
+            let answer = peer.answers.lock().get(other).cloned();
+            answer.unwrap_or_else(|| panic!("asked for {other}"))
+        }
     })
 }
 

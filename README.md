@@ -2351,6 +2351,33 @@ Positions opened, added to, reduced, closed or flipped, newest first: `market`, 
 - It happened between `after` and `before`, two readings of the account. Where changes come from trades both are the trade's time.
 - Changes of one wallet and market within 10 minutes are one. The last 5,000 are kept, for 24 hours.
 
+#### `GET /v1/hyperliquid/twaps`
+
+Every large TWAP running on Hyperliquid's main exchange and on `xyz`, whoever's it is, the one with the most dollars left first. It runs with the census.
+
+| Parameter | Meaning |
+|---|---|
+| `minNotional` | Only TWAPs that trade at least this much in all, in dollars. Default 0. |
+| `limit` | 1 to 500, default 200. |
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798368986091, "stale": false, "watchingSince": 1798368797554,
+  "twaps": [
+    {"id": 3273391, "address": "0xd7a46fef2cc321fdd9959dfabb58e92ae2085a06", "coin": "ETH", "side": "buy",
+     "size": 300.0, "filledSize": 153.4303, "averagePrice": 1594.71, "notional": 477600.0,
+     "reduceOnly": false, "randomize": false,
+     "startedAt": 1798361609532, "endsAt": 1798376009532, "lastSliceAt": 1798368962098}
+  ]
+}
+```
+
+- Hyperliquid has no list of them. Each slice trades in public with the wallet's address, and a wallet whose slices of one market reach $1,000 within five minutes is asked what it runs. A smaller TWAP is listed only if its wallet has a larger one too.
+- `size` and `filledSize` are in the coin, `notional` is `size` at the last price. `filledSize` and `averagePrice` are `null` until they were read: at once on the main exchange, while on `xyz` thousands of slices may have to be added up first, which can take minutes. Of two alike of one wallet they are up to five minutes old.
+- `watchingSince` is since when the trades are read, interruptions of under ten minutes not counted. `stale` is true while the socket is down.
+- It takes at most 240 of Hyperliquid's request weight a minute, beside the census's 230. A TWAP leaves the list when Hyperliquid no longer has it: it is asked when time is up, everything is filled, or no slice came for three minutes.
+
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 CENSUS_OFF`, `503 SOURCE_OFF` if `SOURCES_OFF` names the exchange.
 ### Events
 
