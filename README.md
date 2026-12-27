@@ -2016,6 +2016,47 @@ Open interest, 24h volume and funding of all recorded markets, added up by excha
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 
+### Events
+
+What is dated: US economic releases, the Fed's meetings, networks' upgrades, votes, large mints and burns of stablecoins. Ferris reads every source on its own timer, also with nobody connected, so this needs `EVENTS=1`. With `RECORDER_PATH` the events are kept in the recorder's database and outlive a restart; without it the sources fill the list again.
+
+| Source | Gives | Read every |
+| --- | --- | --- |
+| Bureau of Labor Statistics | CPI, jobs report, PPI; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
+| Bureau of Economic Analysis | GDP, personal income and PCE prices | 6 h |
+| Federal Reserve Board | decisions, minutes, press conferences, speeches | 6 h |
+| Forkcast, Snapshot | Ethereum's upgrades; votes on 21 protocols | 6 h, 10 min |
+| Ethereum, through PublicNode | mints and burns of USDC and USDT from $50M an hour | 60 s |
+
+#### `GET /v1/events`
+
+Query: `from`, `to` (ms; default 14 days back to 120 ahead, at most five years apart), `kinds` (comma-separated: `release`, `fed`, `speech`, `regulator`, `notice`, `status`, `transfer`, `upgrade`, `vote`, `stablecoin`), `importance` (`low`, `medium`, `high`: the least wanted), `asset` or `marketId` (a coin's events and those that name none), `limit` (1 to 2,000, default 1,000: the nearest to now).
+
+```json
+{
+  "timestamp": 1798366730000, "total": 1,
+  "sources": [
+    { "id": "bls", "name": "U.S. Bureau of Labor Statistics", "url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "fetchedAt": 1798366729556, "stale": false, "coversFrom": 1793971800000, "coversUntil": 1828877400000 }
+  ],
+  "events": [
+    { "id": "bls:cpi:2026-12", "source": "bls", "kind": "release", "topic": "cpi", "importance": "high",
+      "title": "US CPI, December", "detail": null, "at": 1799847000000, "until": null, "precision": "minute",
+      "tentative": false, "publishedAt": null, "exchange": null, "assets": [],
+      "url": "https://www.bls.gov/news.release/cpi.nr0.htm", "seenAt": null, "updatedAt": null,
+      "values": [{ "name": "CPI, month on month", "unit": "percent", "actual": null, "previous": -0.08, "revised": false }],
+      "odds": null }
+  ]
+}
+```
+
+- `at` is when it happens, `publishedAt` when the source said so, `seenAt` when Ferris first had it. `seenAt` is `null` for what a source already held at its first read.
+- With `precision` `day`, `at` is 00:00 UTC of the date, which is all that is known.
+- `values` keeps what was read when a release came out. `revised` says that the source has another figure today, or that Ferris first read it days after the release.
+- `coversFrom` and `coversUntil` are the first and last date of a source with a calendar.
+- A source that fails is `stale` and keeps its last events. A future date that leaves its calendar is removed.
+- Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `503 EVENTS_OFF`, and `503 UPSTREAM_REQUEST_FAILED` until the first source has answered.
+
 ### Health
 
 `GET /healthz`
@@ -2103,10 +2144,12 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
-- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views)
+- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views. The Bureau of Labor Statistics refuses some addresses without it)
 - `WIKIMEDIA_BASE_URL` (default: `https://wikimedia.org/api/rest_v1`; daily views of coins' Wikipedia articles)
 - `HACKER_NEWS_BASE_URL` (default: `https://hn.algolia.com/api/v1`; stories a week about BTC and ETH)
 - `ETHBEAT_BASE_URL` (default: `https://api.ethbeat.org/v1`; value secured by layer 2s and their transactions in `/v1/series`)
+- `EVENTS` (default: unset; `1` reads the sources of [events](#events))
+- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`)
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
