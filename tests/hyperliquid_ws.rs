@@ -1368,7 +1368,6 @@ async fn websocket_protocol_selects_by_opaque_market_id_and_dex_and_aggregates_b
     let h = Harness::start().await;
     let rows = h.catalog().await;
     let primary = row(&rows, "BTC").clone();
-    let xyz = row(&rows, "xyz:BTC").clone();
     let abc = row(&rows, "abc:BTC").clone();
 
     let (mut client, _) = connect_async(format!("{}/v1/ws", h.base.replace("http:", "ws:")))
