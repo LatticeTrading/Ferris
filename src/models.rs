@@ -358,6 +358,9 @@ pub struct UnifiedMarket {
     pub market_type: UnifiedMarketType,
     /// `None`, sent as null, where the venue does not say.
     pub asset_class: Option<AssetClass>,
+    /// When the contract settles, in ms. `None`, sent as null, for what does
+    /// not expire: spot and perpetuals, even one about to be delisted.
+    pub expiry: Option<i64>,
     pub active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_order_size: Option<f64>,
@@ -966,6 +969,7 @@ mod tests {
             base: "BTC".to_string(),
             quote: "USDC".to_string(),
             market_type: UnifiedMarketType::Perp,
+            expiry: None,
             asset_class: None,
             active: true,
             min_order_size: None,
@@ -987,7 +991,7 @@ mod tests {
             encoded,
             json!({
                 "exchange": "hyperliquid", "symbol": "BTC/USDC", "base": "BTC",
-                "quote": "USDC", "type": "perp", "assetClass": null, "active": true, "info": {},
+                "quote": "USDC", "type": "perp", "assetClass": null, "expiry": null, "active": true, "info": {},
                 "marketId": "[\"hyperliquid\",\"perp\",null,\"\",\"BTC\"]",
                 "exchangeMarketId": "BTC", "category": null, "dex": "",
                 "contractType": null, "settle": null, "settlementAssetId": null,
@@ -1005,7 +1009,7 @@ mod tests {
             encoded,
             json!({
                 "exchange": "hyperliquid", "symbol": "BTC/USDC", "base": "BTC",
-                "quote": "USDC", "type": "perp", "assetClass": "preIpo", "active": true, "info": {},
+                "quote": "USDC", "type": "perp", "assetClass": "preIpo", "expiry": null, "active": true, "info": {},
             })
         );
         assert_eq!(

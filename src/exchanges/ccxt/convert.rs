@@ -63,6 +63,9 @@ pub(super) fn convert_market(
         quote: display_quote,
         market_type,
         asset_class: super::venues::dispatch!(venue, exchange => exchange::asset_class(market, raw_info)),
+        expiry: (market_type != UnifiedMarketType::Perp)
+            .then(|| raw.get("expiry").and_then(JsonValue::as_i64))
+            .flatten(),
         active: metadata.active,
         min_order_size,
         tick_size,

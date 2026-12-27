@@ -616,6 +616,8 @@ Snapshot endpoint for exchange symbols/market metadata, acquired from stock CCXT
 
 Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. It is the venue's own filing, not a judgement: Binance `underlyingType` (futures only), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`. Hyperliquid's own perpetuals are `crypto`, its builder markets are filed by `perpCategories`, and its spot tokens are `null`. Every other exchange is `null`.
 
+Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
+
 Every retained catalog row includes `marketId`, `exchangeMarketId`, `category`, `dex`, `contractType`, `settle`, and `settlementAssetId`. Opaque IDs preserve native market/product identity; do not derive them from display symbols. Hyperliquid primary perps have `dex: ""`, and spot IDs use metadata `@index`. Binance/Aster IDs preserve native symbols with null category/DEX, for example `["binance","perp",null,null,"BTCUSDT"]`; native `marginAsset` supplies contract settlement. Bybit IDs carry product category and native contract settlement. Extended uses native `BTC-USD` and USD collateral identity; `info.isRfq`/`info.isOffHours` retain execution metadata when present. Lighter IDs use numeric native IDs as strings. Statistics still accept only their existing supported products/scopes; catalog identity alone is not a statistics capability.
 
 
@@ -644,6 +646,7 @@ Response body:
       "quote": "USDT",
       "type": "perp",
       "assetClass": "crypto",
+      "expiry": null,
       "active": true,
       "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"ADAUSDT\"]",
       "exchangeMarketId": "ADAUSDT",

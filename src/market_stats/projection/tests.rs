@@ -117,6 +117,7 @@ fn row(
             base: "SAME".to_string(),
             quote: "USDC".to_string(),
             market_type: product,
+            expiry: None,
             asset_class: None,
             active,
             min_order_size: None,

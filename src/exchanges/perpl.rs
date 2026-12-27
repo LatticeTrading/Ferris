@@ -358,6 +358,7 @@ fn market(m: &Market) -> Result<UnifiedMarket, ExchangeError> {
         base: m.name.clone(),
         quote: "AUSD".into(),
         market_type: UnifiedMarketType::Perp,
+        expiry: None,
         asset_class: None,
         active: m.config.is_open,
         min_order_size: None,

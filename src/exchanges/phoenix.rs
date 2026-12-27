@@ -1403,6 +1403,7 @@ fn market_to_unified(m: &PhoenixMarket) -> Result<UnifiedMarket, ExchangeError> 
         base: m.symbol.clone(),
         quote: "USD".into(),
         market_type: UnifiedMarketType::Perp,
+        expiry: None,
         asset_class: None,
         active: active(&m.market_status),
         min_order_size: Some(min_order_size),

@@ -13,6 +13,7 @@ fn market(product: UnifiedMarketType, inverse: bool, info: Value) -> CatalogMark
             base: "BTC".into(),
             quote: "USD".into(),
             market_type: product,
+            expiry: None,
             asset_class: None,
             active: true,
             min_order_size: Some(10.0),

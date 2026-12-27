@@ -626,6 +626,7 @@ fn unified(m: &Market, with_native: bool) -> Result<UnifiedMarket, ExchangeError
         base: m.base.clone(),
         quote: m.quote.clone(),
         market_type: UnifiedMarketType::Perp,
+        expiry: None,
         asset_class: None,
         // D5: halted-but-listed stays active; only delisting deactivates.
         active: !m.delisted,
