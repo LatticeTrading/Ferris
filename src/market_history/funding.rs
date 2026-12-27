@@ -460,6 +460,7 @@ impl MarketHistory {
             available_from: market.listed_at.map(|_| begins),
             fetched_at: wanted.now,
             stale: false,
+            partial: false,
         };
         if wanted.until <= begins {
             return Ok(series);
@@ -555,6 +556,7 @@ impl MarketHistory {
             available_from: since,
             fetched_at: wanted.now,
             stale: end > wanted.now && recorder.is_behind(wanted.now),
+            partial: false,
         })
     }
 
