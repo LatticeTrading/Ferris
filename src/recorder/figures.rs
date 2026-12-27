@@ -13,11 +13,11 @@ use super::{
     hour_of,
     live::Live,
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
-    read::{instant, median, value, Of, Total},
+    read::{instant, median, value},
     store::or_empty,
+    totals::{self, MarketTotals},
     Field, DAY, HOUR, MINUTE,
 };
-use crate::models::UnifiedMarketType;
 
 /// The windows changes are given for.
 pub const WINDOWS: [(&str, i64); 4] = [
@@ -44,6 +44,7 @@ pub struct Figures {
     pub exchanges: Vec<ExchangeState>,
     /// Every market with a value in the last 10 minutes.
     pub markets: Vec<MarketFigures>,
+    pub totals: MarketTotals,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,62 +200,9 @@ impl Prices {
     }
 }
 
-fn change(now: Option<f64>, then: Option<f64>) -> Option<f64> {
+pub(super) fn change(now: Option<f64>, then: Option<f64>) -> Option<f64> {
     let change = (now? / then? - 1.0) * 100.0;
     change.is_finite().then_some(change)
-}
-
-/// Sums of everything, each exchange and each coin.
-pub(super) fn totals(at: i64, rows: &[MarketFigures]) -> Vec<(Of, Total)> {
-    #[derive(Default)]
-    struct Sum {
-        total: Total,
-        weight: f64,
-        paid: f64,
-    }
-    let mut sums: BTreeMap<Of, Sum> = BTreeMap::new();
-    for row in rows {
-        if row.oi_usd.is_none() && row.volume_24h_usd.is_none() {
-            continue;
-        }
-        let market = &row.market;
-        for of in [
-            Of::All,
-            Of::Exchange(market.identity.exchange.clone()),
-            Of::Coin(market.coin.clone()),
-        ] {
-            let sum = sums.entry(of).or_default();
-            sum.total.markets += 1;
-            for (total, value) in [
-                (&mut sum.total.oi_usd, row.oi_usd),
-                (&mut sum.total.volume_usd, row.volume_24h_usd),
-            ] {
-                if let Some(value) = value {
-                    *total.get_or_insert(0.0) += value;
-                }
-            }
-            if market.identity.market_type == UnifiedMarketType::Perp {
-                if let (Some(oi), Some(funding)) = (row.oi_usd, row.funding) {
-                    sum.weight += oi;
-                    sum.paid += oi * funding;
-                }
-            }
-        }
-    }
-    sums.into_iter()
-        .map(|(of, sum)| {
-            let funding = (sum.weight > 0.0).then(|| sum.paid / sum.weight);
-            let time = at;
-            (
-                of,
-                Total {
-                    time,
-                    funding,
-                    ..sum.total
-                },
-            )
-        })
-        .collect()
 }
 
 /// `depth` is the database whose job reads the books.
@@ -268,6 +216,7 @@ pub(super) fn figures(
     let current = Instant::read(live, conn, at)?;
     let mut rows = current.markets(&live.read().markets);
 
+    let mut day_ago = Vec::new();
     for (window, (_, length)) in WINDOWS.into_iter().enumerate() {
         let mut then = at - length;
         if length > DAY {
@@ -280,6 +229,9 @@ pub(super) fn figures(
             funding: Vec::new(),
             volume: Vec::new(),
         };
+        if length == DAY {
+            day_ago = past.markets(&live.read().markets);
+        }
         for row in &mut rows {
             let market = &row.market;
             row.oi_change[window] =
@@ -307,6 +259,7 @@ pub(super) fn figures(
         coins,
         database_bytes: 0,
         last_backup_at,
+        totals: totals::work_out(at, &rows, &day_ago, &exchanges),
         exchanges,
         markets: rows,
     })

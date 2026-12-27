@@ -1,7 +1,11 @@
-//! `GET /v1/recorder` and `GET /v1/recorder/markets`, answered from what the
+//! `GET /v1/recorder`, `GET /v1/recorder/markets` and `GET /v1/market-totals`,
+//! answered from what the
 //! last round left in memory.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
@@ -16,7 +20,8 @@ use serde_json::json;
 use super::{
     block::six_digits,
     figures::{MarketFigures, WINDOWS},
-    Recorder, StoreError, MINUTE,
+    read::Total,
+    Funding, Group, Recorder, StoreError, MINUTE,
 };
 use crate::proxy_cache::{self, now_ms};
 
@@ -256,11 +261,180 @@ async fn get_markets(
     ))
 }
 
+const TOTALS_LIMIT: usize = 500;
+const MAX_TOTALS_LIMIT: usize = 2_000;
+const MAX_MARKET_IDS: usize = 100;
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum By {
+    #[default]
+    Exchange,
+    Coin,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TotalsQuery {
+    #[serde(default)]
+    by: By,
+    limit: Option<usize>,
+    /// A JSON array, because the ids contain commas.
+    market_ids: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Rate<'a> {
+    exchange: &'a str,
+    apr: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Largest<'a> {
+    exchange: &'a str,
+    market_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TotalsRow<'a> {
+    key: &'a str,
+    oi_usd: Option<f64>,
+    oi_share: Option<f64>,
+    oi24h: Option<f64>,
+    volume24h_usd: Option<f64>,
+    volume_share: Option<f64>,
+    funding_apr: Option<f64>,
+    funding_low: Option<Rate<'a>>,
+    funding_high: Option<Rate<'a>>,
+    markets: u32,
+    exchanges: usize,
+    /// Those of the query that are this coin.
+    market_ids: Vec<&'a str>,
+    /// Exchange, weight in percent, percent a year.
+    members: Vec<(&'a str, f64, f64)>,
+    largest: Option<Largest<'a>>,
+}
+
+impl<'a> TotalsRow<'a> {
+    fn new(group: &'a Group, all: &Total, market_ids: Vec<&'a str>) -> Self {
+        let share = |part: Option<f64>, all: Option<f64>| {
+            let share = part? / all? * 100.0;
+            share.is_finite().then(|| six_digits(share))
+        };
+        let rate = |member: &'a Funding| Rate {
+            exchange: &member.exchange,
+            apr: six_digits(member.apr),
+        };
+        let rates = || group.funding.iter();
+        let by_apr = |a: &&Funding, b: &&Funding| a.apr.total_cmp(&b.apr);
+        Self {
+            key: &group.key,
+            oi_usd: group.total.oi_usd.map(six_digits),
+            oi_share: share(group.total.oi_usd, all.oi_usd),
+            oi24h: group.oi_change_24h.map(six_digits),
+            volume24h_usd: group.total.volume_usd.map(six_digits),
+            volume_share: share(group.total.volume_usd, all.volume_usd),
+            funding_apr: group.total.funding.map(six_digits),
+            funding_low: rates().min_by(by_apr).map(rate),
+            funding_high: rates().max_by(by_apr).map(rate),
+            markets: group.total.markets,
+            exchanges: group.exchanges,
+            market_ids,
+            members: rates()
+                .map(|member| {
+                    let weight = six_digits(member.weight);
+                    (member.exchange.as_str(), weight, six_digits(member.apr))
+                })
+                .collect(),
+            largest: group.largest.as_ref().map(|market| Largest {
+                exchange: &market.identity.exchange,
+                market_id: &market.identity.market_id,
+            }),
+        }
+    }
+}
+
+async fn get_totals(
+    State(routes): State<Arc<Routes>>,
+    query: Result<Query<TotalsQuery>, QueryRejection>,
+) -> Result<Response, RouteError> {
+    let figures = routes.recorder.figures().await?;
+    let Query(query) = query.map_err(|error| RouteError::Validation(error.body_text()))?;
+    let limit = query.limit.unwrap_or(TOTALS_LIMIT);
+    if !(1..=MAX_TOTALS_LIMIT).contains(&limit) {
+        return Err(RouteError::Validation(format!(
+            "`limit` must be 1 to {MAX_TOTALS_LIMIT}"
+        )));
+    }
+    let market_ids = query
+        .market_ids
+        .map(|ids| match serde_json::from_str::<Vec<String>>(&ids) {
+            _ if query.by != By::Coin => Err("`marketIds` goes with `by=coin` only".to_string()),
+            Ok(ids) if ids.len() <= MAX_MARKET_IDS => Ok(ids),
+            _ => Err(format!(
+                "`marketIds` must be a JSON array of up to {MAX_MARKET_IDS} market ids"
+            )),
+        })
+        .transpose()
+        .map_err(RouteError::Validation)?;
+
+    let totals = &figures.totals;
+    let groups = match query.by {
+        By::Exchange => &totals.exchanges,
+        By::Coin => &totals.coins,
+    };
+    let rows: Vec<_> = match &market_ids {
+        None => groups
+            .iter()
+            .take(limit)
+            .map(|group| TotalsRow::new(group, &totals.all, Vec::new()))
+            .collect(),
+        Some(ids) => {
+            let mut asked: HashMap<String, Vec<&str>> = HashMap::new();
+            for id in ids {
+                if let Some(market) = routes.recorder.market(id) {
+                    asked.entry(market.coin.clone()).or_default().push(id);
+                }
+            }
+            groups
+                .iter()
+                .filter_map(|group| {
+                    let ids = asked.remove(&group.key)?;
+                    Some(TotalsRow::new(group, &totals.all, ids))
+                })
+                .collect()
+        }
+    };
+    let stale = is_stale(figures.recorded_at);
+    Ok(cached(
+        json!({
+            "source": SOURCE,
+            "recordedAt": figures.recorded_at,
+            "stale": stale,
+            "by": query.by,
+            "total": {
+                "oiUsd": totals.all.oi_usd.map(six_digits),
+                "oi24h": totals.oi_change_24h.map(six_digits),
+                "volume24hUsd": totals.all.volume_usd.map(six_digits),
+                "exchanges": totals.exchanges.len(),
+                "keys": groups.len(),
+            },
+            "silent": totals.silent,
+            "rows": rows,
+        }),
+        stale,
+    ))
+}
+
 /// `exchanges` are the ids Ferris serves.
 pub fn router(recorder: Recorder, exchanges: impl IntoIterator<Item = String>) -> Router {
     Router::new()
         .route("/v1/recorder", get(get_recorder))
         .route("/v1/recorder/markets", get(get_markets))
+        .route("/v1/market-totals", get(get_totals))
         .with_state(Arc::new(Routes {
             recorder,
             exchanges: exchanges.into_iter().collect(),
