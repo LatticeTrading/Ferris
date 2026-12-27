@@ -55,7 +55,6 @@ pub(crate) trait Session<S>: Send {
 }
 
 pub(crate) struct Feed<S> {
-    pub key: String,
     pub spec: S,
     sender: broadcast::Sender<Publication>,
     delivery: Arc<DeliveryState>,
@@ -162,7 +161,7 @@ impl<P: Protocol> SharedHub<P> {
             }
             control.feeds.retain(|_, f| f.demanded());
             if control.feeds.len() < self.protocol.capacity() {
-                let (feed, receiver) = new_feed(key.clone(), spec, owner.changed.clone());
+                let (feed, receiver) = new_feed(spec, owner.changed.clone());
                 control.feeds.insert(key, feed);
                 owner.changed.notify_one();
                 return Ok(receiver);
@@ -174,7 +173,7 @@ impl<P: Protocol> SharedHub<P> {
             ));
         }
         let changed = Arc::new(Notify::new());
-        let (feed, receiver) = new_feed(key.clone(), spec, changed.clone());
+        let (feed, receiver) = new_feed(spec, changed.clone());
         let control = Arc::new(Mutex::new(Control {
             accepting: true,
             feeds: HashMap::from([(key, feed)]),
@@ -221,13 +220,12 @@ impl<P: Protocol> SharedHub<P> {
         }
     }
 }
-fn new_feed<S>(key: String, spec: S, changed: Arc<Notify>) -> (Arc<Feed<S>>, RealtimeReceiver) {
+fn new_feed<S>(spec: S, changed: Arc<Notify>) -> (Arc<Feed<S>>, RealtimeReceiver) {
     let (sender, receiver) = broadcast::channel(QUEUE);
     let delivery = Arc::new(DeliveryState::default());
     let receiver = RealtimeReceiver::new(receiver, delivery.clone(), changed);
     (
         Arc::new(Feed {
-            key,
             spec,
             sender,
             delivery,

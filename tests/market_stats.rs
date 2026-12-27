@@ -645,6 +645,72 @@ async fn wait_count(counter: &AtomicUsize, expected: usize) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn capabilities_name_the_candle_intervals_of_each_product() {
+    let (_mock, upstream, up_stop, up_server) = hyperliquid_server().await;
+    let source: Arc<dyn MarketDataExchange> =
+        ccxt_stats_exchange(Venue::Hyperliquid, &upstream, 2_000);
+    let (url, state, stop, server) = backend(source).await;
+    let caps: Value = reqwest::get(format!("{url}/v1/capabilities"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let features = |exchange: &str| {
+        let entries = caps["exchanges"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["exchange"] == exchange);
+        entry.unwrap()["features"].clone()
+    };
+    let names = |list: &str| json!(list.split(' ').collect::<Vec<_>>());
+    let contracts = names("1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M");
+
+    let binance = features("binance");
+    assert_eq!(
+        binance["fetchOhlcv"]["timeframes"],
+        json!({
+            "spot": names("1s 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M"),
+            "future": contracts, "perp": contracts, "option": contracts
+        })
+    );
+    assert_eq!(
+        binance["realtime"]["ohlcv"]["timeframes"],
+        binance["fetchOhlcv"]["timeframes"]
+    );
+    for other in ["fetchTrades", "fetchOrderBook", "fetchMarkets"] {
+        assert!(binance[other].get("timeframes").is_none(), "{other}");
+    }
+    assert!(binance["realtime"]["trades"].get("timeframes").is_none());
+
+    // Bybit has no option candles.
+    let bybit = names("1m 3m 5m 15m 30m 1h 2h 4h 6h 12h 1d 1w 1M");
+    assert_eq!(
+        features("bybit")["fetchOhlcv"]["timeframes"],
+        json!({"spot": bybit, "future": bybit, "perp": bybit})
+    );
+    let kucoin = names("1m 5m 15m 30m 1h 2h 4h 8h 12h 1d 1w");
+    assert_eq!(
+        features("kucoin")["fetchOhlcv"]["timeframes"],
+        json!({
+            "spot": names("1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 1w 1M"),
+            "future": kucoin, "perp": kucoin
+        })
+    );
+    // History only: the live channel is unsupported and names none.
+    let lighter = features("lighterxyz");
+    assert_eq!(
+        lighter["fetchOhlcv"]["timeframes"]["perp"],
+        names("1m 5m 15m 30m 1h 4h 12h 1d")
+    );
+    assert_eq!(lighter["realtime"]["ohlcv"]["timeframes"], json!({}));
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    drop(state);
+    up_stop.send(()).unwrap();
+    up_server.await.unwrap();
+}
+
+#[tokio::test]
 async fn market_stats_http_capabilities_bounds_and_catalog_proof() {
     let (mock, upstream, up_stop, up_server) = hyperliquid_server().await;
     let source: Arc<dyn MarketDataExchange> =

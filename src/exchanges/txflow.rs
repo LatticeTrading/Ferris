@@ -900,6 +900,13 @@ impl MarketDataExchange for TxflowExchange {
                 ),
             },
         }
+        .with_timeframes(
+            [(
+                UnifiedMarketType::Perp,
+                realtime::INTERVALS.map(String::from).to_vec(),
+            )]
+            .into(),
+        )
     }
     async fn fetch_markets(&self, p: FetchMarketsParams) -> Result<MarketCatalog, ExchangeError> {
         validate_params(&p.params)?;

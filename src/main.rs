@@ -11,7 +11,6 @@ use ferris_market_data_backend::{
     ethos::{self, EthosService},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
-        perpl::PerplExchange,
         phoenix::PhoenixExchange,
         registry::ExchangeRegistry,
         txflow::TxflowExchange,
@@ -76,7 +75,6 @@ async fn main() -> anyhow::Result<()> {
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
     ccxt.prewarm();
     let phoenix = Arc::new(PhoenixExchange::new().context("failed to start Phoenix adapter")?);
-    let perpl = Arc::new(PerplExchange::new().context("failed to start Perpl adapter")?);
     let txflow = Arc::new(TxflowExchange::new().context("failed to start TxFlow adapter")?);
 
     let mut registry = ExchangeRegistry::new();
@@ -84,7 +82,6 @@ async fn main() -> anyhow::Result<()> {
         registry.register(Arc::new(CcxtExchange::new(venue, ccxt.clone())));
     }
     registry.register(phoenix.clone());
-    registry.register(perpl.clone());
     registry.register(txflow.clone());
     registry.register(Arc::new(
         VariationalExchange::new().context("failed to start Variational adapter")?,
@@ -92,7 +89,6 @@ async fn main() -> anyhow::Result<()> {
 
     let realtime = RealtimeService::new(ccxt.clone())
         .with_native(phoenix)
-        .with_native(perpl)
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;

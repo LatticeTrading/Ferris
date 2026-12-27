@@ -13,7 +13,7 @@ use ferris_market_data_backend::{
         ccxt::Venue,
         traits::{MarketDataExchange, MarketStatsSource},
     },
-    models::FetchMarketStatsParams,
+    models::{FetchMarketStatsParams, FetchMarketsParams},
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -34,6 +34,8 @@ const FIELDS: [&str; 7] = [
 struct BybitMock {
     // (kind, category, status, baseCoin) -> reply.
     replies: Arc<RwLock<BTreeMap<(String, String, String, String), super::Reply>>>,
+    // Page cursor -> later page of the BTC option list.
+    option_pages: Arc<RwLock<BTreeMap<String, Value>>>,
     counts: Arc<RwLock<BTreeMap<String, usize>>>,
 }
 
@@ -299,6 +301,15 @@ async fn handler(State(mock): State<BybitMock>, request: Request<axum::body::Bod
         None if kind == "tickers" && category == "option" => "BTC".to_string(),
         None => String::new(),
     };
+    if let Some(cursor) = params.get("cursor") {
+        assert_eq!((category.as_str(), base_coin.as_str()), ("option", "BTC"));
+        let page = mock.option_pages.read().get(cursor).cloned();
+        let page = page.unwrap_or_else(|| panic!("unexpected page {cursor}"));
+        return Response::builder()
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(page.to_string()))
+            .unwrap();
+    }
     let reply = mock
         .replies
         .read()
@@ -327,6 +338,7 @@ async fn handler(State(mock): State<BybitMock>, request: Request<axum::body::Bod
 async fn server() -> (BybitMock, String, oneshot::Sender<()>, JoinHandle<()>) {
     let mock = BybitMock {
         replies: Arc::new(RwLock::new(BTreeMap::new())),
+        option_pages: Arc::default(),
         counts: Arc::new(RwLock::new(BTreeMap::new())),
     };
     mock.catalog("linear", linear_catalog());
@@ -520,6 +532,62 @@ async fn bybit_spot_product_reports_only_prices_and_volume() {
         );
         assert_eq!(spot["fields"][field]["value"], Value::Null);
     }
+
+    upstream_stop.send(()).unwrap();
+    upstream_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn bybit_option_catalog_follows_every_page_and_lists_what_trades() {
+    let (mock, upstream, upstream_stop, upstream_task) = server().await;
+    let named = |symbol: &str, status: &str| {
+        let mut row = option_catalog().remove(0);
+        row["symbol"] = json!(symbol);
+        row["status"] = json!(status);
+        row
+    };
+    mock.set(
+        "instruments",
+        "option",
+        "",
+        "BTC",
+        StatusCode::OK,
+        envelope("option", option_catalog(), "page2"),
+    );
+    mock.option_pages.write().insert(
+        "page2".into(),
+        envelope(
+            "option",
+            vec![
+                named("BTC-26DEC25-60000-C", "Trading"),
+                named("BTC-26DEC25-70000-C", "PreLaunch"),
+            ],
+            "",
+        ),
+    );
+    let source = super::ccxt_stats_exchange(Venue::Bybit, &upstream, 2_000);
+    let listed = |include_inactive| {
+        let request = FetchMarketsParams {
+            include_inactive,
+            params: json!({"category": "option"}),
+        };
+        let source = &source;
+        async move {
+            let catalog = source.fetch_markets(request).await.unwrap();
+            let mut ids: Vec<String> = catalog
+                .markets
+                .into_iter()
+                .map(|market| market.identity.unwrap().exchange_market_id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    assert_eq!(
+        listed(false).await,
+        ["BTC-26DEC25-50000-C", "BTC-26DEC25-60000-C"]
+    );
+    assert_eq!(listed(true).await.len(), 3);
 
     upstream_stop.send(()).unwrap();
     upstream_task.await.unwrap();

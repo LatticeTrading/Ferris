@@ -29,7 +29,7 @@ async fn idle_session(
     });
     let task = tokio::spawn(async move {
         let changed = Arc::new(Notify::new());
-        let (feed, _receiver) = new_feed("topic".into(), (), changed.clone());
+        let (feed, _receiver) = new_feed((), changed.clone());
         let control = Mutex::new(Control {
             accepting: true,
             feeds: HashMap::from([("topic".into(), feed)]),

@@ -74,33 +74,11 @@ impl<T: Send + Sync + 'static> CatalogCache<T> {
         F: Fn() -> Fut,
         Fut: Future<Output = Result<T, ExchangeError>> + Send + 'static,
     {
-        self.load(self.max_age, fetch).await
-    }
-
-    /// Current catalog only, for callers that publish its contents as an observation.
-    pub async fn current<F, Fut>(&self, fetch: F) -> Result<Shared<T>, ExchangeError>
-    where
-        F: Fn() -> Fut,
-        Fut: Future<Output = Result<T, ExchangeError>> + Send + 'static,
-    {
-        self.load(self.ttl, fetch).await
-    }
-
-    /// Whatever loaded last, however old.
-    pub fn last_good(&self) -> Option<Shared<T>> {
-        self.state.lock().good.clone()
-    }
-
-    async fn load<F, Fut>(&self, max_age: Duration, fetch: F) -> Result<Shared<T>, ExchangeError>
-    where
-        F: Fn() -> Fut,
-        Fut: Future<Output = Result<T, ExchangeError>> + Send + 'static,
-    {
         loop {
             let (good, mut refresh) = {
                 let mut state = self.state.lock();
                 let now = Instant::now();
-                let good = state.good.clone().filter(|g| now < g.at + max_age);
+                let good = state.good.clone().filter(|g| now < g.at + self.max_age);
                 if let Some(good) = good.as_ref().filter(|g| now < g.at + self.ttl) {
                     return Ok(good.clone());
                 }
@@ -132,6 +110,11 @@ impl<T: Send + Sync + 'static> CatalogCache<T> {
                 }
             }
         }
+    }
+
+    /// Whatever loaded last, however old.
+    pub fn last_good(&self) -> Option<Shared<T>> {
+        self.state.lock().good.clone()
     }
 
     fn start(
@@ -238,10 +221,6 @@ mod tests {
         tokio::time::advance(TTL).await;
         let up = Upstream::new(0, down());
         assert_eq!(**cache.get(|| up.fetch()).await.unwrap(), 1);
-        assert!(
-            cache.current(|| up.fetch()).await.is_err(),
-            "an observation is never replayed"
-        );
         assert_eq!(up.calls(), 1);
         tokio::time::advance(MAX_AGE - TTL).await;
         assert!(cache.get(|| up.fetch()).await.is_err());
@@ -258,8 +237,8 @@ mod tests {
         assert_eq!(started.elapsed(), REFRESH_GRACE);
         assert_eq!(**cache.get(|| up.fetch()).await.unwrap(), 1);
         assert_eq!(started.elapsed(), REFRESH_GRACE, "the grace is per refresh");
-        assert_eq!(**cache.current(|| up.fetch()).await.unwrap(), 2);
-        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        tokio::time::sleep_until(started + Duration::from_millis(5001)).await;
+        assert_eq!(**cache.get(|| up.fetch()).await.unwrap(), 2);
         assert_eq!(up.calls(), 1);
     }
 
