@@ -1,0 +1,17 @@
+{"retCode":0,
+"retMsg":"SUCCESS",
+"result":{"category":"option",
+"list":[
+{"symbol":"BTC-24SEP27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1821772800000"},
+{"symbol":"BTC-25JUN27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1813910400000"},
+{"symbol":"BTC-26MAR27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1806048000000"},
+{"symbol":"BTC-26FEB27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1803628800000"},
+{"symbol":"BTC-29JAN27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1801209600000"},
+{"symbol":"BTC-15JAN27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1800000000000"},
+{"symbol":"BTC-8JAN27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1799395200000"},
+{"symbol":"BTC-1JAN27-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1798790400000"},
+{"symbol":"BTC-30DEC26-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1798617600000"},
+{"symbol":"BTC-29DEC26-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1798531200000"},
+{"symbol":"BTC-28DEC26-50000-C-USDT","status":"Trading","baseCoin":"BTC","deliveryTime":"1798444800000"},
+{"symbol":"BTC-27DEC26-50000-C-USDT","status":"Delivering","baseCoin":"BTC","deliveryTime":"1798358400000"}
+]}}

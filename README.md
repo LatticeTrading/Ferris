@@ -51,6 +51,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - Which sector each market of an exchange belongs to: `GET /v1/sectors`; see [Sectors](#sectors)
 - How much an exchange's large perpetuals move like one market: `GET /v1/correlations`; see [Recorder](#recorder)
+- Options of Deribit, Bybit and Binance in one shape, and DVOL beside realised volatility: `GET /v1/options`, `GET /v1/options/{venue}/{underlying}`, `GET /v1/volatility/{coin}`; see [Options](#options)
 - Hyperliquid's traders and vaults ranked, and the names they chose: `GET /v1/hyperliquid/traders`, `GET /v1/hyperliquid/vaults`, `GET /v1/hyperliquid/names`; see [Hyperliquid traders and vaults](#hyperliquid-traders-and-vaults)
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
@@ -1893,6 +1894,72 @@ curl 'http://127.0.0.1:8787/v1/series/market.fear-greed?since=1797638400000'
 The newest values of `ids` (1 to 40, comma-separated), each with the one before (`previous`) and the last one at or before `ago` days earlier (up to 5 numbers from 1 to 3,650). One that fails has `null` values and the code in `error`; the reply is a 200 all the same.
 
 Errors: `404 SERIES_NOT_FOUND`, also for a series that has never been anything but zero; `400 VALIDATION_ERROR`; `422 INVALID_EXCHANGE`; `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, also when a source takes longer than 30 seconds (it goes on, ask again); `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`.
+### Options
+
+Options of [Deribit](https://docs.deribit.com/), [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers) and [Binance](https://developers.binance.com/docs/derivatives/option/market-data) in one shape, over their public HTTP APIs without a key. Nothing is asked before somebody looks. A chain is then kept for 30 seconds, Binance's open interest for 5 minutes, the lists and volatility for an hour. While a venue fails, the last chain is served with `stale: true` for up to 10 minutes, a list or volatility for up to 48 hours. A venue that answers 429 or 418 is not asked for anything here until the time it names, or a minute, has passed.
+
+The same on every venue: volatility in percent (58.44), prices in dollars per coin (USDT and USDC count as dollars, `quote` says which), open interest and volume in coins, greeks per coin with gamma for $1, vega for a point of volatility and theta for a day. What a venue does not say, and a quote nobody makes, is `null`.
+
+- **Deribit** sends no greeks and no volatility of bid and ask. Both are computed with Black-76 on its mark volatility and forward, rate 0, a year of 365 days. Its open interest is 8 hours old by its own documentation. `BTC` settles in coins, `BTC_USDC` is a chain of its own.
+- **Bybit** also has options on stocks. They expire when New York closes, the others at 08:00 UTC.
+- **Binance** quotes a contract, which can be 100 XRP or 1,000 DOGE; prices and volume are converted. It has no forward, so that is the median over the five strikes nearest the index of what call and put say.
+
+#### `GET /v1/options`
+
+What each venue has options on. `underlyings` is `null` for a venue whose list could not be read; the others still answer.
+
+#### `GET /v1/options/{venue}/{underlying}`
+
+`venue` is `deribit`, `bybit` or `binance`, `underlying` an `id` from the list. `contracts=false` leaves out `columns` and `contracts`.
+
+```bash
+curl 'http://127.0.0.1:8787/v1/options/deribit/BTC?contracts=false'
+```
+
+```json
+{
+  "source": "Deribit",
+  "sourceUrl": "https://www.deribit.com",
+  "fetchedAt": 1798367474471,
+  "stale": false,
+  "venue": "deribit",
+  "underlying": "BTC",
+  "coin": "BTC",
+  "settle": "BTC",
+  "quote": "USD",
+  "indexPrice": 49827.36,
+  "openInterestAt": 1798338674471,
+  "expiries": [
+    {
+      "expiry": 1801209600000,
+      "days": 32.89,
+      "forward": 49964.19,
+      "atmIv": 57.79,
+      "call25Iv": 54.85,
+      "put25Iv": 62.64,
+      "riskReversal25": -7.79,
+      "butterfly25": 0.96,
+      "range1Sd": [42007, 59429],
+      "maxPain": 52000,
+      "callOpenInterest": 46151.2,
+      "putOpenInterest": 38160.8,
+      "volume24h": 273.6
+    }
+  ]
+}
+```
+
+- `atmIv` is the volatility at the forward, `call25Iv` and `put25Iv` that of the options with a delta of 0.25 and -0.25, each on a line between the nearest strikes, from options out of the money. `null` where the strikes don't reach. `riskReversal25` is call minus put, `butterfly25` their mean minus `atmIv`, `range1Sd` one standard deviation around the forward.
+- `maxPain` is the listed strike at which all open options of the expiry together pay the least, the lowest if several do; `null` if nothing is open.
+- `contracts` are arrays in the order of `columns`, sorted by expiry, strike, then calls before puts. `bidIv` and `askIv` are `null` where no volatility gives the price, as below what exercising would pay.
+- `openInterestAt` is `null` when the open interest could not be read, and so are the figures made from it.
+
+#### `GET /v1/volatility/{coin}`
+
+For `BTC` and `ETH`: `history` has `[time, dvol, realized]` for each UTC day since 2021-03-24, oldest first, in yearly percent. `dvol` is the close of Deribit's volatility index, which looks 30 days ahead; the last day is still running. `realized` looks back: `√(365 / 30 × Σ r²) × 100` over the 30 daily log returns of the perpetual that end with the last closed day, `null` where one is missing. `days` (1 to 3,650) returns only the newest.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, also for an unknown venue; `404 UNDERLYING_NOT_FOUND`, also for a venue named in `SOURCES_OFF`; `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED` with `Retry-After`; volatility answers `503 SOURCE_OFF` when `SOURCES_OFF` names `deribit`.
+
 ### DEX pools
 
 A coin's largest pools on decentralized exchanges, from [GeckoTerminal](https://www.geckoterminal.com), with the coin's contracts from CoinGecko. **Show the source with a link beside the data**; both ask for it.
@@ -2583,6 +2650,7 @@ Defaults:
 - `TREASURY_BASE_URL` (default: `https://home.treasury.gov`; the US Treasury's yield curves, for the `us.yield.*`, `us.real-yield.*`, `us.spread.*` and `us.breakeven.10y` series of `/v1/series`)
 - `NEWYORKFED_BASE_URL` (default: `https://markets.newyorkfed.org`), `FISCALDATA_BASE_URL` (default: `https://api.fiscaldata.treasury.gov/services/api/fiscal_service`) and `FEDERALRESERVE_BASE_URL` (default: `https://www.federalreserve.gov`): the Fed's rates and reverse repo, the Treasury's account, and the Fed's balance sheet and broad dollar index, for the other `us.*` series of `/v1/series`
 - `CFTC_BASE_URL` (default: `https://publicreporting.cftc.gov`; who holds CME's bitcoin and ether futures, for the `asset.btc.cme-*` and `asset.eth.cme-*` series of `/v1/series`)
+- `DERIBIT_BASE_URL` (default: `https://www.deribit.com/api/v2`; options and volatility. Those of Bybit use `BYBIT_BASE_URL`, those of Binance `https://eapi.binance.com` unless `BINANCE_BASE_URL` names a gateway)
 - `GECKOTERMINAL_BASE_URL` (default: `https://api.geckoterminal.com/api/v2`)
 - `GECKOTERMINAL_CACHE_TTL_SECONDS` (default: `300`; how long a chain's DEX pools are reused)
 - `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; the contracts behind the DEX pools, market caps and exchange volumes in `/v1/series`)

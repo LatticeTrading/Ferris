@@ -42,6 +42,7 @@ use ferris_market_data_backend::{
     impact, liquidation_history,
     market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
+    options::{self, OptionsConfig, OptionsService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
     sectors,
@@ -156,6 +157,8 @@ async fn main() -> anyhow::Result<()> {
         HyperliquidStats::from_env().context("failed to start Hyperliquid statistics client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
+    let options = OptionsService::new(OptionsConfig::from_env(&config))
+        .context("failed to start the options")?;
     let series = SeriesService::new(series::Deps {
         config: SeriesConfig::from_env()?,
         defillama: defillama.clone(),
@@ -247,6 +250,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(options::router(options))
         .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(census::router(census.clone()))
