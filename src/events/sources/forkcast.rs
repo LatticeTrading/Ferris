@@ -1,5 +1,4 @@
-//! Ethereum's upgrades, from Forkcast (<https://forkcast.org>), which the
-//! Ethereum Foundation's protocol support team keeps.
+//! Ethereum's upgrades, from Forkcast (<https://forkcast.org>).
 //!
 //! `GET /api/upgrades.json`, no key: 9 KB, all upgrades since the Merge. It
 //! changes a few times a year; `/llms.txt` beside it says what the members
