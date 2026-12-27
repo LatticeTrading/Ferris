@@ -9,7 +9,7 @@ use super::{
 use crate::{
     models::{CapabilityState, HistoryCapability, HistoryMetric, UnifiedMarketType},
     proxy_cache::now_ms,
-    recorder::{Recorder, DAY, HOUR},
+    recorder::{Recorder, HOUR},
     sources,
 };
 

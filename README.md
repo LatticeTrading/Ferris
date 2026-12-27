@@ -59,6 +59,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the markets added up by exchange and by coin: `GET /v1/market-totals`; the exchanges compared: `GET /v1/exchanges`; see [Recorder](#recorder)
 - The past of a market's figures, and the funding every perpetual of an exchange paid: `GET /v1/market-history`, `GET /v1/funding-summary/{exchange}`, `GET /v1/funding-grid/{exchange}`; see [Market history](#market-history)
+- The terms of one market, its leverage tiers and index among them: `GET /v1/contract`; see [Market history](#market-history)
 - Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
 - Large TWAPs running on Hyperliquid: `GET /v1/hyperliquid/twaps`; see [Census](#census)
 - Dated events, and what each exchange says of its own state: `GET /v1/events`, `GET /v1/exchange-status`; see [Events](#events)
@@ -2746,6 +2747,7 @@ Defaults:
 - `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute this process may spend at Hyperliquid, 1 to 1200. Background requests stop at 70% of it. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
 - `SOLANA_RPC_URL` (default: `https://api.mainnet-beta.solana.com`; asked only with `CENSUS_STATE_PATH`); see [Census](#census)
+- `CENSUS_LIGHTER_DAYS` (default: `90`; days of Lighter's trades the census begins with, 1 to 365); see [Census](#census)
 - `CENSUS_STATE_PATH`, `CENSUS_READ` (default: unset, no census is taken); see [Census](#census). Like `RECORDER_PATH`, the first keeps the socket of Hyperliquid's perpetuals open without viewers
 - `BINANCE_BASE_URL` (default: `https://fapi.binance.com`; default leaves other stock product hosts intact, custom gateways override all public product paths)
 - `BYBIT_BASE_URL` (default: `https://api.bybit.com`)
@@ -3055,6 +3057,7 @@ Hyperliquid public trades use CCXT's shipped `recentTrades` request and trade pa
 Binance live books are owned by the stock CCXT Pro watcher per actual URL, at a fixed 1,000-level contract profile (5,000 for spot). There is no Ferris partial-depth selection (`5`/`10`/`20`) and no Ferris-built REST seed/diff synchronizer; display depth is a per-viewer top-N slice of the owned book and never limits the backing state. Requests with `levels`, `depth`, or `limit` up to 1,000 contracts / 5,000 spot are served from that owner; over-depth requests fail. The `nonce` field carries the stock update ID (`u`) and the timestamp is stock event time `E`, not the former native `T`. The accepted post-bridge `pu` continuity defect applies; see [CCXT_KNOWN_ISSUES.md](CCXT_KNOWN_ISSUES.md).
 
 ### Aster futures realtime streams
+
 Aster live market data uses stock CCXT Pro through the same shared-URL owner and fanout as every other venue. The subscription requests are Ferris's own, because stock 4.5.93 sends them without stream names: `<id>@depth@100ms`, `<id>@aggTrade` and `<id>@kline_<timeframe>`, for perpetuals and spot. Changes that come in within 250 ms are sent as one request, which keeps a connection below Aster's limit of 10 messages a second. Ferris keeps the books itself (see [delivery and lifecycle](#delivery-and-lifecycle)), with 20 levels per side by default and at most 1,000. Realtime `params.levels`, `depth`, or `limit` select the displayed top-N view of the owned book; the `nonce` field carries stock provenance and is not proof of synchronization. Candles are read by the stock Pro parser like on the other supported venues; see the [depth table](#channels-and-book-depth) and the [realtime contract](#ccxt-realtime-contract).
 
 REST defaults: trades 100 rows (maximum 1,000) and candles 200 (maximum 1,500), both capped per the venue limits above; `since` filters trades/candles and `params.until` or `endTime` supplies an upper bound. The catalog defaults to perpetuals and supports explicit stock product selection; `includeInactive` includes inactive rows of the selected product.
