@@ -12,6 +12,8 @@
 //!   public read endpoints, so the frontend can reach anything the recipes do
 //!   not cover through the same cache and budget.
 //!
+//! [`tokens`] has the accounts behind a coin.
+//!
 //! Observed on 2026-12-20:
 //! - Cloudflare answers 403 to a request without a User-Agent.
 //! - Requests without `X-Ethos-Client` share one strict anonymous rate limit;
@@ -39,7 +41,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::proxy_cache::{self, now_ms, Downloads, Policy, RefreshError};
+use crate::{
+    exchanges::traits::ExchangeError,
+    proxy_cache::{self, now_ms, Downloads, Policy, RefreshError},
+    sources,
+};
+
+pub mod tokens;
 
 const DEFAULT_BASE_URL: &str = "https://api.ethos.network/api/v2";
 const DEFAULT_CLIENT_NAME: &str = concat!("ferris-market-data-backend@", env!("CARGO_PKG_VERSION"));
@@ -118,6 +126,8 @@ const LEVELS: [(&str, u32); 10] = [
 #[derive(Debug, Clone)]
 pub struct EthosConfig {
     pub base_url: String,
+    /// The operator switched Ethos off (`SOURCES_OFF`).
+    pub off: bool,
     /// Sent as `X-Ethos-Client`, which gives this server its own rate limit.
     pub client_name: String,
     /// Upstream requests allowed in any 60 seconds; our own ceiling.
@@ -131,6 +141,7 @@ impl Default for EthosConfig {
     fn default() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
+            off: false,
             client_name: DEFAULT_CLIENT_NAME.to_string(),
             requests_per_minute: 120,
             failure_backoff: Duration::from_secs(10),
@@ -141,7 +152,10 @@ impl Default for EthosConfig {
 
 impl EthosConfig {
     pub fn from_env() -> Result<Self, EthosError> {
-        let mut config = Self::default();
+        let mut config = Self {
+            off: sources::is_off(SOURCE),
+            ..Self::default()
+        };
         if let Ok(base_url) = std::env::var("ETHOS_BASE_URL") {
             config.base_url = base_url;
         }
@@ -171,6 +185,14 @@ pub enum EthosError {
     Validation(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("no Ethos account is known for `{0}`")]
+    TokenNotMapped(String),
+    #[error("Exchange '{0}' is not supported")]
+    InvalidExchange(String),
+    #[error("the exchange's markets could not be read: {0}")]
+    Exchange(String),
+    #[error("Ethos is switched off on this server")]
+    SourceOff,
     #[error("Ethos request budget is exhausted")]
     RateLimited { retry_after: Option<Duration> },
     #[error("Ethos request failed: {0}")]
@@ -198,13 +220,27 @@ impl RefreshError for EthosError {
     }
 }
 
+impl From<ExchangeError> for EthosError {
+    fn from(error: ExchangeError) -> Self {
+        match error {
+            ExchangeError::BadSymbol(message) => Self::Validation(message),
+            error => Self::Exchange(error.to_string()),
+        }
+    }
+}
+
 impl IntoResponse for EthosError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             Self::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+            Self::TokenNotMapped(_) => (StatusCode::NOT_FOUND, "TOKEN_NOT_MAPPED"),
+            Self::InvalidExchange(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EXCHANGE"),
+            Self::SourceOff => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::RateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, "UPSTREAM_RATE_LIMITED"),
-            Self::UpstreamRequest(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_REQUEST_FAILED"),
+            Self::UpstreamRequest(_) | Self::Exchange(_) => {
+                (StatusCode::BAD_GATEWAY, "UPSTREAM_REQUEST_FAILED")
+            }
             Self::UpstreamData(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_DATA_INVALID"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
         };
@@ -323,6 +359,10 @@ impl EthosService {
     where
         F: Future<Output = Result<Value, EthosError>> + Send + 'static,
     {
+        // Every request of every route comes through here.
+        if self.inner.config.off {
+            return Err(EthosError::SourceOff);
+        }
         let policy = Policy {
             source: "Ethos",
             ttl,

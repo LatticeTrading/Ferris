@@ -6,7 +6,18 @@ use super::{
     ccxt::Venue,
     traits::{ExchangeError, MarketDataExchange},
 };
-use crate::models::{FetchMarketsParams, UnifiedMarket};
+use crate::{
+    coins,
+    models::{FetchMarketsParams, UnifiedMarket},
+    recorder::Recorder,
+};
+
+/// The exchange a `marketId` begins with, as it is written there.
+pub fn exchange_of(market_id: &str) -> String {
+    let ids: Vec<Value> = serde_json::from_str(market_id).unwrap_or_default();
+    let exchange = ids.first().and_then(Value::as_str);
+    exchange.unwrap_or_default().into()
+}
 
 #[derive(Default)]
 pub struct ExchangeRegistry {
@@ -35,6 +46,31 @@ impl ExchangeRegistry {
         let mut ids: Vec<_> = self.exchanges.keys().map(String::as_str).collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The coin a `marketId` is of, a key of [`coins`]. `None` as for
+    /// [`Self::market`].
+    pub async fn coin(
+        &self,
+        recorder: &Recorder,
+        market_id: &str,
+    ) -> Result<Option<String>, ExchangeError> {
+        // The recorder knows it better: it compares prices.
+        if let Some(market) = recorder.market(market_id) {
+            return Ok(Some(market.coin.clone()));
+        }
+        let Some(market) = self.market(market_id).await? else {
+            return Ok(None);
+        };
+        let native_id = market.identity.as_ref().map(|ids| &ids.exchange_market_id);
+        let native_id = native_id.map_or("", String::as_str);
+        let coin = coins::of(
+            &market.exchange,
+            native_id,
+            &market.base,
+            market.asset_class,
+        );
+        Ok(Some(coin.coin))
     }
 
     /// The market a `marketId` of a catalog names. `None` if no exchange here

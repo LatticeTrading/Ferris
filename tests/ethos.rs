@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -13,7 +14,18 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use ferris_market_data_backend::ethos::{self, EthosConfig, EthosService};
+use ferris_market_data_backend::{
+    ethos::{self, EthosConfig, EthosService},
+    exchanges::{
+        registry::ExchangeRegistry,
+        traits::{ExchangeError, MarketDataExchange},
+    },
+    models::{
+        CcxtOhlcv, CcxtOrderBook, CcxtTrade, ExchangeDataCapabilities, FetchMarketsParams,
+        FetchOhlcvParams, FetchOrderBookParams, FetchTradesParams, MarketCatalog,
+    },
+    recorder::{Recorder, RecorderConfig},
+};
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -182,6 +194,17 @@ async fn mock(
             biti["userkeys"] = json!([]);
             biti
         }
+        // By their numeric ids, as the table of coins has them.
+        "user/by/x/1527020295059648513" => without_profile(
+            user(0, "HyperliquidX", 2096),
+            &["service:x.com:1527020295059648513"],
+        ),
+        "user/by/x/1622260212798291972" | "user/by/x/984188226826010624" => {
+            without_profile(user(0, "chameleon_jeff", 1997), &["service:x.com:77"])
+        }
+        "user/by/x/867100084248469505" | "user/by/x/952921795316912133" => {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
         "user/by/x/nobody" => return not_found("User not found", "USER_NOT_FOUND"),
         "score/history" => json!([
             {"date": "2026-12-13T06:00:00.000Z", "score": 1481},
@@ -210,6 +233,54 @@ async fn mock(
     Json(body).into_response()
 }
 
+/// One coin's perpetual, and a stock's whose ticker is a coin's too.
+struct Exchange;
+
+fn unsupported<T>() -> Result<T, ExchangeError> {
+    Err(ExchangeError::UnsupportedFeature("not here".into()))
+}
+
+fn listed(name: &str, class: &str) -> (String, Value) {
+    let id = json!(["phoenix", "perp", null, null, name]).to_string();
+    let market = json!({
+        "exchange": "phoenix", "symbol": format!("{name}/USD"), "base": name, "quote": "USD",
+        "type": "perp", "assetClass": class, "expiry": null, "active": true, "info": {},
+        "marketId": id, "exchangeMarketId": name, "category": null, "dex": null,
+        "contractType": null, "settle": null, "settlementAssetId": null,
+    });
+    (id, market)
+}
+
+#[async_trait]
+impl MarketDataExchange for Exchange {
+    fn id(&self) -> &'static str {
+        "phoenix"
+    }
+    fn capabilities(&self) -> ExchangeDataCapabilities {
+        ExchangeDataCapabilities::unsupported()
+    }
+    async fn fetch_trades(&self, _: FetchTradesParams) -> Result<Vec<CcxtTrade>, ExchangeError> {
+        unsupported()
+    }
+    async fn fetch_ohlcv(&self, _: FetchOhlcvParams) -> Result<Vec<CcxtOhlcv>, ExchangeError> {
+        unsupported()
+    }
+    async fn fetch_order_book(
+        &self,
+        _: FetchOrderBookParams,
+    ) -> Result<CcxtOrderBook, ExchangeError> {
+        unsupported()
+    }
+    async fn fetch_markets(&self, _: FetchMarketsParams) -> Result<MarketCatalog, ExchangeError> {
+        let markets = [("HYPE", "crypto"), ("NEAR", "stock")];
+        let markets = markets.map(|(name, class)| serde_json::from_value(listed(name, class).1));
+        Ok(MarketCatalog {
+            markets: markets.into_iter().map(Result::unwrap).collect(),
+            timestamp: 0,
+        })
+    }
+}
+
 struct Harness {
     upstream: Arc<Upstream>,
     base: String,
@@ -218,6 +289,10 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_with(false).await
+    }
+
+    async fn start_with(off: bool) -> Self {
         let upstream = Arc::new(Upstream::default());
         let mock = Router::new()
             .route("/api/v2/*path", get(mock))
@@ -225,13 +300,18 @@ impl Harness {
         let (upstream_base, upstream_task) = serve(mock).await;
         let service = EthosService::new(EthosConfig {
             base_url: format!("{upstream_base}/api/v2"),
+            off,
             client_name: "ferris-test@1".into(),
             requests_per_minute: 1000,
             failure_backoff: Duration::from_secs(60),
             request_timeout: Duration::from_secs(2),
         })
         .unwrap();
-        let (base, task) = serve(ethos::router(service)).await;
+        let mut registry = ExchangeRegistry::new();
+        registry.register(Arc::new(Exchange));
+        let recorder = Recorder::start(RecorderConfig::default()).await;
+        let tokens = ethos::tokens::router(service.clone(), Arc::new(registry), recorder);
+        let (base, task) = serve(ethos::router(service).merge(tokens)).await;
         Self {
             upstream,
             base,
@@ -450,6 +530,178 @@ async fn people_who_share_nothing_get_no_market() {
     let search = harness.body("/v1/ethos/users?search=jeff").await;
     assert_eq!(search["users"][0]["marketId"], 13);
     assert_eq!(search["users"][1]["marketId"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_coin_has_its_project_and_then_its_founders() {
+    let harness = Harness::start().await;
+    let body = harness.body("/v1/ethos/tokens/HYPE").await;
+    assert_eq!(body["source"], "ethos");
+    assert_eq!(
+        (&body["symbol"], &body["geckoId"], &body["stale"]),
+        (&json!("HYPE"), &json!("hyperliquid"), &json!(false))
+    );
+    let accounts = body["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 2);
+    let (project, founder) = (&accounts[0], &accounts[1]);
+    assert_eq!(
+        (&project["role"], &project["roleName"]),
+        (&json!("project"), &Value::Null)
+    );
+    assert_eq!(project["user"]["username"], "hyperliquidx");
+    assert_eq!(project["marketId"], Value::Null);
+    assert_eq!(
+        (&founder["role"], &founder["roleName"], &founder["name"]),
+        (&json!("founder"), &json!("Co-founder"), &json!("Jeff Yan"))
+    );
+    // The market about him is found by his X account.
+    assert_eq!(founder["marketId"], 13);
+    assert_eq!(founder["checkedOn"], "2026-12-27");
+    assert_eq!(founder["user"]["score"], 1997.0);
+    assert_eq!(
+        founder["user"]["reviews"],
+        json!({"positive": 3, "neutral": 2, "negative": 1})
+    );
+
+    // Any spelling, from the cache.
+    for symbol in ["hype", "1000HYPE", "kHYPE"] {
+        let same = harness.body(&format!("/v1/ethos/tokens/{symbol}")).await;
+        assert_eq!(same["accounts"], body["accounts"], "{symbol}");
+    }
+    assert_eq!(harness.calls_to("/user/by/x/"), 2);
+}
+
+#[tokio::test]
+async fn a_market_says_which_coin_is_meant() {
+    let harness = Harness::start().await;
+    let ask = |symbol: &str, market: &str| {
+        let query = url_encoded(market);
+        format!("/v1/ethos/tokens/{symbol}?marketId={query}")
+    };
+    // It wins over the symbol.
+    let body = harness
+        .body(&ask("NEAR", &listed("HYPE", "crypto").0))
+        .await;
+    assert_eq!(body["symbol"], "HYPE");
+    // The stock has the ticker of a coin, and none of its people.
+    let stock = ask("NEAR", &listed("NEAR", "stock").0);
+    let body = harness.get(&stock, StatusCode::NOT_FOUND).await;
+    assert_eq!(body["code"], "TOKEN_NOT_MAPPED");
+
+    for (path, status, code) in [
+        (
+            "/v1/ethos/tokens/NOSUCH".into(),
+            StatusCode::NOT_FOUND,
+            "TOKEN_NOT_MAPPED",
+        ),
+        // Known, but nobody checked an account of it; and both coin and stock.
+        (
+            "/v1/ethos/tokens/ACE".into(),
+            StatusCode::NOT_FOUND,
+            "TOKEN_NOT_MAPPED",
+        ),
+        (
+            "/v1/ethos/tokens/CVX".into(),
+            StatusCode::NOT_FOUND,
+            "TOKEN_NOT_MAPPED",
+        ),
+        (
+            "/v1/ethos/tokens/HYPE?market=1".into(),
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        ),
+        (
+            ask("HYPE", "HYPE"),
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+        ),
+        (
+            ask("HYPE", r#"["nowhere","perp",null,null,"HYPE"]"#),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_EXCHANGE",
+        ),
+    ] {
+        let body = harness.get(&path, status).await;
+        assert_eq!(body["code"], code, "{path}");
+    }
+}
+
+fn url_encoded(text: &str) -> String {
+    text.bytes().map(|byte| format!("%{byte:02X}")).collect()
+}
+
+#[tokio::test]
+async fn an_account_ethos_does_not_answer_for_is_null() {
+    let harness = Harness::start().await;
+    let body = harness.body("/v1/ethos/tokens/UNI").await;
+    let founder = &body["accounts"][1];
+    assert_eq!(
+        (&founder["name"], &founder["user"]),
+        (&json!("Hayden Adams"), &Value::Null)
+    );
+    assert!(body["accounts"][0]["user"].is_object());
+    // Not one answer is a failure.
+    let path = "/v1/ethos/tokens/AAVE";
+    let body = harness.get(path, StatusCode::BAD_GATEWAY).await;
+    assert_eq!(body["code"], "UPSTREAM_REQUEST_FAILED");
+}
+
+#[tokio::test]
+async fn a_source_that_is_off_is_not_asked() {
+    let harness = Harness::start_with(true).await;
+    for path in [
+        "tokens/HYPE",
+        "markets",
+        "overview",
+        "users/x:Jeff",
+        "raw/markets",
+    ] {
+        let path = format!("/v1/ethos/{path}");
+        let body = harness.get(&path, StatusCode::SERVICE_UNAVAILABLE).await;
+        assert_eq!(body["code"], "SOURCE_OFF", "{path}");
+    }
+    assert!(harness.upstream.paths().is_empty());
+}
+
+/// Two accounts and the markets, from the real Ethos.
+#[tokio::test]
+#[ignore = "calls the public Ethos API; run with: cargo test --test ethos live_token -- --ignored --nocapture"]
+async fn live_token_has_its_accounts() {
+    let service = EthosService::new(EthosConfig::default()).unwrap();
+    let recorder = Recorder::start(RecorderConfig::default()).await;
+    let router = ethos::tokens::router(service, Arc::default(), recorder);
+    let (base, task) = serve(router).await;
+    let get = |symbol: &str| {
+        let url = format!("{base}/v1/ethos/tokens/{symbol}");
+        async move {
+            let response = reqwest::get(url).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let hype = get("HYPE").await;
+    for (at, username) in ["HyperliquidX", "chameleon_jeff"].iter().enumerate() {
+        let account = &hype["accounts"][at];
+        println!("{account}");
+        assert_eq!(account["user"]["username"], *username);
+        assert!(account["user"]["score"].as_f64().unwrap() > 1_000.0);
+        assert!(account["user"]["reviews"]["positive"].as_u64().unwrap() > 50);
+    }
+    assert_eq!(hype["accounts"][1]["marketId"], 13);
+    // The accounts added on 2026-12-27.
+    for symbol in [
+        "1INCH", "ADA", "CRV", "LINK", "MON", "MORPHO", "OP", "POL", "SUI", "TIA", "ZK",
+    ] {
+        for account in get(symbol).await["accounts"].as_array().unwrap() {
+            let user = &account["user"];
+            println!(
+                "{symbol} {} = {} @{} {}",
+                account["name"], user["displayName"], user["username"], user["score"]
+            );
+            assert!(user.is_object());
+        }
+    }
+    task.abort();
 }
 
 #[tokio::test]
