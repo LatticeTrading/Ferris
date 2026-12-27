@@ -6,7 +6,7 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
-    census::{self, Census, CensusConfig},
+    census::{self, hyperliquid::HyperliquidWallets, trades::Trades, Census, CensusConfig},
     config::Config,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
@@ -158,7 +158,26 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
-    let census = Census::start(census_config, Vec::new(), hyperliquid::budget().clone()).await;
+    let trades = Trades::new(
+        &config.hyperliquid_base_url,
+        ccxt.hyperliquid_contexts().clone(),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to prepare Hyperliquid's trades")?;
+    let wallets = HyperliquidWallets::new(
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+        hyperliquid_stats.clone(),
+    )
+    .context("failed to prepare Hyperliquid's census")?;
+    let census = Census::start(
+        census_config,
+        vec![Arc::new(wallets)],
+        hyperliquid::budget().clone(),
+    )
+    .await;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
