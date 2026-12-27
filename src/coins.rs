@@ -175,6 +175,16 @@ pub fn of(exchange: &str, native_id: &str, base: &str, asset_class: Option<Asset
     CoinOf { coin, units }
 }
 
+/// The class of a market whose venue does not say: `Crypto` if its name is a
+/// coin of the table. A double ticker and a name the table does not know stay
+/// unknown. On 2026-12-27 no stock, index or commodity of the venues that do
+/// not say shared a name with the table. [`of`] gives the same key with this
+/// class as without one.
+pub fn class_of(exchange: &str, native_id: &str, base: &str) -> Option<AssetClass> {
+    let CoinOf { coin, .. } = of(exchange, native_id, base, None);
+    entry(&coin).map(|_| AssetClass::Crypto)
+}
+
 /// The line of a key that [`of`] gave. Marked double tickers have none.
 pub fn entry(coin: &str) -> Option<&'static Coin> {
     TABLE.named(coin).filter(|line| line.coin == coin)
@@ -421,6 +431,57 @@ mod tests {
             assert!(entry(&coin("x", ticker, ticker, Some(Stock)).0).is_none());
             assert!(entry(&coin("x", ticker, ticker, None).0).is_none());
             assert!(find(ticker).is_none(), "{ticker}");
+        }
+    }
+
+    #[test]
+    fn a_silent_venue_gets_the_class_of_a_coin_the_table_knows() {
+        for (exchange, native, base) in [
+            ("lighterxyz", "1", "BTC"),
+            ("lighterxyz", "4", "1000PEPE"),
+            ("phoenix", "kBONK", "kBONK"),
+            ("nado", "38", "KPEPE"),
+            ("variational", "LIGHTER-PERP", "LIGHTER"),
+            ("bitfinex", "tTONF0:USTF0", "TON"),
+            ("bybit", "BTC-15JAN27-30000-C-USDT", "BTC"),
+            ("hyperliquid", "@142", "BTC"),
+        ] {
+            let class = class_of(exchange, native, base);
+            assert_eq!(class, Some(Crypto), "{exchange} {native}");
+        }
+        for (exchange, native, base) in [
+            ("lighterxyz", "9", "TSLA"),
+            ("hyperliquid", "@268", "AAPL"),
+            ("variational", "SPX-PERP", "SPX"),
+            ("aster", "1000CATUSDT", "1000CAT"),
+        ] {
+            assert_eq!(
+                class_of(exchange, native, base),
+                None,
+                "{exchange} {native}"
+            );
+        }
+        for ticker in DOUBLE_TICKERS {
+            assert_eq!(class_of("apex", ticker, ticker), None);
+            assert_eq!(
+                coin("apex", ticker, ticker, None).0,
+                format!("{ticker}@apex")
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_from_the_table_changes_no_key() {
+        for line in &TABLE.coins {
+            for name in std::iter::once(&line.coin).chain(&line.aliases) {
+                for written in [name.clone(), format!("1000{name}"), format!("k{name}")] {
+                    for exchange in ["lighterxyz", "nado", "aster", "bybit", "extended"] {
+                        let silent = coin(exchange, "7", &written, None);
+                        let class = class_of(exchange, "7", &written);
+                        assert_eq!(coin(exchange, "7", &written, class), silent, "{written}");
+                    }
+                }
+            }
         }
     }
 

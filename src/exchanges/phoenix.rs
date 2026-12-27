@@ -1383,7 +1383,7 @@ fn market_to_unified(m: &PhoenixMarket) -> Result<UnifiedMarket, ExchangeError> 
         market_type: UnifiedMarketType::Perp,
         expiry: None,
         fees: Some(Fees::of_fractions(Some(m.taker_fee), Some(m.maker_fee))),
-        asset_class: None,
+        asset_class: crate::coins::class_of("phoenix", &m.symbol, &m.symbol),
         active: active(&m.market_status),
         min_order_size: Some(min_order_size),
         tick_size: Some(tick_size),
