@@ -1,0 +1,85 @@
+{
+ "delistings": {
+  "retCode": 0,
+  "retMsg": "OK",
+  "result": {
+   "total": 1,
+   "list": [
+    {
+     "title": "Delisting of FLEXUSDT Perpetual Contract (Dec 25, 2026)",
+     "description": "",
+     "type": {
+      "title": "delistings",
+      "key": "delistings"
+     },
+     "tags": [],
+     "url": "https://announcements.bybit.com/en-US/article/blt1/",
+     "dateTimestamp": 1798019725000,
+     "publishTime": 1798019725000
+    }
+   ]
+  },
+  "retExtInfo": {},
+  "time": 1798345000000
+ },
+ "new_crypto": {
+  "retCode": 0,
+  "retMsg": "OK",
+  "result": {
+   "total": 2,
+   "list": [
+    {
+     "title": "New listing: Listing of CIBRUSDT on Bybit TradFi Perpetual",
+     "description": "",
+     "type": {
+      "title": "new_crypto",
+      "key": "new_crypto"
+     },
+     "tags": [],
+     "url": "https://announcements.bybit.com/en-US/article/blt2/",
+     "dateTimestamp": 1798019725000,
+     "publishTime": 1798019725000
+    },
+    {
+     "title": "Share 50,000 USDT in the CIBR Trading Competition",
+     "description": "",
+     "type": {
+      "title": "new_crypto",
+      "key": "new_crypto"
+     },
+     "tags": [],
+     "url": "https://announcements.bybit.com/en-US/article/blt3/",
+     "dateTimestamp": 1798019725000,
+     "publishTime": 1798019725000
+    }
+   ]
+  },
+  "retExtInfo": {},
+  "time": 1798345000000
+ },
+ "maintenance_updates": {
+  "retCode": 0,
+  "retMsg": "OK",
+  "result": {
+   "total": 1,
+   "list": [
+    {
+     "title": "Bybit to Support MANTRA (MANTRA) Network Upgrade (Dec 24, 2026)",
+     "description": "",
+     "type": {
+      "title": "maintenance_updates",
+      "key": "maintenance_updates"
+     },
+     "tags": [
+      "Upgrades"
+     ],
+     "url": "https://announcements.bybit.com/en-US/article/blt4/",
+     "dateTimestamp": 1798019725000,
+     "publishTime": 1798019725000
+    }
+   ]
+  },
+  "retExtInfo": {},
+  "time": 1798345000000
+ }
+}

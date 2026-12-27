@@ -153,6 +153,10 @@ impl Board {
         }
         // A change that is handed in happened just now, the first one too.
         let is_new = !first || source.reach == Reach::Changes;
+        // A past date that a calendar did not have before is no news.
+        let is_old = |record: &Record| {
+            source.reach == Reach::Calendar && record.at.is_some_and(|at| at < now)
+        };
         for record in records {
             let event = match self.events.get_mut(&record.id) {
                 Some(event) if event.record == record => continue,
@@ -163,7 +167,7 @@ impl Board {
                 }
                 None => {
                     let event = Event {
-                        seen_at: is_new.then_some(now),
+                        seen_at: (is_new && !is_old(&record)).then_some(now),
                         updated_at: None,
                         values: None,
                         part: key.clone(),

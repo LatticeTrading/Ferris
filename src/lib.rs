@@ -10,6 +10,7 @@ pub mod events;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;
+pub mod hyperliquid_stats;
 pub mod impact;
 pub mod liquidation_history;
 pub mod market_history;

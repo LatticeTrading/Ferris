@@ -3,18 +3,24 @@
 //! the public domain; it asks to be cited.
 //!
 //! - [`Calendar`] reads `/schedule/news_release/{cpi,empsit,ppi}.htm`, a table
-//!   of month, date and New York time each.
+//!   of month, date and New York time each, with the dates ahead and a few
+//!   past ones. Older ones are on `/schedule/{year}/home.htm`, every release of
+//!   a year, which is read once.
 //! - [`Figures`] asks the API (<https://www.bls.gov/developers/>), version 1,
 //!   which needs no key and takes 25 questions a day: once at the start, and
 //!   some minutes after a release until it is there.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use chrono::{Datelike, NaiveDate, Utc};
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Mutex;
 
 use super::{
     base_url, client, endpoint, fetch, fetch_text, text, Reach, Reader, Source, SourceError,
@@ -41,6 +47,8 @@ const API: &str = "https://api.bls.gov";
 struct Release {
     /// The name of its pages.
     page: &'static str,
+    /// What the pages by year call it.
+    name: &'static str,
     topic: &'static str,
     title: &'static str,
     importance: Importance,
@@ -49,27 +57,35 @@ struct Release {
 const RELEASES: [Release; 3] = [
     Release {
         page: "cpi",
+        name: "Consumer Price Index",
         topic: "cpi",
         title: "US CPI",
         importance: Importance::High,
     },
     Release {
         page: "empsit",
+        name: "Employment Situation",
         topic: "jobs",
         title: "US jobs report",
         importance: Importance::High,
     },
     Release {
         page: "ppi",
+        name: "Producer Price Index",
         topic: "ppi",
         title: "US PPI",
         importance: Importance::Medium,
     },
 ];
 
+/// Years before the running one, as far as the route goes back.
+const PAST_YEARS: i32 = 5;
+
 pub struct Calendar {
     client: reqwest::Client,
     base: String,
+    /// The dates of the pages by year, once they were read.
+    past: Mutex<Option<Vec<Record>>>,
 }
 
 impl Calendar {
@@ -82,7 +98,24 @@ impl Calendar {
         Ok(Self {
             client: client(SOURCE.id)?,
             base: base_url.to_string(),
+            past: Mutex::default(),
         })
+    }
+
+    async fn past(&self) -> Result<Vec<Record>, SourceError> {
+        let mut past = self.past.lock().await;
+        if let Some(past) = &*past {
+            return Ok(past.clone());
+        }
+        let mut records = Vec::new();
+        let year = Utc::now().year();
+        for year in year - PAST_YEARS..=year {
+            let page = self
+                .page(&["schedule", &year.to_string(), "home.htm"])
+                .await?;
+            records.extend(year_dates(&page)?);
+        }
+        Ok(past.insert(records).clone())
     }
 
     async fn page(&self, path: &[&str]) -> Result<String, SourceError> {
@@ -97,7 +130,13 @@ impl Reader for Calendar {
     }
 
     async fn read(&self) -> Result<Vec<Record>, SourceError> {
-        let mut records = Vec::new();
+        // Without the past the dates ahead are still worth having.
+        let past = self.past().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "no past dates from the BLS");
+            Vec::new()
+        });
+        let by_id = |record: Record| (record.id.clone(), record);
+        let mut records: BTreeMap<_, _> = past.into_iter().map(by_id).collect();
         for release in &RELEASES {
             let file = format!("{}.htm", release.page);
             let page = self.page(&["schedule", "news_release", &file]).await?;
@@ -107,9 +146,9 @@ impl Reader for Calendar {
                 let page = release.page;
                 return Err(SourceError::Data(format!("no date ahead on {page}.htm")));
             }
-            records.extend(dates);
+            records.extend(dates.into_iter().map(by_id));
         }
-        Ok(records)
+        Ok(records.into_values().collect())
     }
 }
 
@@ -137,6 +176,39 @@ fn release_dates(release: &Release, page: &str) -> Result<Vec<Record>, SourceErr
             record(cells).ok_or_else(|| SourceError::Data(format!("not a release: {row}")))
         })
         .collect()
+}
+
+/// The three releases on a page of a whole year.
+fn year_dates(page: &str) -> Result<Vec<Record>, SourceError> {
+    let tables = text::between(page, "class=\"release-list\"", "</table>");
+    let mut records = Vec::new();
+    for cells in tables.flat_map(text::rows) {
+        // `Friday, January 05, 2024`, `08:30 AM`,
+        // `Employment Situation for December 2023`
+        let [day, clock, name] = &cells[..] else {
+            continue;
+        };
+        let named = name.split_once(" for ");
+        let release = named.and_then(|(name, reference)| {
+            let release = RELEASES.iter().find(|release| release.name == name)?;
+            Some((release, reference))
+        });
+        let Some((release, reference)) = release else {
+            continue;
+        };
+        let at = || {
+            let (_, date) = day.split_once(", ")?;
+            time::new_york(time::date(date)?, time::clock(clock)?)
+        };
+        let record = month(reference).zip(at());
+        let (month, at) = record
+            .ok_or_else(|| SourceError::Data(format!("not a release: {day}, {clock}, {name}")))?;
+        records.push(self::record(release, month, at));
+    }
+    match records.is_empty() {
+        true => Err(SourceError::Data("no releases in a year".into())),
+        false => Ok(records),
+    }
 }
 
 fn event_id(topic: &str, (year, month): Month) -> String {
@@ -309,4 +381,29 @@ fn releases(
         month = before(month, -1);
     }
     releases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_years_page_has_the_dates_that_were_kept() {
+        let page = include_str!("../../../tests/fixtures/events/bls_2025.htm");
+        let dates = year_dates(page).unwrap();
+        let dates: Vec<_> = dates.iter().map(|r| (&*r.id, r.at.unwrap())).collect();
+        assert_eq!(
+            dates,
+            [
+                // September's came in October and at the usual hour, October's
+                // never.
+                ("bls:cpi:2025-09", 1_761_309_000_000),
+                ("bls:jobs:2025-09", 1_763_645_400_000),
+                ("bls:cpi:2025-11", 1_766_064_600_000),
+            ]
+        );
+        let odd = page.replace("October 24, 2025", "October");
+        assert!(year_dates(&odd).is_err());
+        assert!(year_dates("<html></html>").is_err());
+    }
 }

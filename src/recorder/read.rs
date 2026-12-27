@@ -126,6 +126,22 @@ impl Recorder {
         live.markets.find(market_id).cloned()
     }
 
+    /// The markets of an exchange that had a value since then, ms.
+    pub fn markets_since(&self, exchange: &str, since: i64) -> Vec<Arc<Market>> {
+        let Ok(recorded) = self.recorded() else {
+            return Vec::new();
+        };
+        let live = recorded.live.read();
+        let of_exchange = live
+            .markets
+            .iter()
+            .filter(|market| market.identity.exchange == exchange);
+        of_exchange
+            .filter(|market| live.markets.last_seen(market.id).max(market.first_seen) >= since)
+            .cloned()
+            .collect()
+    }
+
     /// Whether the newest round is older than it should be.
     pub(crate) fn is_behind(&self, now: i64) -> bool {
         self.recorded().map_or(true, |recorded| {

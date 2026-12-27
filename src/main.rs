@@ -28,8 +28,9 @@ use ferris_market_data_backend::{
         network::{self, NetworkConfig, NetworkService},
         outcomes::{self, OutcomesConfig, OutcomesService},
     },
+    hyperliquid_stats::{self, HyperliquidStats},
     impact, liquidation_history,
-    market_history::{self, MarketHistory},
+    market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
@@ -124,9 +125,6 @@ async fn main() -> anyhow::Result<()> {
     }
     let closes = DailyCloses::start(&recorder, &registry, sources::is_off);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
-    if let Err(error) = market_history::create_tables(&recorder).await {
-        tracing::error!(%error, "no tables for the market history");
-    }
     let market_history = MarketHistory::new(
         &config,
         ccxt.clone(),
@@ -136,11 +134,14 @@ async fn main() -> anyhow::Result<()> {
         sources::is_off,
     )
     .context("failed to start the market history")?;
+    let settlements = Settlements::start(&market_history).await;
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let dex_pools = DexPoolsService::from_env(registry.clone())
         .context("failed to start GeckoTerminal client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
+    let hyperliquid_stats =
+        HyperliquidStats::from_env().context("failed to start Hyperliquid statistics client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
     let series = SeriesService::new(series::Deps {
@@ -169,7 +170,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's outcome markets")?;
 
-    let events = Events::from_env(&recorder, registry.clone())
+    let events = Events::from_env(&recorder, registry.clone(), &outcomes)
         .await
         .context("failed to start the events")?;
 
@@ -186,7 +187,7 @@ async fn main() -> anyhow::Result<()> {
         .with_state(state.clone())
         .merge(correlations::router(registry.clone(), closes.clone()))
         .merge(sectors::router(registry.clone()))
-        .merge(impact::router(registry))
+        .merge(impact::router(registry.clone()))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
         .merge(network::router(network))
@@ -194,8 +195,14 @@ async fn main() -> anyhow::Result<()> {
         .merge(outcomes::router(outcomes))
         .merge(dex_pools::router(dex_pools))
         .merge(fear_greed::router(fear_greed))
+        .merge(ethos::tokens::router(
+            ethos.clone(),
+            registry.clone(),
+            recorder.clone(),
+        ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(events::router(events.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
@@ -248,6 +255,7 @@ async fn main() -> anyhow::Result<()> {
     state.shutdown_websockets().await;
     past.stop().await;
     closes.stop().await;
+    settlements.stop().await;
     rounds.stop().await;
     events.stop().await;
     recorder.stop().await;
