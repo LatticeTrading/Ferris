@@ -85,7 +85,7 @@ pub struct Llama {
     #[serde(default)]
     pub without: Vec<String>,
     /// The coin's venues in `/overview/open-interest`, by their slugs in
-    /// `/v2/metrics/open-interest`.
+    /// `/v2/metrics/open-interest`, with those that came before.
     #[serde(default)]
     pub perp_dexes: Vec<String>,
 }
