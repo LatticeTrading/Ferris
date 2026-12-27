@@ -1,0 +1,77 @@
+{
+  "code": 200,
+  "announcements": [
+    {
+      "title": "$CRCL",
+      "content": "Open Interest Caps for this market have increased to $50M",
+      "created_at": 1789655444,
+      "expired_at": 1789693200
+    },
+    {
+      "title": "$UNITREE Pool Rewards",
+      "content": "Trade $UNITREE from August 7 at 00:00 UTC to August 16 at 23:59 UTC to earn a share of 30,000 LIT.\n",
+      "created_at": 1786051517,
+      "expired_at": 1786397100
+    },
+    {
+      "title": "$YZY Delisting",
+      "content": "We will be delisting the $YZY perp market on May 4, 2026 at 8:00 PM UTC. All open positions will be settled at mark price at that time.",
+      "created_at": 1777654216,
+      "expired_at": 1777924800
+    },
+    {
+      "title": "Earnings Tomorrow",
+      "content": "Reporting tomorrow: $MU, $BB",
+      "created_at": 1797429617,
+      "expired_at": 1797465600
+    },
+    {
+      "title": "Leverage Update",
+      "content": "Leverage on $CRO has been increased to 5x.",
+      "created_at": 1798053443,
+      "expired_at": 1798226220
+    },
+    {
+      "title": "Market Delisting",
+      "content": "The $PROVE and $EDGE markets are now reduce-only and will be delisted on October 28 at 13:00 UTC.",
+      "created_at": 1793105822,
+      "expired_at": 1793192400
+    },
+    {
+      "title": "Network Upgrade",
+      "content": "We will be performing a network upgrade on Sunday, December 27 at 13:00 UTC. Expected downtime is under 20 minutes. Please manage your positions in advance, as order placement will be unavailable during the upgrade.",
+      "created_at": 1798065986,
+      "expired_at": 1798377600
+    },
+    {
+      "title": "New Listings",
+      "content": "You can now trade $kNOT and $BIO at 3x leverage",
+      "created_at": 1778532617,
+      "expired_at": 1778878200
+    },
+    {
+      "title": "New Perp Listings",
+      "content": "$ALGO perp trading is now live at 5x leverage, $TQQQ, $NFLX, and $PURRDAT at 10x leverage, and $NIGHT at 3x leverage.",
+      "created_at": 1796684979,
+      "expired_at": 1796857740
+    },
+    {
+      "title": "OURA Market Delisting",
+      "content": "The $OURA pre-IPO perp market will be delisted on November 30 at 13:00 UTC. Please manage your positions accordingly.",
+      "created_at": 1795632778,
+      "expired_at": 1795805520
+    },
+    {
+      "title": "Points",
+      "content": "250k points have been distributed to the community. Traders with 50 points have received new invites.",
+      "created_at": 1753824120,
+      "expired_at": null
+    },
+    {
+      "title": "Scheduled Deployment",
+      "content": "We will perform a scheduled deployment today at 17:15 UTC, with an expected downtime of 2 minutes. Please manage your positions accordingly. We will confirm once the deployment is complete.",
+      "created_at": 1798043898,
+      "expired_at": 1798046220
+    }
+  ]
+}
