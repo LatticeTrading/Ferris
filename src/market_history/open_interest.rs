@@ -34,7 +34,7 @@ pub(super) fn offer(exchange: &str) -> Result<Offer, String> {
         "kucoin" => {
             let mut offer = Offer::own(ALL, Since::Last(7 * DAY));
             offer.own = offer.own.map(|own| Own {
-                daily: Some(Since::Last(88 * DAY)),
+                coarse: Some((DAY, Since::Last(88 * DAY))),
                 ..own
             });
             offer.note = Some("{exchange} does not say whether it counts one side or both");

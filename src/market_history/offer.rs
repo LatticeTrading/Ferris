@@ -9,7 +9,7 @@ use super::{
 use crate::{
     models::{CapabilityState, HistoryCapability, HistoryMetric, UnifiedMarketType},
     proxy_cache::now_ms,
-    recorder::{Recorder, DAY},
+    recorder::Recorder,
     sources,
 };
 
@@ -44,19 +44,20 @@ pub(super) struct Own {
     /// Intervals it can fill, ms. Empty for settlements.
     pub steps: &'static [i64],
     pub since: Since,
-    /// Of values a day apart, where those are kept longer.
-    pub daily: Option<Since>,
+    /// Of intervals this long and longer, ms, where it differs.
+    pub coarse: Option<(i64, Since)>,
 }
 
 impl Own {
     pub fn since(&self, step: i64) -> Since {
-        self.daily.filter(|_| step == DAY).unwrap_or(self.since)
+        let coarse = self.coarse.filter(|(from, _)| step >= *from);
+        coarse.map_or(self.since, |(_, since)| since)
     }
 
     /// The oldest of any interval, ms.
     fn oldest(&self, now: i64) -> i64 {
-        let daily = self.daily.map_or(i64::MAX, |daily| daily.at(now));
-        daily.min(self.since.at(now))
+        let coarse = self.coarse.map_or(i64::MAX, |(_, since)| since.at(now));
+        coarse.min(self.since.at(now))
     }
 }
 
@@ -77,7 +78,7 @@ impl Offer {
             own: Some(Own {
                 steps,
                 since,
-                daily: None,
+                coarse: None,
             }),
             recorded: true,
             method: None,

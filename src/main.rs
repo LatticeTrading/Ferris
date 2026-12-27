@@ -19,7 +19,7 @@ use ferris_market_data_backend::{
     fear_greed::{self, FearGreedService},
     hyperliquid::{self, budget::Limits},
     impact,
-    market_history::{self, MarketHistory},
+    market_history::{self, MarketHistory, Ratios},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
@@ -122,6 +122,7 @@ async fn main() -> anyhow::Result<()> {
         sources::is_off,
     )
     .context("failed to start the market history")?;
+    let ratios = Ratios::start(&market_history, past.idle("binance"));
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
@@ -190,6 +191,7 @@ async fn main() -> anyhow::Result<()> {
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
     past.stop().await;
+    ratios.stop().await;
     rounds.stop().await;
     recorder.stop().await;
     state

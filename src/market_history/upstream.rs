@@ -14,7 +14,7 @@ use super::{join::Row, HistoryError};
 use crate::{
     config::Config,
     exchanges::{
-        budget::{Budget, BINANCE_FUTURES_DATA},
+        budget::{is_refusal, Budget, BINANCE_FUTURES_DATA},
         phoenix,
     },
     hyperliquid,
@@ -28,7 +28,17 @@ pub(super) enum Verdict {
     Failed(String),
 }
 
+/// Who waits for the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pace {
+    /// Somebody: at once, or an error that says when.
+    User,
+    /// Nobody: in its turn, after the users'.
+    Background,
+}
+
 /// Requests of one kind to one exchange, and what they may spend.
+#[derive(Clone)]
 pub(super) struct Lane {
     /// The exchange's name in messages.
     name: &'static str,
@@ -47,7 +57,10 @@ impl Lane {
     }
 }
 
+/// Clones share the budgets.
+#[derive(Clone)]
 pub(super) struct Upstream {
+    pace: Pace,
     pub client: Client,
     pub bybit_url: String,
     pub bybit: Lane,
@@ -88,6 +101,7 @@ impl Upstream {
         let url = |base: &str| base.trim_end_matches('/').to_string();
         let binance_url = url(&config.binance_base_url);
         Ok(Self {
+            pace: Pace::User,
             client,
             bybit_url: url(&config.bybit_base_url),
             // 600 in 5 s.
@@ -135,7 +149,14 @@ impl Upstream {
         })
     }
 
-    /// Sends a request somebody waits for, if the lane has room for it.
+    pub fn at(&self, pace: Pace) -> Self {
+        Self {
+            pace,
+            ..self.clone()
+        }
+    }
+
+    /// Sends a request when the lane has room for it.
     pub async fn ask<T: DeserializeOwned>(
         &self,
         lane: &Lane,
@@ -143,16 +164,19 @@ impl Upstream {
         verdict: impl FnOnce(&T) -> Verdict,
     ) -> Result<T, HistoryError> {
         let Lane { name, budget } = lane;
-        budget.user().map_err(|wait| HistoryError::RateLimited {
-            exchange: name,
-            retry_after: Some(wait),
-        })?;
+        match self.pace {
+            Pace::User => budget.user().map_err(|wait| HistoryError::RateLimited {
+                exchange: name,
+                retry_after: Some(wait),
+            })?,
+            Pace::Background => budget.background().await,
+        }
         let refused = |retry_after| HistoryError::RateLimited {
             exchange: name,
             retry_after: Some(budget.refused(retry_after)),
         };
         let (status, wait, text) = self.send(name, request).await?;
-        if matches!(status, 403 | 418 | 429) || (status >= 400 && text.contains("ratelimit")) {
+        if is_refusal(status, &text) {
             return Err(refused(wait));
         }
         budget.answered();

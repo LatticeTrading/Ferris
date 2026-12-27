@@ -1,6 +1,6 @@
 //! What each exchange's rows become, from answers recorded on 2026-12-27.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     extract::{Request, State},
@@ -11,15 +11,19 @@ use serde_json::{json, Value};
 use super::{
     funding,
     join::{Feed, Row, Window},
+    long_short, margin_positions,
     market::Market,
     open_interest, premium,
     upstream::Upstream,
 };
 use crate::{
     config::Config,
+    models::HistoryMetric,
     orderbook::BookPolicy,
     recorder::{DAY, HOUR, MINUTE},
 };
+
+type Answer = Arc<dyn Fn(&str) -> Value + Send + Sync>;
 
 /// 2026-12-27, 08:00
 const T: i64 = 1_798_358_400_000;
@@ -40,9 +44,23 @@ fn market(exchange: &str, native_id: &str) -> Market {
 
 /// The rows a feed makes of an exchange that answers `body` to everything.
 async fn rows(market: &Market, feed: &Feed, window: Window, body: Value) -> Vec<Row> {
+    rows_of(market, feed, window, move |_| body.clone()).await
+}
+
+/// The same of one that answers by path and query.
+async fn rows_of(
+    market: &Market,
+    feed: &Feed,
+    window: Window,
+    answer: impl Fn(&str) -> Value + Clone + Send + Sync + 'static,
+) -> Vec<Row> {
     let app = Router::new()
-        .fallback(|State(body): State<Value>, _: Request| async move { Json(body) })
-        .with_state(body);
+        .fallback(
+            |State(answer): State<Answer>, request: Request| async move {
+                Json(answer(&request.uri().to_string()))
+            },
+        )
+        .with_state(Arc::new(answer) as Answer);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -53,6 +71,8 @@ async fn rows(market: &Market, feed: &Feed, window: Window, body: Value) -> Vec<
         &mut config.bitfinex_rest_base_url,
         &mut config.kucoin_rest_base_url,
         &mut config.nado_archive_base_url,
+        &mut config.binance_base_url,
+        &mut config.bybit_base_url,
     ] {
         *base = url.clone();
     }
@@ -219,4 +239,99 @@ async fn bitfinex_snapshots_serve_three_metrics() {
     // not ended.
     let settled = funding::at_settlements(&rates, 8 * HOUR, T + 30 * MINUTE);
     assert_eq!(settled, BTreeMap::from([(T, 0.001339)]));
+}
+
+#[tokio::test]
+async fn ratios_become_the_share_that_is_long() {
+    let hours = window(T - DAY, T + DAY, HOUR);
+    let accounts = HistoryMetric::LongShortAccounts;
+    let binance = market("binance", "BTCUSDT");
+    let feed = long_short::feed(accounts, &binance, HOUR).unwrap();
+    let answer = |uri: &str| {
+        assert!(uri.starts_with("/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT"));
+        json!([{"symbol": "BTCUSDT", "longAccount": "0.5882", "longShortRatio": "1.4284",
+            "shortAccount": "0.4118", "timestamp": T}])
+    };
+    // A snapshot at 08:00 says how the hour from 07:00 ended.
+    assert_eq!(
+        read(&feed, rows_of(&binance, &feed, hours, answer).await),
+        [(T - HOUR, [Some(58.82), None])]
+    );
+
+    // COIN-M is asked by pair, calls the shares of positions otherwise, and its
+    // shares do not add up to one. Their ratio, 0.2452, is that of 19.69%.
+    let inverse = Market {
+        is_inverse: true,
+        pair: Some("BTCUSD".into()),
+        ..market("binance", "BTCUSD_PERP")
+    };
+    let feed = long_short::feed(HistoryMetric::LongShortTopPositions, &inverse, HOUR).unwrap();
+    let answer = |uri: &str| {
+        assert!(uri.starts_with("/futures/data/topLongShortPositionRatio?pair=BTCUSD&"));
+        json!([{"pair": "BTCUSD", "longPosition": "0.1962", "longShortRatio": "0.2452",
+            "shortPosition": "0.8003", "timestamp": T}])
+    };
+    assert_eq!(
+        read(&feed, rows_of(&inverse, &feed, hours, answer).await),
+        [(T - HOUR, [Some(19.69), None])]
+    );
+
+    let bybit = market("bybit", "BTCUSDT");
+    let feed = long_short::feed(accounts, &bybit, HOUR).unwrap();
+    let body = json!({"retCode": 0, "retMsg": "OK", "result": {"list": [
+        {"symbol": "BTCUSDT", "buyRatio": "0.648", "sellRatio": "0.352", "timestamp": T.to_string()}
+    ], "nextPageCursor": ""}});
+    assert_eq!(
+        read(&feed, rows(&bybit, &feed, hours, body).await),
+        [(T - HOUR, [Some(64.8), None])]
+    );
+}
+
+#[tokio::test]
+async fn margin_positions_join_longs_and_shorts() {
+    let pair = market("bitfinex", "tBTCUSD");
+    let hourly = margin_positions::feed(DAY);
+    assert_eq!(hourly.step, HOUR, "Bitfinex has no rows of a day");
+    let answer = |uri: &str| {
+        if uri.starts_with("/v2/stats1/pos.size:1h:tBTCUSD:long/hist?") {
+            json!([[T, 93_523.5], [T - HOUR, 93_522.25]])
+        } else {
+            assert!(uri.starts_with("/v2/stats1/pos.size:1h:tBTCUSD:short/hist?"));
+            json!([[T, 143.5]])
+        }
+    };
+    // An hour without a row of one side has no figure of it.
+    assert_eq!(
+        read(
+            &hourly,
+            rows_of(&pair, &hourly, window(T - DAY, T + DAY, HOUR), answer).await
+        ),
+        [
+            (T - 2 * HOUR, [Some(93_522.25), None]),
+            (T - HOUR, [Some(93_523.5), Some(143.5)])
+        ]
+    );
+
+    let fine = margin_positions::feed(15 * MINUTE);
+    assert_eq!(fine.step, 5 * MINUTE);
+    let answer = |uri: &str| {
+        assert!(uri.contains("pos.size:1m:"));
+        json!([
+            [T + MINUTE, 4.0],
+            [T, 3.0],
+            [T - MINUTE, 2.0],
+            [T - 6 * MINUTE, 1.0]
+        ])
+    };
+    let five = window(T - DAY, T + DAY, 5 * MINUTE);
+    // The mark itself ends the five minutes before it; without its row, the
+    // last one before does.
+    assert_eq!(
+        read(&fine, rows_of(&pair, &fine, five, answer).await),
+        [
+            (T - 10 * MINUTE, [Some(1.0), Some(1.0)]),
+            (T - 5 * MINUTE, [Some(3.0), Some(3.0)]),
+            (T, [Some(4.0), Some(4.0)])
+        ]
+    );
 }

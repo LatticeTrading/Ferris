@@ -58,6 +58,7 @@ mod premium;
 mod settled;
 mod upstream;
 
+pub use long_short::Ratios;
 pub(crate) use offer::capabilities;
 pub use settled::create as create_tables;
 

@@ -18,7 +18,7 @@ use super::Target;
 use crate::{
     config::Config,
     exchanges::{
-        budget::{Budget, BINANCE_FUTURES_DATA},
+        budget::{is_refusal, Budget, BINANCE_FUTURES_DATA},
         open_interest::number,
         phoenix,
     },
@@ -242,8 +242,7 @@ impl Http {
                     match response.text().await {
                         Err(error) => error.without_url().to_string(),
                         Ok(text) => {
-                            let mut refused = matches!(status, 403 | 418 | 429)
-                                || (status >= 400 && text.contains("ratelimit"));
+                            let mut refused = is_refusal(status, &text);
                             if status == 200 {
                                 match serde_json::from_str::<T>(&text) {
                                     Ok(body) => match verdict(&body) {

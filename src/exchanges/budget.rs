@@ -136,6 +136,13 @@ impl Budget {
     }
 }
 
+/// Whether an answer says that there were too many requests. Bitfinex also says
+/// so with status 500, in two spellings.
+pub fn is_refusal(status: u16, text: &str) -> bool {
+    let says_so = || text.contains("ratelimit") || text.contains("ERR_RATE_LIMIT");
+    matches!(status, 403 | 418 | 429) || (status >= 400 && says_so())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +185,12 @@ mod tests {
         tokio::time::advance(120 * SECOND).await;
         budget.answered();
         assert_eq!(budget.refused(None), 60 * SECOND);
+    }
+
+    #[test]
+    fn bitfinex_refuses_with_status_500_too() {
+        assert!(is_refusal(500, r#"["error",null,"ERR_RATE_LIMIT"]"#));
+        assert!(is_refusal(500, r#"["error", 11010, "ratelimit: error"]"#));
+        assert!(!is_refusal(500, r#"["error", 10020, "symbol: invalid"]"#));
     }
 }
