@@ -2115,27 +2115,31 @@ Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVA
 
 #### `GET /v1/contract`
 
-The terms of one market: smallest order, funding, leverage tiers with their maintenance margin, what its index is made of, the insurance fund. Query: `exchange` and `marketId`, both required, as `fetchMarkets` gives them. Kept for 10 minutes per market, for one minute when a part failed. At most three requests to the exchange per market.
+The terms of one market: smallest order, funding, leverage tiers with their maintenance margin, what its index is made of, the insurance fund. Query: `exchange` and `marketId`, both required, as `fetchMarkets` gives them. Kept for 10 minutes per market, for one minute when a part failed or is an old one. At most three requests to the exchange per market.
 
 ```json
 {
   "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/trade/BTC", "fetchedAt": 1798368305171, "stale": false,
   "exchange": "hyperliquid", "marketId": "[\"hyperliquid\",\"perp\",null,\"\",\"BTC\"]", "assetClass": "crypto",
-  "tickSize": 1.0, "minOrderSize": null, "contractSize": 1.0,
+  "tickSize": null, "minOrderSize": null, "contractSize": 1.0, "contractUnit": "base",
   "fundingIntervalMs": 3600000, "fundingCap": 0.005, "listedAt": null, "delistsAt": null,
   "tiers": [
     {"from": 0.0, "to": 150000000.0, "maxLeverage": 40.0, "initialRate": 0.025, "maintenanceRate": 0.0125, "deduction": 0.0},
     {"from": 150000000.0, "to": null, "maxLeverage": 20.0, "initialRate": 0.05, "maintenanceRate": 0.025, "deduction": 1875000.0}
   ],
-  "tierUnit": "quote", "index": null, "insuranceFund": null, "failed": [], "reasons": {}
+  "tierUnit": "quote", "tierBy": "value", "liquidationFeeRate": null,
+  "index": null, "insuranceFund": null, "failed": [], "reasons": {}
 }
 ```
 
 - **Rates are fractions here:** `0.0125` is 1.25%. `fundingCap` is a fraction per funding interval.
+- `contractUnit` is what `contractSize` counts: `base`, or `quote` where the margin is in the coin (Bybit's BTCUSD is 1 USD). `minOrderSize` is in contracts. Hyperliquid's `tickSize` is `null`, because its prices have five significant digits.
 - `from` and `to` are position values in the quote (`tierUnit` `quote`) or sizes in the base (`base`: inverse contracts, Bitfinex, Phoenix). `to` is `null` when a tier has no end. A last tier with an end is where the exchange's table stops: beyond it nothing is known.
 - The maintenance margin of a position of value `N` is `N × maintenanceRate − deduction`. On Hyperliquid and Bybit each part of a position pays the rate of its own tier, which the deduction accounts for. The others charge the whole position the rate of the tier it is in, and the deduction is 0.
+- `tierBy` says which value of a position picks its tier: `value` at the price asked about, `entry` when it was opened (KuCoin). `null` without `tiers`. `liquidationFeeRate` is what the exchange adds to the maintenance rate in its own formula of the liquidation price: 0.0006 on KuCoin, `null` where it adds none or does not say.
+- `fetchedAt` is the time of the oldest thing in the answer: the market's row in the catalog, a list all markets share, or a part from before. `stale` is true when one of them is older than it should be. A part that cannot be read keeps its last value for up to 6 hours; only then, or if there is none, is it `null` and named in `failed`.
 - `index` is a list of `{exchange, symbol, weight}`; KuCoin only names the exchanges. `insuranceFund` covers the exchange or a pool of markets, not this one.
-- `null` means nobody publishes it, unless the part is named in `failed`: then a request failed. `reasons` says more about some of them, by the name of the part, and why Bitfinex's `tiers` end after the first. Spot markets have only what the catalog has.
+- `null` means nobody publishes it, unless the part is named in `failed`: then a request failed. `reasons` says more about some of them, by the name of the part, and why the `tiers` of Bitfinex and Extended end where they do. Spot markets have only what the catalog has.
 
 | Exchange | Tiers | Index | Insurance fund | Funding cap |
 |---|---|---|---|---|
@@ -2144,7 +2148,7 @@ The terms of one market: smallest order, funding, leverage tiers with their main
 | Bybit | yes | with weights | yes | yes |
 | KuCoin | for isolated margin; `null` for coin-margined contracts, whose limits have no documented unit | names | yes | yes |
 | Aster | only for an account's key | with weights | | yes |
-| Extended | yes; maintenance is half the initial rate, and 100% past the end | | | yes |
+| Extended | yes; maintenance is half the initial rate | | | yes |
 | Lighter, Nado | one tier | | Nado | yes |
 | Apex | yes | | | yes |
 | Bitfinex | the first; how the rates rise after it is not documented | | | yes |

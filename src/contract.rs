@@ -32,7 +32,7 @@ use crate::{
     market_history::{about, HistoryError, Listing, MarketHistory},
     market_stats::MarketStatsCoordinator,
     models::{AssetClass, UnifiedMarketType},
-    proxy_cache::{self, Downloads, Policy},
+    proxy_cache::{self, Downloads, Policy, Snapshot},
 };
 
 mod tiers;
@@ -46,7 +46,7 @@ const POLICY: Policy = Policy {
     failure_backoff: Duration::from_secs(10),
     max_stale: Duration::from_secs(6 * 3_600),
 };
-/// Until an answer that lacks a part is asked for again.
+/// Until an answer that lacks a part, or has an old one, is asked for again.
 const RETRY: Duration = Duration::from_secs(60);
 const MAX_CACHE_ENTRIES: usize = 2_000;
 const CONCURRENCY: usize = 8;
@@ -62,7 +62,17 @@ enum Unit {
     Base,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+/// Which value of a position picks its tier.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TierBy {
+    /// At the price that is asked about.
+    Value,
+    /// At the price it was opened at.
+    Entry,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 struct Part {
     /// In lower case.
     exchange: String,
@@ -72,13 +82,13 @@ struct Part {
     weight: Option<f64>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 struct Balance {
     asset: String,
     amount: f64,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 struct Fund {
     scope: &'static str,
     balances: Vec<Balance>,
@@ -93,6 +103,34 @@ impl Fund {
     }
 }
 
+/// The row of the exchange's catalog, among the parts in [`Read`].
+const CATALOG: &str = "catalog";
+
+/// When the parts of an answer were read.
+#[derive(Debug, PartialEq)]
+struct Read {
+    /// The requests for this market alone, ms.
+    at: u64,
+    /// Parts that are from another time, and whether they are older than they
+    /// should be.
+    others: BTreeMap<&'static str, (u64, bool)>,
+}
+
+impl Read {
+    fn at(&self, part: &str) -> u64 {
+        self.others.get(part).map_or(self.at, |(at, _)| *at)
+    }
+
+    fn oldest(&self) -> u64 {
+        let others = self.others.values().map(|(at, _)| *at);
+        others.fold(self.at, u64::min)
+    }
+
+    fn is_stale(&self) -> bool {
+        self.others.values().any(|(_, is_stale)| *is_stale)
+    }
+}
+
 /// What the answer says of a market. `None` is "not published".
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +139,8 @@ struct Facts {
     tick_size: Option<f64>,
     min_order_size: Option<f64>,
     contract_size: Option<f64>,
+    /// What it counts: dollars where the margin is in the coin.
+    contract_unit: Option<Unit>,
     funding_interval_ms: Option<i64>,
     /// Fraction per interval.
     funding_cap: Option<f64>,
@@ -108,6 +148,10 @@ struct Facts {
     delists_at: Option<i64>,
     tiers: Option<Vec<Tier>>,
     tier_unit: Unit,
+    tier_by: Option<TierBy>,
+    /// What the exchange adds to the maintenance rate in its own formula of the
+    /// liquidation price.
+    liquidation_fee_rate: Option<f64>,
     index: Option<Vec<Part>>,
     insurance_fund: Option<Fund>,
     /// The parts that are `None` because a request failed.
@@ -118,17 +162,29 @@ struct Facts {
     /// Of the market's own page, or of the exchange.
     #[serde(skip)]
     source_url: String,
+    #[serde(skip)]
+    read: Read,
 }
 
 impl Facts {
     /// What the catalog has.
-    fn of(exchange: &str, listing: &Listing) -> Self {
+    fn of(exchange: &str, listing: &Listing, now: u64) -> Self {
         let market = &listing.market;
+        // A catalog is read again when somebody asks. One that is this old
+        // could not be, or nobody had asked.
+        let is_old = now.saturating_sub(listing.fetched_at) > POLICY.ttl.as_millis() as u64;
+        let catalog = (CATALOG, (listing.fetched_at, is_old));
         Self {
             asset_class: market.asset_class,
-            tick_size: market.tick_size,
+            // Hyperliquid's prices have five significant digits: the step
+            // follows the price, and the catalog's is only that of now.
+            tick_size: market.tick_size.filter(|_| exchange != "hyperliquid"),
             min_order_size: market.min_order_size,
             contract_size: market.contract_size,
+            contract_unit: market.contract_size.map(|_| match listing.is_inverse {
+                true => Unit::Quote,
+                false => Unit::Base,
+            }),
             funding_interval_ms: None,
             funding_cap: None,
             listed_at: listing.listed_at,
@@ -138,12 +194,18 @@ impl Facts {
                 true => Unit::Base,
                 false => Unit::Quote,
             },
+            tier_by: None,
+            liquidation_fee_rate: None,
             index: None,
             insurance_fund: None,
             failed: Vec::new(),
             reasons: BTreeMap::new(),
             source_url: venues::page(exchange, listing)
                 .unwrap_or_else(|| about(exchange).1.to_string()),
+            read: Read {
+                at: now,
+                others: BTreeMap::from([catalog]),
+            },
         }
     }
 
@@ -160,8 +222,53 @@ impl Facts {
         })
     }
 
+    /// The same for an answer that other markets share, and may be older.
+    fn shared_part(
+        &mut self,
+        names: &[&'static str],
+        answer: Result<Snapshot<Value>, HistoryError>,
+    ) -> Option<Arc<Value>> {
+        let answer = self.part(names, answer.map(Some))?;
+        for name in names {
+            let read = (answer.fetched_at, answer.stale);
+            self.read.others.insert(name, read);
+        }
+        Some(answer.data)
+    }
+
+    /// Takes from the answer before what could not be read this time, unless
+    /// that is too old by now.
+    fn keep(&mut self, before: &Self) {
+        let too_old = POLICY.max_stale.as_millis() as u64;
+        for part in std::mem::take(&mut self.failed) {
+            let at = before.read.at(part);
+            let is_known = !before.failed.contains(&part);
+            if !is_known || self.read.at.saturating_sub(at) > too_old {
+                self.failed.push(part);
+                continue;
+            }
+            match part {
+                "tiers" => {
+                    self.tiers.clone_from(&before.tiers);
+                    self.tier_unit = before.tier_unit;
+                    self.tier_by = before.tier_by;
+                }
+                "index" => self.index.clone_from(&before.index),
+                "insuranceFund" => self.insurance_fund.clone_from(&before.insurance_fund),
+                "fundingIntervalMs" => self.funding_interval_ms = before.funding_interval_ms,
+                "fundingCap" => self.funding_cap = before.funding_cap,
+                "listedAt" => self.listed_at = before.listed_at,
+                part => unreachable!("`{part}` is never asked for"),
+            }
+            if let Some(reason) = before.reasons.get(part) {
+                self.reasons.insert(part, reason);
+            }
+            self.read.others.insert(part, (at, true));
+        }
+    }
+
     fn valid_for(&self) -> Duration {
-        match self.failed.is_empty() {
+        match self.failed.is_empty() && !self.read.is_stale() {
             true => POLICY.ttl,
             false => RETRY,
         }
@@ -240,7 +347,7 @@ impl Contracts {
         &self,
         question: String,
         ask: impl FnOnce() -> F,
-    ) -> Result<Arc<Value>, HistoryError>
+    ) -> Result<Snapshot<Value>, HistoryError>
     where
         F: Future<Output = Result<Value, HistoryError>> + Send + 'static,
     {
@@ -249,8 +356,8 @@ impl Contracts {
             shared.entry(question.clone()).or_default().clone()
         };
         let downloads = &self.inner.shared_downloads;
-        let answer = proxy_cache::read(&slot, downloads, POLICY, &question, ask).await?;
-        Ok(answer.data)
+        // Nobody waits for it but a refresh, which would keep an old one.
+        proxy_cache::read_refreshed(&slot, downloads, POLICY, &question, ask).await
     }
 
     async fn answer(&self, query: ContractQuery) -> Result<Response, HistoryError> {
@@ -266,14 +373,22 @@ impl Contracts {
         let slot = self.slot(&market_id);
         let facts = proxy_cache::read(&slot, &self.inner.downloads, POLICY, &market_id, || {
             let (contracts, exchange) = (self.clone(), exchange.clone());
-            async move { Ok(venues::facts(&contracts, &exchange, listing).await) }
+            let before = slot.last(POLICY.max_stale);
+            async move {
+                let mut facts = venues::facts(&contracts, &exchange, listing).await;
+                if let Some(before) = before {
+                    facts.keep(&before.data);
+                }
+                Ok(facts)
+            }
         })
         .await?;
+        let stale = facts.stale || facts.data.read.is_stale();
         let body = ContractResponse {
             source: &exchange,
             source_url: &facts.data.source_url,
-            fetched_at: facts.fetched_at,
-            stale: facts.stale,
+            fetched_at: facts.data.read.oldest(),
+            stale,
             exchange: &exchange,
             market_id: &market_id,
             facts: &facts.data,
@@ -281,7 +396,7 @@ impl Contracts {
         let mut response = Json(body).into_response();
         response.headers_mut().insert(
             header::CACHE_CONTROL,
-            proxy_cache::cache_control(CLIENT_CACHE_CONTROL, facts.stale),
+            proxy_cache::cache_control(CLIENT_CACHE_CONTROL, stale),
         );
         Ok(response)
     }

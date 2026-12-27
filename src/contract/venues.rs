@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use super::{
     is_contract,
     tiers::{self, Tier},
-    Balance, Contracts, Facts, Fund, Part, Unit,
+    Balance, Contracts, Facts, Fund, Part, TierBy, Unit,
 };
 use crate::{
     exchanges::open_interest::number,
@@ -15,6 +15,7 @@ use crate::{
         HistoryError, Listing,
     },
     models::{FetchMarketStatsRequest, MarketStatsFieldName, MarketStatsValue, UnifiedMarketType},
+    proxy_cache::now_ms,
     recorder::HOUR,
 };
 
@@ -75,7 +76,7 @@ fn percent(value: &Value) -> Option<f64> {
 }
 
 pub(super) async fn facts(contracts: &Contracts, exchange: &str, listing: Listing) -> Facts {
-    let mut facts = Facts::of(exchange, &listing);
+    let mut facts = Facts::of(exchange, &listing, now_ms());
     if !is_contract(&listing) {
         return facts;
     }
@@ -100,10 +101,15 @@ pub(super) async fn facts(contracts: &Contracts, exchange: &str, listing: Listin
         // Only perpetuals pay funding.
         facts.funding_interval_ms = None;
         facts.funding_cap = None;
-        facts
-            .failed
-            .retain(|part| !matches!(*part, "fundingIntervalMs" | "fundingCap"));
+        let is_funding = |part: &str| matches!(part, "fundingIntervalMs" | "fundingCap");
+        facts.failed.retain(|part| !is_funding(part));
+        facts.read.others.retain(|part, _| !is_funding(part));
     }
+    facts.tier_by = facts.tiers.as_ref().map(|_| match exchange {
+        // <https://www.kucoin.com/support/26694703491737>
+        "kucoin" => TierBy::Entry,
+        _ => TierBy::Value,
+    });
     facts
 }
 
@@ -129,10 +135,10 @@ async fn hyperliquid(
         }
         async move { upstream.ask_hyperliquid(&body, 20).await }
     });
-    let table = meta
-        .await
-        .and_then(|meta| tiers::hyperliquid(&meta, native_id(listing)));
-    facts.tiers = facts.part(&["tiers"], table);
+    if let Some(meta) = facts.shared_part(&["tiers"], meta.await) {
+        let table = tiers::hyperliquid(&meta, native_id(listing));
+        facts.tiers = facts.part(&["tiers"], table);
+    }
 }
 
 /// Names with weights, from a list whose rows call the market by `symbol`.
@@ -204,7 +210,7 @@ async fn binance(contracts: &Contracts, upstream: &Upstream, listing: &Listing, 
         Ok(rows.and_then(|rows| Fund::of(rows.iter().filter_map(balance).collect())))
     };
     let (adjusted, index, fund) = tokio::join!(adjusted, index, fund);
-    let adjusted = facts.part(&["fundingIntervalMs", "fundingCap"], adjusted.map(Some));
+    let adjusted = facts.shared_part(&["fundingIntervalMs", "fundingCap"], adjusted);
     if let Some(adjusted) = adjusted {
         let row = row_of(&adjusted, id);
         facts.funding_cap = row.and_then(|row| number(&row["adjustedFundingRateCap"]));
@@ -248,7 +254,7 @@ async fn aster(contracts: &Contracts, upstream: &Upstream, listing: &Listing, fa
         Answer::Ok(parts(&body["references"], "symbol"))
     };
     let (funding, index) = tokio::join!(funding, index);
-    let funding = facts.part(&["fundingIntervalMs", "fundingCap"], funding.map(Some));
+    let funding = facts.shared_part(&["fundingIntervalMs", "fundingCap"], funding);
     let row = funding.as_deref().and_then(|rows| row_of(rows, id));
     facts.funding_interval_ms = row.and_then(|row| hours(&row["fundingIntervalHours"]));
     facts.funding_cap = row.and_then(|row| number(&row["fundingFeeCap"]));
@@ -303,7 +309,7 @@ async fn bybit(contracts: &Contracts, upstream: &Upstream, listing: &Listing, fa
     let (table, index, funds) = tokio::join!(table, index, funds);
     facts.tiers = facts.part(&["tiers"], table);
     facts.index = facts.part(&["index"], index);
-    let funds = facts.part(&["insuranceFund"], funds.map(Some));
+    let funds = facts.shared_part(&["insuranceFund"], funds);
     facts.insurance_fund = funds.and_then(|funds| {
         // Each pool stands for the markets it names.
         let pool = funds["list"].as_array()?.iter().find(|pool| {
@@ -352,6 +358,8 @@ async fn kucoin(upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
             "KuCoin does not say what the limits of its coin-margined contracts are measured in",
         );
     }
+    // <https://www.kucoin.com/support/48142946141508>, of both kinds of margin.
+    facts.liquidation_fee_rate = Some(0.0006);
     facts.insurance_fund = facts.part(&["insuranceFund"], fund);
     let sources = info["sourceExchanges"].as_array();
     facts.index = sources.map(|names| {
@@ -375,6 +383,10 @@ fn extended(listing: &Listing, facts: &mut Facts) {
     facts.funding_interval_ms = Some(HOUR);
     facts.funding_cap = percent(&listing.info["tradingConfig"]["hourlyFundingRateCap"]);
     facts.tiers = facts.part(&["tiers"], tiers::extended(&listing.info));
+    facts.reasons.insert(
+        "tiers",
+        "Extended accepts no order for a larger position than its last tier holds",
+    );
 }
 
 fn lighter(listing: &Listing, facts: &mut Facts) {
@@ -423,7 +435,7 @@ async fn bitfinex(
     let (tables, clamp) = tokio::join!(tables, clamp);
     facts.funding_interval_ms = Some(8 * HOUR);
     facts.funding_cap = facts.part(&["fundingCap"], clamp);
-    let Some(tables) = facts.part(&["tiers", "listedAt"], tables.map(Some)) else {
+    let Some(tables) = facts.shared_part(&["tiers", "listedAt"], tables) else {
         return;
     };
     let rows = tables[0].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -460,7 +472,7 @@ async fn nado(contracts: &Contracts, upstream: &Upstream, listing: &Listing, fac
             upstream.ask(&upstream.nado_gateway, request, verdict).await
         }
     });
-    let fund = facts.part(&["insuranceFund"], fund.await.map(Some));
+    let fund = facts.shared_part(&["insuranceFund"], fund.await);
     facts.insurance_fund = fund.and_then(|body| {
         Fund::of(vec![Balance {
             asset: "USDT0".into(),

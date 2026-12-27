@@ -148,26 +148,28 @@ pub(super) fn kucoin(rows: &[Value]) -> Table {
     whole("KuCoin", tiers.collect())
 }
 
-/// The maintenance rate is half the initial one. Past the end of the schedule,
-/// which nobody can reach with an order, all of the position's value is needed
+/// The maintenance rate is half the initial one. The last row is no tier: it
+/// stands for what lies past the end of the schedule, where all of a position's
+/// value is needed and which nobody can reach with an order
 /// (<https://docs.extended.exchange/markets/crypto-markets/margin-schedule>).
 pub(super) fn extended(info: &Value) -> Table {
     /// The upper bound of what lies past the end.
     const NO_BOUND: f64 = 1e9;
     let rows = info["tradingConfig"]["riskFactorConfig"].as_array();
     let rows = rows.map(Vec::as_slice).unwrap_or_default();
+    let is_past_the_end = |row: &Value| number(&row["upperBound"]).is_some_and(|to| to >= NO_BOUND);
+    let rows = match rows {
+        [tiers @ .., last] if is_past_the_end(last) => tiers,
+        rows => rows,
+    };
     let mut from = 0.0;
     let tiers = rows.iter().map(|row| {
         let initial = number(&row["riskFactor"])?;
-        let to = number(&row["upperBound"]).filter(|to| *to > 0.0)?;
-        let (to, maintenance) = match to < NO_BOUND {
-            true => (Some(to), initial / 2.0),
-            false => (None, 1.0),
-        };
-        let mut tier = flat(from, to, initial, maintenance);
+        let to = number(&row["upperBound"])?;
+        let mut tier = flat(from, Some(to), initial, initial / 2.0);
         // As Extended writes it: 16.6x for 6%.
         tier.max_leverage = tidy((10.0 / initial + 1e-6).floor() / 10.0);
-        from = to.unwrap_or(from);
+        from = to;
         Some(tier)
     });
     whole("Extended", tiers.collect())
@@ -244,25 +246,27 @@ pub(super) fn nado(info: &Value) -> Table {
 }
 
 /// Sizes in the base. The maintenance rate is a share of the initial one.
-/// Behind the last real tier come some that are one lot wide, to fill the
+/// Behind the last real tier come some that are a few lots wide, to fill the
 /// table up: the largest position ends before them.
 pub(super) fn phoenix(market: &Value) -> Table {
+    /// Narrower than this share of the one before, a tier is none.
+    const FILLER: f64 = 0.01;
     let tiers = || {
         let lot = 0.1_f64.powi(market["baseLotsDecimals"].as_i64()?.try_into().ok()?);
         let share = number(&market["riskFactors"]["maintenanceBps"])? / 10_000.0;
         let mut tiers = Vec::new();
-        let mut before = 0.0;
+        let (mut before, mut width) = (0.0, 0.0);
         for row in market["leverageTiers"].as_array()? {
             let (lots, leverage) = (
                 number(&row["maxSizeBaseLots"])?,
                 number(&row["maxLeverage"])?,
             );
-            if !tiers.is_empty() && lots - before <= 1.0 {
+            if lots - before < FILLER * width {
                 break;
             }
             let (from, to) = (tidy(before * lot), tidy(lots * lot));
             tiers.push(flat(from, Some(to), 1.0 / leverage, share / leverage));
-            before = lots;
+            (before, width) = (lots, lots - before);
         }
         Some(tiers)
     };

@@ -31,17 +31,27 @@ const BYBIT_DATED: &str = r#"["bybit","future","linear",null,"BTCUSDT-25JUN27"]"
 const BINANCE_BTC: &str = r#"["binance","perp",null,null,"BTCUSDT"]"#;
 const BINANCE_WIF: &str = r#"["binance","perp",null,null,"WIFUSDT"]"#;
 
-/// The questions about markets, in their order.
+const KUCOIN_BTC: &str = r#"["kucoin","perp",null,null,"XBTUSDTM"]"#;
+
 #[derive(Clone, Default)]
-struct Mock(Arc<Mutex<Vec<String>>>);
+struct Mock {
+    /// The questions about markets, in their order.
+    asked: Arc<Mutex<Vec<String>>>,
+    /// Of these, those that begin like this fail.
+    down: Arc<Mutex<Option<&'static str>>>,
+}
 
 impl Mock {
     fn note(&self, path: &str, name: &str) {
-        self.0.lock().unwrap().push(format!("{path} {name}"));
+        self.asked.lock().unwrap().push(format!("{path} {name}"));
+    }
+
+    fn fail(&self, path: Option<&'static str>) {
+        *self.down.lock().unwrap() = path;
     }
 
     fn sorted(&self) -> Vec<String> {
-        let mut calls = self.0.lock().unwrap().clone();
+        let mut calls = self.asked.lock().unwrap().clone();
         calls.sort();
         calls
     }
@@ -74,9 +84,12 @@ async fn bybit_markets(Query(query): Asked) -> Json<Value> {
     }))
 }
 
-async fn bybit_tiers(State(mock): State<Mock>, Query(query): Asked) -> Json<Value> {
+async fn bybit_tiers(State(mock): State<Mock>, Query(query): Asked) -> Response {
     mock.note("risk-limit", &query["symbol"]);
     assert_eq!(query["category"], "linear");
+    if *mock.down.lock().unwrap() == Some("risk-limit") {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     Json(
         json!({"retCode": 0, "retMsg": "OK", "result": {"category": "linear", "list": [
             {"riskLimitValue": "300000", "maintenanceMargin": "0.0033", "initialMargin": "0.0066",
@@ -85,6 +98,7 @@ async fn bybit_tiers(State(mock): State<Mock>, Query(query): Asked) -> Json<Valu
              "maxLeverage": "100.00", "mmDeduction": "510"}
         ]}}),
     )
+    .into_response()
 }
 
 async fn bybit_index(State(mock): State<Mock>, Query(query): Asked) -> Response {
@@ -119,12 +133,38 @@ async fn binance_markets() -> Json<Value> {
     ]}))
 }
 
-async fn binance_funding(State(mock): State<Mock>) -> Json<Value> {
+async fn binance_funding(State(mock): State<Mock>) -> Response {
     mock.note("fundingInfo", "");
+    if *mock.down.lock().unwrap() == Some("fundingInfo") {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     Json(json!([{
         "symbol": "WIFUSDT", "adjustedFundingRateCap": "0.02000000",
         "adjustedFundingRateFloor": "-0.02000000", "fundingIntervalHours": 4
     }]))
+    .into_response()
+}
+
+async fn kucoin_markets() -> Json<Value> {
+    Json(json!({"code": "200000", "data": [{
+        "symbol": "XBTUSDTM", "rootSymbol": "USDT", "type": "FFWCSX",
+        "firstOpenDate": 1_585_555_200_000_i64, "expireDate": null, "settleDate": null,
+        "baseCurrency": "XBT", "quoteCurrency": "USDT", "settleCurrency": "USDT",
+        "maxOrderQty": 1_000_000, "maxPrice": 1_000_000.0, "lotSize": 1, "tickSize": 0.1,
+        "multiplier": 0.001, "makerFeeRate": 0.0002, "takerFeeRate": 0.0006,
+        "isInverse": false, "isQuanto": true, "status": "Open",
+        "nextFundingRateTime": 20_022_985, "fundingRateGranularity": 28_800_000, "fundingRateCap": 0.003,
+        "sourceExchanges": ["okex", "binance"]
+    }]}))
+}
+
+async fn kucoin_tiers() -> Json<Value> {
+    Json(json!({"code": "200000", "data": [
+        {"symbol": "XBTUSDTM", "level": 1, "maxRiskLimit": 250_000, "minRiskLimit": 0,
+         "maxLeverage": 125, "initialMargin": 0.008, "maintainMargin": 0.004},
+        {"symbol": "XBTUSDTM", "level": 2, "maxRiskLimit": 600_000, "minRiskLimit": 250_000,
+         "maxLeverage": 100, "initialMargin": 0.01, "maintainMargin": 0.005}
+    ]}))
 }
 
 async fn binance_index(Query(query): Asked) -> Response {
@@ -163,6 +203,8 @@ impl Harness {
             .route("/fapi/v1/fundingInfo", get(binance_funding))
             .route("/fapi/v1/constituents", get(binance_index))
             .route("/fapi/v1/insuranceBalance", get(binance_insurance))
+            .route("/api/v1/contracts/active", get(kucoin_markets))
+            .route("/api/v1/contracts/risk-limit/:symbol", get(kucoin_tiers))
             .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let exchanges = format!("http://{}", listener.local_addr().unwrap());
@@ -181,14 +223,14 @@ impl Harness {
             lighter_rest_base_url: nowhere(),
             lighter_ws_url: no_socket(),
             binance_base_url: exchanges.clone(),
-            bybit_base_url: exchanges,
+            bybit_base_url: exchanges.clone(),
             aster_base_url: nowhere(),
             apex_rest_base_url: "http://127.0.0.1:1/api".into(),
             apex_ws_url: no_socket(),
             bitfinex_rest_base_url: nowhere(),
             bitfinex_ws_url: no_socket(),
             kucoin_rest_base_url: nowhere(),
-            kucoin_futures_rest_base_url: nowhere(),
+            kucoin_futures_rest_base_url: exchanges,
             kucoin_ws_url: no_socket(),
             kucoin_futures_ws_url: no_socket(),
             nado_gateway_base_url: nowhere(),
@@ -244,6 +286,7 @@ async fn a_part_that_failed_is_null_and_named_and_the_rest_answers() {
             "source": "bybit", "sourceUrl": "https://www.bybit.com/trade/usdt/BTCUSDT",
             "fetchedAt": null, "stale": false, "exchange": "bybit", "marketId": BYBIT_BTC,
             "assetClass": "crypto", "tickSize": 0.1, "minOrderSize": 0.001, "contractSize": 1.0,
+            "contractUnit": "base",
             "fundingIntervalMs": 28_800_000, "fundingCap": 0.00333,
             "listedAt": 1_584_230_400_000_i64, "delistsAt": null,
             "tiers": [
@@ -252,7 +295,7 @@ async fn a_part_that_failed_is_null_and_named_and_the_rest_answers() {
                 {"from": 300_000.0, "to": 2_000_000.0, "maxLeverage": 100.0, "initialRate": 0.01,
                  "maintenanceRate": 0.005, "deduction": 510.0}
             ],
-            "tierUnit": "quote", "index": null,
+            "tierUnit": "quote", "tierBy": "value", "liquidationFeeRate": null, "index": null,
             // Of the pool that names this market, not one whose name holds its.
             "insuranceFund": {
                 "scope": "exchange", "balances": [{"asset": "USDT", "amount": 394_974_612.61}]
@@ -263,6 +306,98 @@ async fn a_part_that_failed_is_null_and_named_and_the_rest_answers() {
     h.contract("bybit", BYBIT_BTC).await;
     let asked = ["index BTCUSDT", "insurance USDT", "risk-limit BTCUSDT"];
     assert_eq!(h.mock.sorted(), asked, "the second answer is a copy");
+    h.service.shutdown().await.unwrap();
+}
+
+/// Moves the clock of the copies. It must not stand still for longer, or every
+/// timeout in this process would run out while a request is under way.
+async fn later(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn what_could_be_read_before_is_kept_and_stale() {
+    let h = Harness::start().await;
+    let first = h.contract("bybit", BYBIT_BTC).await;
+    assert_eq!(
+        (&first["stale"], &first["failed"]),
+        (&json!(false), &json!(["index"]))
+    );
+
+    // The index is still down, and now the tiers are.
+    h.mock.fail(Some("risk-limit"));
+    let mut kept = first.clone();
+    for _ in 0..100 {
+        later(Duration::from_secs(61)).await;
+        kept = h.contract("bybit", BYBIT_BTC).await;
+        let asked = h.mock.sorted();
+        let again = asked.iter().filter(|asked| asked.starts_with("risk"));
+        if again.count() > 1 && kept["stale"] == true {
+            break;
+        }
+    }
+    assert_eq!(kept["tiers"], first["tiers"]);
+    assert_eq!(
+        (&kept["tierUnit"], &kept["tierBy"]),
+        (&json!("quote"), &json!("value"))
+    );
+    assert_eq!(
+        (&kept["stale"], &kept["failed"]),
+        (&json!(true), &json!(["index"]))
+    );
+
+    h.mock.fail(None);
+    let mut mended = kept;
+    for _ in 0..100 {
+        if mended["stale"] == false {
+            break;
+        }
+        later(Duration::from_secs(61)).await;
+        mended = h.contract("bybit", BYBIT_BTC).await;
+    }
+    assert_eq!(mended["stale"], false);
+    h.service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_old_list_of_all_markets_makes_the_answer_stale() {
+    let h = Harness::start().await;
+    h.contract("binance", BINANCE_BTC).await;
+    h.mock.fail(Some("fundingInfo"));
+    later(Duration::from_secs(601)).await;
+    // Of a market nobody asked about before.
+    let wif = h.contract("binance", BINANCE_WIF).await;
+    assert_eq!(wif["fundingIntervalMs"], 14_400_000);
+    assert_eq!((&wif["stale"], &wif["failed"]), (&json!(true), &json!([])));
+    h.service.shutdown().await.unwrap();
+}
+
+/// <https://www.kucoin.com/support/48142946141508>: 1 BTC bought at 30,000
+/// with 50x is liquidated at 29,535.9.
+#[tokio::test]
+async fn kucoins_own_example_follows_from_its_answer() {
+    let h = Harness::start().await;
+    let body = h.contract("kucoin", KUCOIN_BTC).await;
+    assert_eq!(
+        (&body["tierBy"], &body["tierUnit"]),
+        (&json!("entry"), &json!("quote"))
+    );
+    assert_eq!(
+        (&body["contractSize"], &body["contractUnit"]),
+        (&json!(0.001), &json!("base"))
+    );
+    let (entry, size, leverage) = (30_000.0, 1.0, 50.0);
+    let value = entry * size;
+    let tiers = body["tiers"].as_array().unwrap();
+    let tier = tiers
+        .iter()
+        .find(|tier| value < tier["to"].as_f64().unwrap());
+    let maintenance = tier.unwrap()["maintenanceRate"].as_f64().unwrap();
+    let fee = body["liquidationFeeRate"].as_f64().unwrap();
+    let price = (value - value / leverage) / (size * (1.0 - maintenance - fee));
+    assert_eq!(format!("{price:.1}"), "29535.9");
     h.service.shutdown().await.unwrap();
 }
 

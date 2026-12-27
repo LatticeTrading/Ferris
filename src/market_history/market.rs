@@ -42,6 +42,8 @@ pub(crate) struct Listing {
     pub perp: String,
     /// As [`Market::listed_at`].
     pub listed_at: Option<i64>,
+    /// When the exchange sent the catalog, ms.
+    pub fetched_at: u64,
 }
 
 /// The product and category in one of Ferris's market ids.
@@ -198,13 +200,14 @@ impl MarketHistory {
         market_id: &str,
     ) -> Result<Listing, HistoryError> {
         let Some((venue, snapshot)) = self.snapshot(exchange, market_id).await? else {
-            let (mut market, native_id) = self.native_row(exchange, market_id).await?;
+            let (mut market, native_id, fetched_at) = self.native_row(exchange, market_id).await?;
             return Ok(Listing {
                 info: market.info.native.take().unwrap_or_default(),
                 market,
                 is_inverse: false,
                 perp: native_id,
                 listed_at: None,
+                fetched_at,
             });
         };
         let (found, native_id) = find(&snapshot, exchange, market_id)?;
@@ -215,15 +218,16 @@ impl MarketHistory {
             is_inverse: found.inverse == Some(true),
             perp: perp_of(&snapshot, found, native_id),
             listed_at: listed_at(venue, info),
+            fetched_at: snapshot.timestamp,
         })
     }
 
-    /// A row, and its native id, of an exchange that is not read through CCXT.
+    /// A row, its native id and when the catalog was read, of an exchange that is not read through CCXT.
     async fn native_row(
         &self,
         exchange: &str,
         market_id: &str,
-    ) -> Result<(UnifiedMarket, String), HistoryError> {
+    ) -> Result<(UnifiedMarket, String, u64), HistoryError> {
         let adapter = self.inner.registry.get(exchange);
         let adapter = adapter.ok_or_else(|| HistoryError::InvalidExchange(exchange.into()))?;
         let params = FetchMarketsParams {
@@ -238,13 +242,13 @@ impl MarketHistory {
                 let identity = market.identity.as_ref()?;
                 let is_it = identity.market_id == market_id;
                 let native_id = is_it.then(|| identity.exchange_market_id.clone())?;
-                Some((market, native_id))
+                Some((market, native_id, catalog.timestamp))
             })
             .ok_or_else(|| unknown(exchange, market_id))
     }
 
     async fn native_market(&self, exchange: &str, market_id: &str) -> Result<Market, HistoryError> {
-        let (market, native_id) = self.native_row(exchange, market_id).await?;
+        let (market, native_id, _) = self.native_row(exchange, market_id).await?;
         let base = market.base;
         Ok(Market {
             id: market_id.into(),

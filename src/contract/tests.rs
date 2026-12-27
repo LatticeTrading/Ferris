@@ -3,8 +3,11 @@
 
 use serde_json::{json, Value};
 
-use super::tiers::{self, Tier};
-use crate::market_history::HistoryError;
+use super::{
+    tiers::{self, Tier},
+    Facts, Fund, Unit,
+};
+use crate::market_history::{HistoryError, Listing};
 
 /// From, to, leverage, initial rate, maintenance rate, deduction.
 type Row = (f64, Option<f64>, f64, f64, f64, f64);
@@ -94,7 +97,7 @@ fn kucoin_charges_the_whole_position_one_rate() {
 }
 
 #[test]
-fn extended_needs_half_the_initial_margin_and_all_past_the_end() {
+fn extended_needs_half_the_initial_margin_and_ends_with_its_last_tier() {
     let info = |rows: Value| json!({"tradingConfig": {"riskFactorConfig": rows}});
     let row = |to: &str, rate: &str| json!({"upperBound": to, "riskFactor": rate});
     let table = info(json!([
@@ -110,12 +113,19 @@ fn extended_needs_half_the_initial_margin_and_all_past_the_end() {
             // Written as on Extended's own page, not 16.67.
             (4e6, Some(12e6), 16.6, 0.06, 0.03, 0.0),
             (12e6, Some(200e6), 1.0, 1.0, 0.5, 0.0),
-            (200e6, None, 1.0, 1.0, 1.0, 0.0),
         ]
     );
     // A schedule that ends at 25%.
     let short = info(json!([row("50000000", "0.25"), row("1000000000", "1")]));
-    assert_eq!(rows(tiers::extended(&short))[1].4, 1.0);
+    assert_eq!(
+        rows(tiers::extended(&short)),
+        [(0.0, Some(50e6), 4.0, 0.25, 0.125, 0.0)]
+    );
+    // Five markets have no such row.
+    let whole = info(json!([row("50000", "0.5"), row("1500000", "1")]));
+    assert_eq!(rows(tiers::extended(&whole))[1].1, Some(1.5e6));
+    let nothing = info(json!([row("1000000000", "1")]));
+    assert!(tiers::extended(&nothing).is_err());
 }
 
 #[test]
@@ -189,7 +199,7 @@ fn nado_and_lighter_have_one_tier() {
 }
 
 #[test]
-fn phoenix_leaves_out_the_tiers_of_one_lot() {
+fn phoenix_leaves_out_the_tiers_that_fill_its_table() {
     let tier = |leverage: f64, lots: i64| json!({"maxLeverage": leverage, "maxSizeBaseLots": lots});
     let market = json!({
         "baseLotsDecimals": 4, "riskFactors": {"maintenanceBps": 5000},
@@ -202,6 +212,97 @@ fn phoenix_leaves_out_the_tiers_of_one_lot() {
         rows(tiers::phoenix(&market)),
         [(0.0, Some(1_065.8936), 40.0, 0.025, 0.0125, 0.0)]
     );
+    // Of 1,000 lots each, behind a second tier that is a real one.
+    let market = json!({
+        "baseLotsDecimals": 0, "riskFactors": {"maintenanceBps": 5000},
+        "leverageTiers": [
+            tier(10.0, 1_000_000), tier(5.0, 1_010_000),
+            tier(1.0, 1_010_099), tier(1.0, 1_011_099)
+        ]
+    });
+    assert_eq!(
+        rows(tiers::phoenix(&market)),
+        [
+            (0.0, Some(1e6), 10.0, 0.1, 0.05, 0.0),
+            (1e6, Some(1.01e6), 5.0, 0.2, 0.1, 0.0)
+        ]
+    );
+}
+
+const NOW: u64 = 1_798_368_000_000;
+const MINUTE: u64 = 60_000;
+
+fn listing(exchange: &str, is_inverse: bool, age: u64) -> Listing {
+    let market = json!({
+        "exchange": exchange, "symbol": "BTC/USD", "base": "BTC", "quote": "USD",
+        "type": "perp", "assetClass": "crypto", "expiry": null, "active": true,
+        "tickSize": 0.5, "minOrderSize": 1.0, "contractSize": 1.0, "info": {}
+    });
+    Listing {
+        market: serde_json::from_value(market).unwrap(),
+        info: Value::Null,
+        is_inverse,
+        perp: "BTC".into(),
+        listed_at: None,
+        fetched_at: NOW - age,
+    }
+}
+
+#[test]
+fn a_contract_counts_dollars_where_its_margin_is_in_the_coin() {
+    let unit = |is_inverse| Facts::of("bybit", &listing("bybit", is_inverse, 0), NOW);
+    assert_eq!(unit(true).contract_unit, Some(Unit::Quote));
+    assert_eq!(unit(false).contract_unit, Some(Unit::Base));
+    let mut unknown = listing("bybit", true, 0);
+    unknown.market.contract_size = None;
+    assert_eq!(Facts::of("bybit", &unknown, NOW).contract_unit, None);
+}
+
+#[test]
+fn hyperliquids_price_step_follows_the_price() {
+    let step = |exchange| Facts::of(exchange, &listing(exchange, false, 0), NOW).tick_size;
+    assert_eq!((step("hyperliquid"), step("lighterxyz")), (None, Some(0.5)));
+}
+
+#[test]
+fn an_answer_is_as_old_as_its_catalog() {
+    let of = |age| Facts::of("lighterxyz", &listing("lighterxyz", false, age), NOW).read;
+    assert_eq!(
+        (of(9 * MINUTE).oldest(), of(9 * MINUTE).is_stale()),
+        (NOW - 9 * MINUTE, false)
+    );
+    assert_eq!(
+        (of(11 * MINUTE).oldest(), of(11 * MINUTE).is_stale()),
+        (NOW - 11 * MINUTE, true)
+    );
+}
+
+#[test]
+fn a_part_is_kept_for_six_hours_and_a_failure_is_not() {
+    let facts = |after: u64| {
+        let mut facts = Facts::of("bybit", &listing("bybit", false, 0), NOW);
+        facts.read.at = NOW + after;
+        facts.failed = vec!["insuranceFund", "index"];
+        facts
+    };
+    let mut first = facts(0);
+    first.failed = vec!["index"];
+    first.insurance_fund = Fund::of(vec![super::Balance {
+        asset: "USDT".into(),
+        amount: 1.0,
+    }]);
+    // The second takes it from the first, the third from the second.
+    let mut second = facts(300 * MINUTE);
+    second.keep(&first);
+    assert_eq!(second.failed, ["index"]);
+    assert_eq!(second.insurance_fund, first.insurance_fund);
+    assert_eq!((second.read.oldest(), second.read.is_stale()), (NOW, true));
+    let mut third = facts(360 * MINUTE);
+    third.keep(&second);
+    assert_eq!(third.insurance_fund, first.insurance_fund);
+    let mut last = facts(361 * MINUTE);
+    last.keep(&third);
+    assert_eq!((last.insurance_fund, last.failed.len()), (None, 2));
 }
 
 /// A wrong table would show people a wrong liquidation price.

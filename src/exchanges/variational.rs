@@ -310,7 +310,7 @@ impl MarketDataExchange for VariationalExchange {
         markets.sort_unstable_by(|a, b| a.symbol.cmp(&b.symbol));
         Ok(MarketCatalog {
             markets,
-            timestamp: now_millis(),
+            timestamp: observation.wall,
         })
     }
 
