@@ -502,7 +502,7 @@ async fn exchanges_that_count_both_sides_are_halved() {
             "/info/BTC-USD/open-interests" => {
                 assert_eq!(call.query["interval"], "PT1H");
                 json!({"status": "OK", "data": [
-                    {"i": "13549235.38", "I": "273.5", "t": AT}
+                    {"i": "13549235.38", "I": "273.5", "t": AT - HOUR}
                 ]})
             }
             "/v1" => {
@@ -534,6 +534,53 @@ async fn exchanges_that_count_both_sides_are_halved() {
     assert_eq!(amounts(&nado[0]), [(-5, Some(50.0)), (0, Some(120.0))]);
     assert_eq!(amounts(&nado[1]), [(0, Some(150.0))]);
     assert!((nado[0][0].index.unwrap() - 50_000.0).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn a_row_of_extended_is_the_value_at_the_end_of_its_hour() {
+    let mock = Mock::start(|_, _| {
+        let row = |t: i64, both: &str| json!({"I": both, "t": t});
+        // Also when it is not asked for, the running hour's row counts nothing.
+        let rows = [row(AT - 2 * HOUR, "4"), row(AT - HOUR, "6"), row(AT, "8")];
+        Some(Json(json!({"status": "OK", "data": rows})).into_response())
+    })
+    .await;
+    let source = mock.source(Kind::Extended);
+    let http = Http::new(&source).unwrap();
+    // 07:20, from 05:30.
+    let (floor, now) = (AT - 90 * MINUTE, AT + 20 * MINUTE);
+    let targets = [target("BTC-USD")];
+    let page = source
+        .page(&http, &targets, floor, now + 1, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        amounts(&page.samples[0]),
+        [(-60, Some(2.0)), (0, Some(3.0))]
+    );
+    let call = &mock.calls()[0];
+    assert_eq!(call.number("startTime"), floor - HOUR);
+    assert_eq!(call.number("endTime"), now - HOUR);
+}
+
+#[tokio::test]
+async fn bybits_hourly_rows_are_the_values_at_their_time() {
+    let mock = Mock::start(|call, _| {
+        assert_eq!(call.query["intervalTime"], "1h");
+        let list = [json!({"openInterest": "10", "singleOpenInterest": "5",
+            "timestamp": AT.to_string()})];
+        Some(Json(json!({"retCode": 0, "result": {"list": list}})).into_response())
+    })
+    .await;
+    let source = mock.source(Kind::Bybit);
+    let http = Http::new(&source).unwrap();
+    let targets = [target("BTCUSDT")];
+    let now = AT + 31 * DAY;
+    let page = source
+        .page(&http, &targets, AT - DAY, AT + 1, now)
+        .await
+        .unwrap();
+    assert_eq!(amounts(&page.samples[0]), [(0, Some(5.0))]);
 }
 
 #[tokio::test]

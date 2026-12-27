@@ -34,8 +34,9 @@ pub(in crate::exchanges::ccxt) const CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const UNWATCH_BOOK_LIMIT: bool = false;
 
 /// Upstream connections this venue may hold at once (`live::owner_budget`).
-/// One shared public connection, with headroom.
-pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 2;
+/// One for everything but grouped books, and one for each `nSigFigs`: 4, 3 and
+/// 2 beside it, with headroom.
+pub(in crate::exchanges::ccxt) const LIVE_OWNERS: usize = 5;
 
 /// Hyperliquid has no public source; liquidations are never inferred.
 pub(in crate::exchanges::ccxt) const LIQUIDATIONS: crate::exchanges::ccxt::stream::LiquidationSource =
@@ -188,9 +189,33 @@ pub(in crate::exchanges::ccxt) fn unsubscribe_hash(spec: &LiveSpec) -> String {
 
 pub(in crate::exchanges::ccxt) async fn url(
     core: &mut ccxt_pro::pro::hyperliquid::HyperliquidCore,
-    _spec: &LiveSpec,
+    spec: &LiveSpec,
 ) -> Result<Value, ExchangeError> {
-    Ok(field(&core.urls, &["api", "ws", "public"]))
+    let base = field(&core.urls, &["api", "ws", "public"]);
+    // Messages name only the coin, so two groupings of one book could not be
+    // told apart on one connection. Hyperliquid ignores the query.
+    let request = &spec.params["subscription"];
+    let (Some(url), Some(figures)) = (base.as_str(), request["s"].as_i64()) else {
+        return Ok(base);
+    };
+    let mut url = format!("{url}?figures={figures}");
+    if let Some(mantissa) = request["m"].as_i64() {
+        url.push_str(&format!("&mantissa={mantissa}"));
+    }
+    Ok(Value::from(url.as_str()))
+}
+
+/// Stock's watchers take the address from here; it has to be the one this
+/// session is connected to.
+pub(in crate::exchanges::ccxt) fn bind_url(
+    core: &mut ccxt_pro::pro::hyperliquid::HyperliquidCore,
+    url: &str,
+) {
+    let mut public = Value::from_json(&json!({}));
+    ccxt::set_value(&mut public, &Value::from("public"), Value::from(url));
+    let mut api = field(&core.urls, &["api"]);
+    ccxt::set_value(&mut api, &Value::from("ws"), public);
+    ccxt::set_value(&mut core.urls, &Value::from("api"), api);
 }
 
 pub(in crate::exchanges::ccxt) type Provider =

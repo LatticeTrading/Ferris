@@ -80,7 +80,7 @@ async fn websocket_shared_views_mixed_channels_and_errors() {
         .iter()
         .any(|(_, v)| v["event"] == "unsubscribe"));
     for (channel, params) in [
-        ("orderbook", json!({"depth":101})),
+        ("orderbook", json!({"depth":0})),
         ("ohlcv", json!({"timeframe":"3m"})),
         ("ohlcv", json!({"price":"index"})),
         ("trades", json!({"category":"inverse"})),

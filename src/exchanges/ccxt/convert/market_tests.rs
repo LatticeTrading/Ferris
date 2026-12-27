@@ -158,6 +158,8 @@ fn venues_say_what_a_market_is_priced_on() {
     let classes = |venue, info: JsonValue| {
         let mut raw = fixture(venue);
         let given = info.as_object().unwrap().clone();
+        // No coin of the table, which would answer for a venue that is silent.
+        raw["base"] = json!("NOCOIN");
         raw["info"].as_object_mut().unwrap().extend(given);
         let (entry, _) = convert_market(venue, &market(raw), TICK_SIZE).unwrap();
         entry.market.asset_class
@@ -233,14 +235,61 @@ fn venues_say_what_a_market_is_priced_on() {
             "description": description});
         assert_eq!(classes(Venue::Extended, info), expected, "{name}");
     }
+    for (kinds, expected) in [
+        (json!(["STOCK"]), Some(Stock)),
+        (json!(["USD1-RWA", "STOCK"]), Some(Stock)),
+        (json!(["ETF", "Semiconductor"]), Some(Stock)),
+        (json!(["pre-launch", "STOCK", "AOS2"]), Some(PreIpo)),
+        (json!(["Commodities", "AOS2"]), Some(Commodity)),
+        (json!(["Top"]), Some(Crypto)),
+        (json!(["Meme"]), Some(Crypto)),
+        (json!(["AI"]), Some(Crypto)),
+        (json!(["pre-launch"]), None),
+        (json!([]), None),
+    ] {
+        let info = json!({"underlyingType": "COIN", "underlyingSubType": kinds});
+        assert_eq!(classes(Venue::Aster, info), expected, "{kinds}");
+    }
     // The others do not say, whatever their metadata happens to hold.
-    for venue in [Venue::Aster, Venue::Lighter, Venue::Apex, Venue::Nado] {
+    for venue in [Venue::Lighter, Venue::Apex, Venue::Nado] {
         assert_eq!(
             classes(venue, json!({"underlyingType": "COIN"})),
             None,
             "{venue:?}"
         );
     }
+}
+
+#[test]
+fn the_table_of_coins_answers_where_a_venue_is_silent() {
+    use crate::models::AssetClass::Crypto;
+    let class = |venue, base: &str, change: fn(&mut JsonValue)| {
+        let mut raw = fixture(venue);
+        raw["base"] = json!(base);
+        change(&mut raw);
+        let (entry, _) = convert_market(venue, &market(raw), TICK_SIZE).unwrap();
+        entry.market.asset_class
+    };
+    for venue in [Venue::Aster, Venue::Lighter, Venue::Apex, Venue::Bitfinex] {
+        assert_eq!(class(venue, "BTC", |_| ()), Some(Crypto), "{venue:?}");
+        assert_eq!(class(venue, "1000PEPE", |_| ()), Some(Crypto), "{venue:?}");
+        for unknown in ["STX", "CVX", "TSLA", "SPX"] {
+            assert_eq!(class(venue, unknown, |_| ()), None, "{venue:?} {unknown}");
+        }
+    }
+    // What the venue says goes first.
+    let stock = |raw: &mut JsonValue| raw["info"]["underlyingType"] = json!("EQUITY");
+    assert_eq!(
+        class(Venue::Binance, "MET", stock),
+        Some(crate::models::AssetClass::Stock)
+    );
+    // A builder market waits for its exchange's own filing.
+    let builder = |raw: &mut JsonValue| {
+        raw["info"]["name"] = json!("xyz:BTC");
+        raw["info"]["dex"] = json!("xyz");
+        raw["info"]["collateralTokenName"] = json!("USDC");
+    };
+    assert_eq!(class(Venue::Hyperliquid, "XYZ-BTC", builder), None);
 }
 
 #[test]

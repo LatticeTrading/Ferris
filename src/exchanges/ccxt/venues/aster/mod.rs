@@ -13,11 +13,12 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{Fees, UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 use super::scope_error;
 
+mod book;
 pub(in crate::exchanges::ccxt) mod rest;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;
@@ -74,6 +75,31 @@ pub(in crate::exchanges::ccxt) fn category(market: &Market) -> Option<String> {
     Some(if market.spot { "spot" } else { "futures" }.to_string())
 }
 
+/// `underlyingSubType`: a list of what a market is and of campaigns it is in.
+/// `underlyingType` is `COIN` for stocks as well.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    let kinds = info.get("underlyingSubType")?.as_array()?;
+    let any = |names: &[&str]| {
+        let mut kinds = kinds.iter().filter_map(JsonValue::as_str);
+        kinds.any(|kind| names.contains(&kind))
+    };
+    if any(&["STOCK", "ETF"]) {
+        // A company that is not listed yet, such as OpenAI.
+        Some(if any(&["pre-launch"]) {
+            AssetClass::PreIpo
+        } else {
+            AssetClass::Stock
+        })
+    } else if any(&["Commodities"]) {
+        Some(AssetClass::Commodity)
+    } else {
+        any(&["Top", "Meme", "AI"]).then_some(AssetClass::Crypto)
+    }
+}
+
 pub(in crate::exchanges::ccxt) fn aliases(
     _source: &Market,
     converted: &UnifiedMarket,
@@ -96,8 +122,7 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    asset_class, catalog_ttl, configure, display_quote, market_types, raw_symbol, PREWARM,
-    RATE_LIMIT_PAUSES,
+    catalog_ttl, configure, display_quote, market_types, raw_symbol, PREWARM, RATE_LIMIT_PAUSES,
 };
 
 /// "Group B" of <https://docs.asterdex.com/trading/perpetuals/fees-and-specs/fees>,

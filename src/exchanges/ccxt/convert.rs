@@ -56,13 +56,25 @@ pub(super) fn convert_market(
     let tick_size = tick_size_from_precision(market.precision.price, precision_mode);
     let contract_size = nonnegative(metadata.contract_size, "contract size")?;
 
+    // Not for Hyperliquid's builder markets: those are filed in a list of their
+    // own, which is read beside the catalog.
+    let asset_class =
+        super::venues::dispatch!(venue, exchange => exchange::asset_class(market, raw_info))
+            .or_else(|| {
+                let builder = identity.dex.as_ref().is_some_and(|dex| !dex.is_empty());
+                let native_id = &identity.exchange_market_id;
+                (!builder)
+                    .then(|| crate::coins::class_of(venue.public_id(), native_id, &base))
+                    .flatten()
+            });
+
     let unified = UnifiedMarket {
         exchange: venue.public_id().to_string(),
         symbol: display_symbol,
         base,
         quote: display_quote,
         market_type,
-        asset_class: super::venues::dispatch!(venue, exchange => exchange::asset_class(market, raw_info)),
+        asset_class,
         expiry: (market_type != UnifiedMarketType::Perp)
             .then(|| raw.get("expiry").and_then(JsonValue::as_i64))
             .flatten(),

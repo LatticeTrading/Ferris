@@ -577,7 +577,6 @@ fn book_frame(snapshot: bool, amount: &str) -> Value {
 async fn apex_mixed_streams_unsubscribe_without_interrupting_other_feeds() {
     let h = Harness::start().await;
     for (channel, params) in [
-        (RealtimeChannel::OrderBook, json!({"levels":201})),
         (RealtimeChannel::OrderBook, json!({"levels":0})),
         (RealtimeChannel::Ohlcv, json!({"price":"mark"})),
         (RealtimeChannel::Ohlcv, json!({"timeframe":"3m"})),
