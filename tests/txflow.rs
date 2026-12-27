@@ -651,6 +651,11 @@ async fn tickers_and_stats_share_one_ctx_subscription_without_rest_fanout() {
             .mode,
         Some(RealtimeMode::Polling)
     );
+    let candles = MarketDataExchange::capabilities(&e).fetch_ohlcv.timeframes;
+    assert_eq!(
+        json!(candles),
+        json!({"perp": ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d"]})
+    );
     e.shutdown_native().await.unwrap();
 }
 

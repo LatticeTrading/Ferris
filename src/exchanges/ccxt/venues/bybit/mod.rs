@@ -42,6 +42,17 @@ pub(in crate::exchanges::ccxt) fn api(config: &Config) -> Result<JsonValue, Exch
     }))
 }
 
+/// Stock reads one page of 500 options per coin unless told to follow the
+/// cursor; BTC and ETH have more. It then also returns options that do not
+/// trade yet, which the catalog marks inactive.
+pub(in crate::exchanges::ccxt) fn configure(
+    _config: &Config,
+    value: &mut JsonValue,
+) -> Result<(), ExchangeError> {
+    value["options"]["fetchMarkets"]["loadAllOptions"] = json!(true);
+    Ok(())
+}
+
 pub(in crate::exchanges::ccxt) fn scope(
     scope: CatalogScope,
 ) -> Result<CatalogScope, ExchangeError> {
@@ -126,7 +137,7 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_ttl, configure, display_quote, raw_symbol, trading_metadata,
+    catalog_ttl, display_quote, raw_symbol, trading_metadata,
 };
 
 /// Bybit's refusals (10006) are short: in production the calls sent right after

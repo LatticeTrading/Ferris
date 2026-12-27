@@ -52,9 +52,9 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
 - Realtime channel support:
-  - `trades`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `lighterxyz`, `apex`, `bitfinex`, `kucoin`, `nado`, `phoenix`, `perpl`, `txflow` (Nado production handshake blocked; see below)
-  - `orderbook`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `lighterxyz`, `apex`, `bitfinex`, `kucoin`, `phoenix`, `perpl`, `txflow`
-  - `ohlcv`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `apex`, `bitfinex`, `kucoin`, `nado`, `phoenix`, `perpl`, `txflow` (Nado production handshake blocked; see below)
+  - `trades`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `lighterxyz`, `apex`, `bitfinex`, `kucoin`, `nado`, `phoenix`, `txflow` (Nado production handshake blocked; see below)
+  - `orderbook`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `lighterxyz`, `apex`, `bitfinex`, `kucoin`, `phoenix`, `txflow`
+  - `ohlcv`: `hyperliquid`, `binance`, `bybit`, `aster`, `extended`, `apex`, `bitfinex`, `kucoin`, `nado`, `phoenix`, `txflow` (Nado production handshake blocked; see below)
   - `liquidations`: `binance` (one all-market stream, USD-M), `bybit` (per market), `extended` and `lighterxyz` (venue-flagged prints of the shared trades stream); unsupported with a reason everywhere else, including `hyperliquid`. See [Realtime Liquidations Stream](#realtime-liquidations-stream-websocket)
   - `marketstats`: `hyperliquid`, `binance`, `bybit`, `extended`, `aster`, `apex`, `bitfinex` (`sharedPolling`), `lighterxyz` (`sharedPollingAndWebSocket`), `kucoin`, `nado` (`sharedPolling`), `variational` (`sharedPolling`), `phoenix` (`sharedPolling`), `txflow` (`sharedWebSocketCache`, polled locally)
 - exchange supported:
@@ -69,7 +69,6 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `kucoin` spot and perpetuals: all five snapshot endpoints and all four realtime channels; see [KuCoin support](#kucoin-support)
   - `phoenix` Eternal perpetuals: native `fetchMarkets`, `fetchTickers`, `fetchTrades`, `fetchOHLCV`, `fetchOrderBook`, and market stats; ticker prices use a shared `allMids` WebSocket subscription and are explicitly mid-prices, with open interest in coins from the bulk exchange snapshot. Market stats read `/v1/markets/stats/latest`, one call for all markets: mark, oracle (as index), the mark price 24 hours ago, open interest in coins, volume, and funding in percent per hour. Last price and settled funding are not published. Market symbols accept `BASE`, `BASE/USD`, and `BASE/USD:USD` and display as `BASE/USD`.
   - `variational` perpetual and swap listings: `fetchMarkets` and polling-backed `fetchMarketStats`
-  - `perpl` isolated perpetuals: native `fetchMarkets`, bulk `fetchTickers`, OHLCV, L2 order books (maximum 100 levels), polling-backed market stats, and shared native realtime trades, books, and candles. Runtime catalog metadata supplies numeric market IDs and decimal scales; REST trade history remains explicitly unsupported.
   - `txflow` perpetuals (spot and outcome markets are out of scope): native `fetchMarkets`, `fetchTickers`, `fetchTrades` (latest 300), `fetchOHLCV`, `fetchOrderBook` (maximum 20 levels), market stats, and shared native realtime trades, books (up to 200 levels), and candles; see [TxFlow native contract](#txflow-native-contract).
   - market-data only (no private trading endpoints yet)
 - For Extended RFQ markets (`info.isRfq: true`), the standard REST and websocket books are indicative, not the RFQ real-book stream. Ordinary order-book markets are distinct; this is not an exchange-wide liquidity limitation. Spot, private trading/account, funding history, and account streams are not supported.
@@ -78,7 +77,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 ## CCXT REST snapshot contract
 
 - A single Phoenix cache owns the bulk `/v1/view/exchange/markets` metadata/snapshot and one lazy `allMids` subscription. Stats callers share one answer of `/v1/markets/stats/latest` for 30 seconds.
-- The Phoenix, Perpl and TxFlow catalogs refresh once for all callers. A failed refresh is remembered for 5 seconds and answers everyone without another upstream request. If a refresh fails to get an answer, or takes longer than 1 second, REST calls and subscriptions use the last good catalog, up to 10 minutes old for Phoenix, 90 seconds for Perpl (its decimal scales come from the catalog) and 1 hour for TxFlow. An invalid catalog response is never covered this way. Perpl market stats do not use an old catalog, because they publish values from it; Phoenix tickers omit open interest older than 90 seconds.
+- The Phoenix and TxFlow catalogs refresh once for all callers. A failed refresh is remembered for 5 seconds and answers everyone without another upstream request. If a refresh fails to get an answer, or takes longer than 1 second, REST calls and subscriptions use the last good catalog, up to 10 minutes old for Phoenix and 1 hour for TxFlow. An invalid catalog response is never covered this way. Phoenix tickers omit open interest older than 90 seconds.
 Real HTTP snapshots were exercised for the original six venues and subsequently for Apex. Extended's missing-User-Agent HTTP 403 is fixed by an Extended-only `Ferris/1.0` header on stock HTTP clients; live catalog, statistics, trades, candles, and book snapshots passed. Its stock WebSocket streams connect and deliver: on 2026-12-09 `trades`, `orderbook` and `ohlcv` (trade and mark-price candles) were verified live on BTC-USD over `/v1/ws`, and `/v1/capabilities` advertises all three. The 403 on the WebSocket upgrade recorded earlier as CCXT-004 no longer occurs. There is no native REST fallback.
 
 Deployment note: `/v1/ws` is a required HTTP WebSocket-upgrade route. A plain `GET` without `Connection: Upgrade` should return `400`, not `404`; a real upgrade must reach the Axum process. If production returns `404` while REST routes work, the deployed binary or reverse-proxy route is stale/missing, not a Phoenix upstream failure.
@@ -112,21 +111,6 @@ Book display depth uses top-level `limit`, then `params.levels`, `depth`, `limit
 - Equal CCXT `fetchTrades`, `fetchOHLCV`, and `fetchOrderBook` requests that are pending at the same time share one upstream call, and every caller receives its result or its error. If the connection to the exchange is lost before a complete answer and at least two callers are still waiting, the call is made once more before the error is returned; timeouts are not retried, and of the exchange's own answers only a Bybit rate-limit refusal is (next item). Equal means the same exchange, `symbol` spelling, `limit`, `since`, `timeframe`, and `params`, where only the key order inside `params` is ignored. This is not a cache: once the answer is delivered, the next request makes its own call. A queued request whose callers have all disconnected is not sent upstream.
 - When Bybit refuses a `fetchTrades`, `fetchOHLCV`, or `fetchOrderBook` call for its rate (`retCode` 10006, or HTTP 429 without a JSON body), the call is made again after a pause of half a second, at most four times, only while a caller is still waiting, and not once the request is eight seconds old. That adds at most two seconds plus the time of the repeated calls, and more only if several are refused at once, which then also wait for each other's pauses; if the last one is refused too, its error is returned as `UPSTREAM_REQUEST_FAILED`. No other Bybit trades, candles or book request is sent during a pause, not even one that was waiting for the rate limit already, and the refused one then goes first. Statistics polls, metadata loads and other exchanges are neither delayed nor retried.
 
-## Perpl native realtime contract
-
-`trades`, `orderbook`, and `ohlcv` use an exchange-neutral shared native owner, not CCXT or one socket per downstream client. Symbols resolve through the runtime catalog to numeric market IDs. Topic identity includes chain and endpoint identity; separate mainnet/testnet adapter instances have independent caches and owners.
-
-- Identical topics share a feed. Book `params.levels`, `depth`, or `limit` (1–100, default 100) is only a downstream projection; the native snapshot-plus-delta state is not truncated. REST books remain capped at 100.
-- Connections pack up to 16 streams, coalesce requests in 25ms batches, and allow at most ten subscription/unsubscription frames in any rolling minute. Retiring streams occupy slots until acknowledged. Reconfiguration beyond that budget waits; it does not open sockets to evade the limit.
-- Last-receiver drop releases demand; idle connections close. Shutdown cancels pending connects, reads, backoff, and rate-limited reconfiguration, joins workers, and closes receivers. Broadcast queues hold 128 publications; existing downstream queues hold 256 messages and close slow clients, except that a slow client's order books are replaced by newer ones instead. Lag is explicit.
-- A WebSocket ping goes out every 15 seconds and does not count against that budget. A connection without any inbound frame for 30 seconds, pongs included, is replaced with `UPSTREAM_ERROR`. TxFlow sockets get one with every JSON ping, and Phoenix's own sockets follow the same rule.
-- Reconnect uses 250ms–15s exponential backoff and resubscribes for fresh snapshots. Invalid book updates clear native state and invalidate queued old publications before unsubscribe/resubscribe. Per-entry subscription errors are surfaced without killing healthy streams; retry a rejected topic by releasing and resubscribing it.
-- Perpl book `sn` values are **not guaranteed contiguous**. Ordinary sequence jumps are accepted, not misclassified as missing deltas. Regressing provenance and malformed state trigger resynchronization; undetectable upstream omissions cannot be proven absent without a reliable sequence/checksum contract.
-- Candles support `1m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`. The documented upstream name is `candles@id*seconds`. Snapshot/update rows replace by timestamp in a bounded 1024-row oldest-first window, retaining the mutable candle. Prices, sizes, and collateral volume scales come from context metadata.
-- `market-state@chain` is all-market. Native WS statistics are intentionally deferred: marketstats remains shared bulk REST polling (30s), with Ferris snapshot/delta delivery. REST trade history, private/account streams, RPC and SDK sources remain unsupported.
-
-Protocol tests use deterministic peers based on [Perpl API docs](https://github.com/PerplFoundation/api-docs/blob/main/websocket.md). The public protocol does not establish continuous book sequence numbers. Unsubscribe acknowledgement and snapshot-before/after-ACK ordering should be reconfirmed against production when the upstream contract changes; no live-production continuity guarantee is implied.
-
 ## TxFlow native contract
 
 TxFlow's API resembles Hyperliquid's but is not compatible with it, so it has its own native adapter rather than a CCXT path. Every `/info` request sends `x-api-version: 2026-08-16`, and responses must carry the `{success, code, data}` envelope. Requests use the catalog's numeric instrument id; the `coin` names in responses vary by endpoint and are never used as keys.
@@ -139,6 +123,7 @@ TxFlow's API resembles Hyperliquid's but is not compatible with it, so it has it
 - REST books are capped at 20 levels; `limit` 0 or above 20 is rejected, never clamped. Realtime books use `l2BookDepth` (snapshot plus sequenced deltas, 200 levels; `levels` 1–200, default 200). A delta whose `prevSeq` doesn't continue from the last `seq` invalidates the feed and triggers unsubscribe and resubscribe for a fresh snapshot. The server also sends unsolicited snapshots, which replace the book. If no snapshot arrives within 10 seconds of a resubscribe, the socket reconnects.
 - OHLCV supports `1m 3m 5m 15m 30m 1h 2h 4h 8h 12h 1d`, checked locally. REST pages are at most 2500 bars, because upstream returns an empty success above 3000. Realtime candles (`/api-ws candle`) publish the bars seen since subscription, replacing the current bar in place; use `fetchOHLCV` for history.
 - One multiplexed socket per endpoint (`/ws`, `/api-ws`), capped at 2 per endpoint, because the per-IP budget is 10 and other processes on the host share it. Control frames go out at most every 200 ms, new subscriptions before unsubscribes of released streams (a full socket frees one slot first). A JSON ping every 10 s keeps quiet sockets alive past TxFlow's ~16 s idle close. Any upstream `error` frame, including `RISK_RATE_LIMITED`, rebuilds the session after backoff, because `/ws` has no acknowledgement to show which frame was dropped.
+- Identical topics share a feed, and depth is only a downstream projection. When the last viewer leaves, the demand is released; idle connections close. A connection without any inbound frame for 30 seconds is replaced with `UPSTREAM_ERROR` (every JSON ping goes out with a WebSocket ping, whose answer counts); Phoenix's own sockets send a WebSocket ping every 15 seconds and follow the same rule. Reconnects back off from 250 ms to 15 seconds and resubscribe for fresh snapshots.
 - Configure with `TXFLOW_API_URL`, `TXFLOW_WS_URL`, `TXFLOW_API_WS_URL`, and `TXFLOW_NETWORK`. The network is derived from known hosts. Startup fails if the URLs belong to different networks. Every cache and topic key includes the network and endpoints.
 
 Protocol tests (`tests/txflow.rs`) replay mainnet captures from 2026-11-17 (`tests/fixtures/txflow/`) against local peers.
@@ -472,7 +457,7 @@ Per venue:
 | `bybit` | per market, linear and inverse perpetuals/futures | `watchLiquidations` → `allLiquidation.{symbol}` on the category's shared public connection; retired with stock `unWatchTopics` without restarting other feeds | `price` = `p` (**bankruptcy** price), `amount` = `v` (executed size), `S` is the *position* side so `side` is its opposite. 500 ms batches; every row of a batch is delivered. Inverse `amountUnit` is `contracts` with `notional: null` |
 | `extended` | per market | the market's shared `publicTrades` stream; no second upstream stream | prints flagged `tT: LIQUIDATION` / `DELEVERAGE`; `price`/`amount` of the print, taker `side` |
 | `lighterxyz` | per perpetual market | the market's shared `trade/{market}` stream; no second upstream subscription | prints with native `type: liquidation` / `deleverage`; `notional` is the venue's `usd_amount`; a deleverage row has `price: null` |
-| `hyperliquid`, `aster`, `apex`, `bitfinex`, `kucoin`, `nado`, `txflow`, `perpl`, `phoenix`, `variational` | — | none | unsupported with a reason in `/v1/capabilities`. Hyperliquid publishes no public liquidation stream and does not flag prints |
+| `hyperliquid`, `aster`, `apex`, `bitfinex`, `kucoin`, `nado`, `txflow`, `phoenix`, `variational` | — | none | unsupported with a reason in `/v1/capabilities`. Hyperliquid publishes no public liquidation stream and does not flag prints |
 
 Bybit is per market by design. The venue has no all-market stream; `allLiquidation` exists only per symbol, and about 916 linear perpetuals do not fit one connection (the public connection accepts roughly 21,000 characters of subscription arguments; 916 topics of ~26 characters are ~24,000) or Ferris's own bound of 200 feeds per shared URL. A fixed "top N" set would silently omit markets, so the client names the markets it shows, each socket within its 200-subscription limit, and identical topics share one upstream subscription.
 
@@ -675,6 +660,7 @@ Bybit notes:
 
 - If `params.category` is omitted, backend fetches and combines `linear`, `inverse`, and `spot` categories.
 - `info.category` is always included for Bybit rows so frontend can disambiguate contract families while keeping canonical `symbol`.
+- `category: "option"` lists every option of the coins CCXT knows (BTC, ETH, SOL, XRP, MNT, DOGE), following Bybit's page cursor. Options that do not trade yet appear only with `includeInactive: true`.
 - All retained rows carry identities; only supported perpetual products participate in Bybit statistics. Specify the same category when selecting those IDs; unlike the combined catalog default, statistics default to `linear`.
 
 Error shape for this endpoint:
@@ -856,7 +842,7 @@ Verification: public Apex HTTP snapshots and mixed live trades/books/candles/sta
 
 ### Market Statistics and Capabilities
 
-`GET /v1/capabilities` enumerates registered adapters without fetching upstream data. `features.realtime` has one entry per channel, including `liquidations`: `state` is `supported`, `partial` (reason `partial_support`: Binance, whose stream undercounts) or `unsupported`, and `message` states the source and its limits or the reason. `orderbook` also has `updateModes`, how its updates can be asked for (see [delta mode](#delta-mode)). `marketStats.fields` lists every statistics field per product, including `priceChange24h`. `marketStats.fieldStaleAfterMs` names the fields that may be older than `staleAfterMs` before they are stale, as `{"openInterest":660000}` on Binance and Aster; it is empty elsewhere. Binance options keep to `staleAfterMs`. `realtimeLimits` is `{maxUpstreamConnections, maxFeedsPerConnection, globalMaxUpstreamConnections}` for a venue on the shared CCXT acquisition, counted across all clients: `maxUpstreamConnections` is the venue's own budget, `maxFeedsPerConnection` is `1` where every feed (market and channel) needs its own connection (Binance, Extended), and the budgets of all venues sum to `globalMaxUpstreamConnections`. It is `null` for Perpl, Phoenix, TxFlow and Variational, which manage their own connections. Hyperliquid, Binance, Bybit, Extended, Aster, Lighter, Apex, and Variational advertise statistics support; funding history remains unsupported everywhere. Runtime failures do not change capabilities.
+`GET /v1/capabilities` enumerates registered adapters without fetching upstream data. `features.realtime` has one entry per channel, including `liquidations`: `state` is `supported`, `partial` (reason `partial_support`: Binance, whose stream undercounts) or `unsupported`, and `message` states the source and its limits or the reason. `orderbook` also has `updateModes`, how its updates can be asked for (see [delta mode](#delta-mode)). `fetchOhlcv` and `realtime.ohlcv` have `timeframes`, the interval names each product accepts, shortest first, as `{"spot":["1s","1m",…],"perp":["1m",…]}` (`1M` is a month); it is `{}` where candles are not supported, and a product without candles (Bybit options) is absent. `marketStats.fields` lists every statistics field per product, including `priceChange24h`. `marketStats.fieldStaleAfterMs` names the fields that may be older than `staleAfterMs` before they are stale, as `{"openInterest":660000}` on Binance and Aster; it is empty elsewhere. Binance options keep to `staleAfterMs`. `realtimeLimits` is `{maxUpstreamConnections, maxFeedsPerConnection, globalMaxUpstreamConnections}` for a venue on the shared CCXT acquisition, counted across all clients: `maxUpstreamConnections` is the venue's own budget, `maxFeedsPerConnection` is `1` where every feed (market and channel) needs its own connection (Binance, Extended), and the budgets of all venues sum to `globalMaxUpstreamConnections`. It is `null` for Phoenix, TxFlow and Variational, which manage their own connections. Hyperliquid, Binance, Bybit, Extended, Aster, Lighter, Apex, and Variational advertise statistics support; funding history remains unsupported everywhere. Runtime failures do not change capabilities.
 
 `POST /v1/fetchMarketStats`:
 
@@ -978,7 +964,6 @@ All five member names are required and each is a nullable finite JSON number. `c
 | KuCoin spot | `changeRate` × 100 | `high` / `low` | `open` / null | |
 | KuCoin perpetual and future | `priceChgPct` × 100 | `highPrice` / `lowPrice` | null / null | |
 | Nado spot and perpetual | `price_change_percent_24h` (percent) | null / null | null / null | |
-| Perpl perpetual | null | null / null | `prv` ("price 24h ago") / null | |
 | Phoenix perpetual | null | null / null | `prev_day_mark_price` / null | The mark price 24 hours ago, not a trade price |
 | Variational, TxFlow | — | — | — | `unsupported`: Variational publishes no 24h price statistics; TxFlow's are per-market only, with no bulk source |
 
@@ -1054,38 +1039,38 @@ Current TVL and the full daily history of one protocol. `{slug}` is a `slug` or 
 `?chains=true` adds `chainTvlHistory`, one series per chain.
 
 ```bash
-curl 'http://127.0.0.1:8787/v1/defillama/protocol/perpl'
+curl 'http://127.0.0.1:8787/v1/defillama/protocol/decibel'
 ```
 
 ```json
 {
   "source": "defillama",
-  "sourceUrl": "https://defillama.com/protocol/perpl",
-  "fetchedAt": 1795230809802,
+  "sourceUrl": "https://defillama.com/protocol/decibel",
+  "fetchedAt": 1798352100000,
   "stale": false,
   "protocol": {
-    "slug": "perpl",
-    "name": "Perpl",
+    "slug": "decibel",
+    "name": "Decibel",
     "symbol": null,
     "category": "Derivatives",
-    "chains": ["Monad"],
-    "logo": "https://icons.llamao.fi/icons/protocols/perpl",
-    "url": "https://perpl.xyz/",
-    "description": "Perpl is a perpetual futures exchange on Monad.",
-    "twitter": "perpltrade",
+    "chains": ["Aptos"],
+    "logo": "https://icons.llamao.fi/icons/protocols/decibel",
+    "url": "https://app.decibel.trade/trade",
+    "description": "Decibel is a composable, onchain trading engine for spot, perps, and yield opportunities.",
+    "twitter": "DecibelTrade",
     "geckoId": null,
-    "methodology": "TVL is the total AUSD collateral deposited in the Perpl Exchange contract.",
+    "methodology": "TVL is the total USDC collateral in the Decibel perp engine plus USDC in the predeposit vault.",
     "mcap": null,
     "parentSlug": null,
     "isParent": false,
     "relatedProtocols": []
   },
-  "tvl": 2938369.0,
-  "chainTvls": { "Monad": 2938369.10957 },
+  "tvl": 19335113.0,
+  "chainTvls": { "Aptos": 19335113.09335 },
   "extraTvls": {},
   "tvlHistory": [
-    [1795219200000, 2937689.0],
-    [1795224563000, 2938369.0]
+    [1798329600000, 19358184.0],
+    [1798351823000, 19335113.0]
   ]
 }
 ```
@@ -1737,9 +1722,6 @@ Defaults:
 - `EXTENDED_WS_URL` (default: `wss://api.starknet.extended.exchange/stream.extended.exchange/v1`)
 - `PHOENIX_API_URL` (default: `https://perp-api.phoenix.trade`)
 - `PHOENIX_WS_URL` (default: `wss://perp-api.phoenix.trade/v1/ws`)
-- `PERPL_API_URL` (default: `https://app.perpl.xyz/api`; use the testnet API URL and `PERPL_CHAIN_ID=10143` together for testnet)
-- `PERPL_CHAIN_ID` (default: `143`, or `10143` for the testnet API host; catalog identity is rejected when the context chain differs)
-- `PERPL_WS_URL` (default: `wss://app.perpl.xyz/ws/v1/market-data`, or the testnet host for chain `10143`; a host-only URL also gets the market-data path)
 - `TXFLOW_API_URL` (default: `https://rpc.txflow.com`; testnet `https://rpc.txflow-testnet.xyz`)
 - `TXFLOW_WS_URL` (default: the network's `wss://…/ws`)
 - `TXFLOW_API_WS_URL` (default: the network's `wss://…/api-ws`)
