@@ -1,0 +1,36 @@
+{
+  "code": "200000",
+  "data": {
+    "totalNum": 4,
+    "items": [
+      {
+        "annId": 370023,
+        "annTitle": "Announcement of KuCoin API Upgrade (2026-12-23)",
+        "annType": [
+          "latest-announcements",
+          "maintenance-updates",
+          "api-campaigns"
+        ],
+        "annDesc": "To further enhance the performance of KuCoin API, KuCoin will conduct non-disruptive upgrades at 07:00 (UTC) on December 23, 2026, upgrade is expected to last 120 minutes. During the upgrade periods, the UTA&Classic WebSocket may experience temporary disconnections, data loss, or delays. If any of the above issues occur, users may reconnect to the WebSocket to restore the connection.",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-announcement-of-kucoin-api-upgrade-2026-12-23?lang=en_US",
+        "cTime": 1798005960000
+      },
+      {
+        "annId": 362324,
+        "annTitle": "KuCoin Has Temporarily Closed the Deposit Service of EVAA on the TON Network",
+        "annType": [
+          "latest-announcements",
+          "maintenance-updates"
+        ],
+        "annDesc": "KuCoin Has Temporarily Closed the Deposit Service of EVAA on the TON Network",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-kucoin-has-temporarily-closed-the-deposit-service-of-evaa-on-the-ton-network?lang=en_US",
+        "cTime": 1796032680000
+      }
+    ],
+    "currentPage": 1,
+    "pageSize": 50,
+    "totalPage": 1
+  }
+}

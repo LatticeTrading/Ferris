@@ -16,6 +16,7 @@ use serde::{
 use serde_json::json;
 
 use super::{
+    odds::Odds,
     record::{Importance, Kind},
     store::{Event, SourceState},
     Events,
@@ -147,7 +148,7 @@ struct EventReply<'a> {
     #[serde(flatten)]
     event: &'a Event,
     /// Of the Fed's next decision.
-    odds: Option<()>,
+    odds: Option<Odds>,
 }
 
 /// The events of `asked` in order of their time, and how many there are: a
@@ -211,14 +212,16 @@ async fn get_events(
         return Err(EventsError::Empty);
     }
     let (events, total) = choose(board.events(), &asked, asset.as_ref(), now);
-    let events = events.into_iter();
+    let market = *inner.odds.lock();
+    let events = events.into_iter().map(|event| EventReply {
+        odds: market.and_then(|market| market.of(&event.record, now)),
+        event,
+    });
     let body = EventsReply {
         timestamp: now,
         total,
         sources: board.sources(),
-        events: events
-            .map(|event| EventReply { event, odds: None })
-            .collect(),
+        events: events.collect(),
     };
     let mut response = Json(body).into_response();
     response.headers_mut().insert(

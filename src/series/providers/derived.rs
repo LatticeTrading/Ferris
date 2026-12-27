@@ -1,8 +1,11 @@
 //! Series computed from those of several sources. Each names its `inputs`, and
 //! none reads another one of this file.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 
+use super::coingecko::{exchanges, FUTURES_VOLUME, SPOT_VOLUME};
 use crate::{
     coins,
     recorder::DAY,
@@ -24,6 +27,9 @@ const MULTIPLES: [(&str, &str, &str); 2] = [
 ];
 /// Full days a multiple adds up.
 const EARNING_DAYS: usize = 30;
+
+/// One dataset of all six exchanges, each by its coin.
+const VOLUME_SHARES: &str = "exchange-volume-shares";
 
 pub struct Derived;
 
@@ -151,6 +157,94 @@ fn multiples() -> impl Iterator<Item = SeriesInfo> {
     })
 }
 
+fn volume_ids(coin: &str) -> [String; 2] {
+    let coin = coin.to_lowercase();
+    [SPOT_VOLUME, FUTURES_VOLUME].map(|measure| format!("asset.{coin}.{measure}"))
+}
+
+fn volume_shares() -> impl Iterator<Item = SeriesInfo> {
+    let inputs: Vec<String> = exchanges()
+        .flat_map(|(coin, ..)| volume_ids(&coin.coin))
+        .collect();
+    exchanges().map(move |(coin, _, exchange)| SeriesInfo {
+        dataset: VOLUME_SHARES.into(),
+        key: coin.coin.clone(),
+        inputs: inputs.clone(),
+        note: Some(
+            "Of spot and futures together on Binance, OKX, Bitget, Gate, KuCoin and Crypto.com, \
+             as each reports it."
+                .into(),
+        ),
+        ..SeriesInfo::of_asset(
+            &coin.coin,
+            "exchange-volume-share",
+            format!("{exchange}, share of the volume of six exchanges"),
+            "Exchange volume",
+            Unit::Percent,
+        )
+    })
+}
+
+/// Each one's part of what all have, on the days that all have. `volumes` are
+/// spot and futures of each.
+fn shares(volumes: &[[&[Point]; 2]]) -> Vec<Vec<Point>> {
+    let mut days: BTreeMap<i64, (usize, Vec<f64>)> = BTreeMap::new();
+    for (at, both) in volumes.iter().enumerate() {
+        for (day, usd) in both.iter().copied().flatten() {
+            let (known, sums) = days
+                .entry(*day)
+                .or_insert_with(|| (0, vec![0.0; volumes.len()]));
+            *known += 1;
+            sums[at] += usd;
+        }
+    }
+    days.retain(|_, (known, _)| *known == volumes.len() * 2);
+    let share = |at: usize| {
+        let days = days.iter();
+        let shares = days.map(|(day, (_, sums))| (*day, sums[at] / sums.iter().sum::<f64>()));
+        shares.collect()
+    };
+    (0..volumes.len()).map(share).collect()
+}
+
+/// Waits for all twelve volumes, which come one every 15 seconds.
+async fn load_volume_shares(ctx: &Context) -> Result<Loaded, SeriesError> {
+    let volumes = exchanges().map(|(coin, _, name)| async move {
+        let [spot, futures] = volume_ids(&coin.coin);
+        let both = tokio::try_join!(ctx.series(&spot), ctx.series(&futures))?;
+        Ok::<_, SeriesError>((coin, name, both))
+    });
+    let volumes = futures_util::future::try_join_all(volumes).await?;
+    let histories: Vec<_> = volumes
+        .iter()
+        .map(|(.., (spot, futures))| [spot.history(), futures.history()])
+        .collect();
+    let shares = shares(&histories);
+    let parts: Vec<Part> = volumes
+        .iter()
+        .zip(&shares)
+        .filter_map(|((_, name, _), share)| {
+            Some(Part {
+                name: name.to_string(),
+                value: share.last()?.1,
+            })
+        })
+        .collect();
+    let series = volumes.iter().zip(shares).map(|((coin, ..), share)| {
+        let points = Points {
+            // Whole days, though a share is no amount of one.
+            partial: false,
+            parts: parts.clone(),
+            ..Points::new(Step::Day, Shape::Level, share)
+        };
+        (coin.coin.clone(), points)
+    });
+    Ok(Loaded {
+        series: series.collect(),
+        ..Loaded::default()
+    })
+}
+
 #[async_trait]
 impl Provider for Derived {
     fn source(&self) -> Source {
@@ -176,6 +270,7 @@ impl Provider for Derived {
             ..SeriesInfo::of_market(NET_LIQUIDITY, "US net liquidity", "US macro", Unit::Usd)
         }];
         rows.extend(multiples());
+        rows.extend(volume_shares());
         rows
     }
 
@@ -186,6 +281,9 @@ impl Provider for Derived {
     async fn load(&self, dataset: &str, ctx: &Context) -> Result<Loaded, SeriesError> {
         if dataset == NET_LIQUIDITY {
             return load_net_liquidity(ctx).await;
+        }
+        if dataset == VOLUME_SHARES {
+            return load_volume_shares(ctx).await;
         }
         let (asset, measure) = dataset.rsplit_once('.').unwrap_or_default();
         match MULTIPLES.iter().find(|(id, ..)| *id == measure) {
@@ -217,5 +315,21 @@ mod tests {
         assert_eq!(multiple(&caps(&[30, 40]), &hole), []);
         let nothing: Vec<Point> = (0..40).map(|day| (day * DAY, 0.0)).collect();
         assert_eq!(multiple(&caps(&[35]), &nothing), []);
+    }
+
+    #[test]
+    fn the_shares_of_a_day_add_up_and_a_day_one_lacks_has_none() {
+        let days = |values: &[(i64, f64)]| values.to_vec();
+        let (spot, futures) = (days(&[(1, 1.0), (2, 1.0)]), days(&[(1, 2.0), (2, 1.0)]));
+        let (other, late) = (days(&[(1, 5.0), (2, 1.0)]), days(&[(2, 1.0)]));
+        let shares = shares(&[[&spot, &futures], [&other, &late]]);
+        assert_eq!(shares, [[(2, 0.5)], [(2, 0.5)]]);
+    }
+
+    /// The share says "six", and each needs a name.
+    #[test]
+    fn there_are_six_exchanges_with_a_token() {
+        let with_volume = coins::all().iter().filter(|c| c.exchange_volume.is_some());
+        assert_eq!((exchanges().count(), with_volume.count()), (6, 6));
     }
 }
