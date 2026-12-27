@@ -106,6 +106,8 @@ impl Setup {
             "FISCALDATA_BASE_URL",
             "HACKER_NEWS_BASE_URL",
             "NEWYORKFED_BASE_URL",
+            "SEC_BASE_URL",
+            "SEC_DATA_BASE_URL",
             "TREASURY_BASE_URL",
             "WIKIMEDIA_BASE_URL",
         ]
