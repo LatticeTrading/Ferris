@@ -64,7 +64,9 @@ pub(super) fn convert_market(
                 let builder = identity.dex.as_ref().is_some_and(|dex| !dex.is_empty());
                 let native_id = &identity.exchange_market_id;
                 (!builder)
-                    .then(|| crate::coins::class_of(venue.public_id(), native_id, &base))
+                    .then(|| {
+                        crate::coins::class_of(venue.public_id(), native_id, &base, market_type)
+                    })
                     .flatten()
             });
 

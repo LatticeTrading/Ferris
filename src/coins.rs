@@ -6,13 +6,16 @@
 //! on one market and a stock on another; for those the key says which.
 //!
 //! `data/coins.json` has one line per coin with its names at other sources. A
-//! member that is missing there does not exist for that coin.
+//! member that is missing there does not exist for that coin. What is no coin
+//! has its names and its class in `data/assets.json`.
 
 use std::{collections::HashMap, sync::LazyLock};
 
 use serde::Deserialize;
 
-use crate::models::AssetClass;
+use crate::models::{AssetClass, UnifiedMarketType};
+
+mod assets;
 
 /// Tickers that are both a coin and a stock on the exchanges Ferris reads.
 /// Compared by class and price over all of them on 2026-12-27.
@@ -173,6 +176,17 @@ pub fn of(exchange: &str, native_id: &str, base: &str, asset_class: Option<Asset
             (coin, units) = (line.coin.clone(), 1_000.0);
         }
     }
+    if asset_class != Some(AssetClass::Crypto) {
+        if let Some(asset) = assets::renamed(native_id, &coin) {
+            // The other name of a double ticker is the stock's alone: `BBX`.
+            let mark = match DOUBLE_TICKERS.contains(&asset) {
+                true => ".stock",
+                false => "",
+            };
+            let coin = format!("{asset}{mark}");
+            return CoinOf { coin, units };
+        }
+    }
     let double = DOUBLE_TICKERS.contains(&coin.as_str());
     let line = TABLE.named(&coin);
     match (asset_class, line) {
@@ -194,13 +208,23 @@ pub fn of(exchange: &str, native_id: &str, base: &str, asset_class: Option<Asset
 }
 
 /// The class of a market whose venue does not say: `Crypto` if its name is a
-/// coin of the table. A double ticker and a name the table does not know stay
-/// unknown. On 2026-12-27 no stock, index or commodity of the venues that do
-/// not say shared a name with the table. [`of`] gives the same key with this
-/// class as without one.
-pub fn class_of(exchange: &str, native_id: &str, base: &str) -> Option<AssetClass> {
-    let CoinOf { coin, .. } = of(exchange, native_id, base, None);
-    entry(&coin).map(|_| AssetClass::Crypto)
+/// coin of the table, else the class other venues file it under. A double
+/// ticker and a name that neither table knows stay unknown. [`of`] gives the
+/// same key with this class as without one.
+pub fn class_of(
+    exchange: &str,
+    native_id: &str,
+    base: &str,
+    market_type: UnifiedMarketType,
+) -> Option<AssetClass> {
+    let CoinOf { coin, units } = of(exchange, native_id, base, None);
+    if entry(&coin).is_some() {
+        return Some(AssetClass::Crypto);
+    }
+    // A token on a spot market may be called anything. Prices were compared on
+    // perpetuals only.
+    let listed = market_type != UnifiedMarketType::Spot && units == 1.0;
+    listed.then(|| assets::class(&coin)).flatten()
 }
 
 /// The line of a key that [`of`] gave. Marked double tickers have none.
@@ -292,6 +316,7 @@ fn split_units(name: &str) -> (&str, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::UnifiedMarketType::{Perp, Spot};
     use AssetClass::*;
 
     fn coin(exchange: &str, native: &str, base: &str, class: Option<AssetClass>) -> (String, f64) {
@@ -412,6 +437,8 @@ mod tests {
                 "TSLA",
             ),
             ("bybit", "PUMPFUNUSDT", "PUMPFUN", Some(Crypto), "PUMP"),
+            ("variational", "ALLORA-PERP", "ALLORA", None, "ALLO"),
+            ("binance", "ALLOUSDT", "ALLO", Some(Crypto), "ALLO"),
             (
                 "kucoin",
                 "ALTUSDTM",
@@ -474,32 +501,86 @@ mod tests {
             ("phoenix", "kBONK", "kBONK"),
             ("nado", "38", "KPEPE"),
             ("variational", "LIGHTER-PERP", "LIGHTER"),
+            ("variational", "ALLORA-PERP", "ALLORA"),
+            ("bitfinex", "tALGF0:USTF0", "ALG"),
             ("bitfinex", "tTONF0:USTF0", "TON"),
             ("bybit", "BTC-15JAN27-30000-C-USDT", "BTC"),
             ("hyperliquid", "@142", "BTC"),
         ] {
-            let class = class_of(exchange, native, base);
+            let class = class_of(exchange, native, base, Perp);
             assert_eq!(class, Some(Crypto), "{exchange} {native}");
         }
         for (exchange, native, base) in [
-            ("lighterxyz", "9", "TSLA"),
-            ("hyperliquid", "@268", "AAPL"),
-            ("variational", "SPX-PERP", "SPX"),
+            ("lighterxyz", "9", "NOSUCH"),
+            ("variational", "C-PERP", "C"),
             ("aster", "1000CATUSDT", "1000CAT"),
+            ("lighterxyz", "9", "1000TSLA"),
         ] {
             assert_eq!(
-                class_of(exchange, native, base),
+                class_of(exchange, native, base, Perp),
                 None,
                 "{exchange} {native}"
             );
         }
         for ticker in DOUBLE_TICKERS {
-            assert_eq!(class_of("apex", ticker, ticker), None);
+            assert_eq!(class_of("apex", ticker, ticker, Perp), None);
             assert_eq!(
                 coin("apex", ticker, ticker, None).0,
                 format!("{ticker}@apex")
             );
         }
+    }
+
+    #[test]
+    fn a_silent_venue_gets_the_class_that_others_agree_on() {
+        for (exchange, native, base, class, key) in [
+            ("lighterxyz", "9", "TSLA", Stock, "TSLA"),
+            ("lighterxyz", "9", "BRENTOIL", Commodity, "BZ"),
+            ("phoenix", "GOLD", "GOLD", Commodity, "XAU"),
+            ("variational", "US500-SWAP", "US500", Index, "SP500"),
+            ("nado", "9", "EURUSD", Fx, "EUR"),
+            ("variational", "OPENAI-PERP", "OPENAI", PreIpo, "OPENAI"),
+            ("nado", "9", "BBX", Stock, "BB.stock"),
+            ("variational", "VISA-PERP", "VISA", Stock, "V"),
+        ] {
+            let found = class_of(exchange, native, base, Perp);
+            assert_eq!(found, Some(class), "{exchange} {base}");
+            for class in [None, found] {
+                let expected = (key.to_string(), 1.0);
+                assert_eq!(coin(exchange, native, base, class), expected);
+            }
+            // A token may be called like a stock.
+            assert_eq!(class_of(exchange, native, base, Spot), None, "{base}");
+        }
+        assert_eq!(class_of("kucoin", "FIL-USDT", "FIL", Spot), Some(Crypto));
+    }
+
+    #[test]
+    fn a_second_name_leads_to_the_asset_unless_the_market_is_a_coin() {
+        for (exchange, native, base, class, expected) in [
+            (
+                "hyperliquid",
+                "xyz:GOLD",
+                "XYZ-GOLD",
+                Some(Commodity),
+                "XAU",
+            ),
+            ("hyperliquid", "para:ANTH", "PARA-ANTH", Some(Stock), "ANT"),
+            ("extended", "SPX500m-USD", "SPX500M", Some(Index), "SP500"),
+            ("bybit", "BBXUSDT", "BBX", Some(Stock), "BB.stock"),
+            ("aster", "GOLDUSDT", "GOLD", Some(Crypto), "GOLD"),
+            // They count in another unit.
+            ("hyperliquid", "io:ANTH", "IO-ANTH", Some(Stock), "ANTH"),
+            ("variational", "US500-PERP", "US500", None, "US500"),
+            // Tokens of gold, a memecoin and other tokenized shares are not.
+            ("lighterxyz", "9", "XAUT", None, "XAUT"),
+            ("lighterxyz", "9", "SPX", None, "SPX"),
+            ("binance", "STXXUSDT", "STXX", Some(Stock), "STXX"),
+        ] {
+            let found = coin(exchange, native, base, class).0;
+            assert_eq!(found, expected, "{exchange} {native}");
+        }
+        assert_eq!(class_of("variational", "US500-PERP", "US500", Perp), None);
     }
 
     #[test]
@@ -509,7 +590,7 @@ mod tests {
                 for written in [name.clone(), format!("1000{name}"), format!("k{name}")] {
                     for exchange in ["lighterxyz", "nado", "aster", "bybit", "extended"] {
                         let silent = coin(exchange, "7", &written, None);
-                        let class = class_of(exchange, "7", &written);
+                        let class = class_of(exchange, "7", &written, Perp);
                         assert_eq!(coin(exchange, "7", &written, class), silent, "{written}");
                     }
                 }
@@ -532,7 +613,7 @@ mod tests {
         ] {
             assert_eq!(find(symbol).unwrap().coin, expected, "{symbol}");
         }
-        for unknown in ["", "k", "1000", "TSLA", "STX.stock"] {
+        for unknown in ["", "k", "1000", "TSLA", "GOLD", "STX.stock"] {
             assert!(find(unknown).is_none(), "{unknown}");
         }
         assert!(entry("XBT").is_none(), "keys are never aliases");

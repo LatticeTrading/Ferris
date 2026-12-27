@@ -177,7 +177,7 @@ impl IntoResponse for MempoolSpaceError {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Period {
+pub(crate) enum Period {
     H2,
     H24,
     D3,
@@ -468,9 +468,17 @@ pub struct Hashrate {
     current_hashrate: Option<f64>,
     current_difficulty: Option<f64>,
     /// `[timestampMs, hashesPerSecond]`, one per UTC day, oldest first.
-    hashrates: Vec<(u64, f64)>,
+    pub(crate) hashrates: Vec<(u64, f64)>,
     /// Retargets inside the period, oldest first.
     difficulty: Vec<Adjustment>,
+}
+
+impl Hashrate {
+    /// When each difficulty was set, ms, oldest first.
+    pub(crate) fn difficulties(&self) -> impl Iterator<Item = (i64, f64)> + '_ {
+        let set = self.difficulty.iter();
+        set.map(|set| (set.timestamp as i64, set.difficulty))
+    }
 }
 
 #[derive(Deserialize)]
@@ -706,19 +714,19 @@ fn project_pool_dominance(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockFeePoint {
-    timestamp: u64,
+    pub(crate) timestamp: u64,
     avg_height: u64,
     /// Total fees per block, satoshis.
-    avg_fees: f64,
+    pub(crate) avg_fees: f64,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockRewardPoint {
-    timestamp: u64,
+    pub(crate) timestamp: u64,
     avg_height: u64,
     /// Subsidy plus fees per block, satoshis.
-    avg_rewards: f64,
+    pub(crate) avg_rewards: f64,
 }
 
 #[derive(Serialize)]
@@ -751,7 +759,7 @@ pub struct BlockSizePoint {
 pub struct Points<T> {
     /// Oldest first. Exact per block for `24h` and `3d`, averaged buckets for
     /// longer periods.
-    points: Vec<T>,
+    pub(crate) points: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -1583,7 +1591,10 @@ impl MempoolSpaceService {
         .await
     }
 
-    async fn hashrate(&self, period: Period) -> Result<Snapshot<Hashrate>, MempoolSpaceError> {
+    pub(crate) async fn hashrate(
+        &self,
+        period: Period,
+    ) -> Result<Snapshot<Hashrate>, MempoolSpaceError> {
         let path = format!("v1/mining/hashrate/{}", period.as_str());
         let c = &self.inner.caches;
         self.load(
@@ -1592,6 +1603,37 @@ impl MempoolSpaceService {
             path,
             self.ttl(Some(period)),
             project_hashrate,
+        )
+        .await
+    }
+
+    /// Fees per block, averaged by the day in the long periods.
+    pub(crate) async fn block_fees(
+        &self,
+        period: Period,
+    ) -> Result<Snapshot<Points<BlockFeePoint>>, MempoolSpaceError> {
+        let key = period.as_str();
+        self.load(
+            &self.inner.caches.block_fees,
+            key,
+            format!("v1/mining/blocks/fees/{key}"),
+            self.ttl(Some(period)),
+            project_block_fees,
+        )
+        .await
+    }
+
+    pub(crate) async fn block_rewards(
+        &self,
+        period: Period,
+    ) -> Result<Snapshot<Points<BlockRewardPoint>>, MempoolSpaceError> {
+        let key = period.as_str();
+        self.load(
+            &self.inner.caches.block_rewards,
+            key,
+            format!("v1/mining/blocks/rewards/{key}"),
+            self.ttl(Some(period)),
+            project_block_rewards,
         )
         .await
     }
@@ -2147,25 +2189,8 @@ async fn get_block_revenue(
     q: Result<Query<PeriodQuery>, QueryRejection>,
 ) -> Result<Response, MempoolSpaceError> {
     let period = mining_period(query(q)?.period, Period::Y1)?;
-    let c = &service.inner.caches;
-    let ttl = service.ttl(Some(period));
-    let key = period.as_str();
-    let (rewards, fees) = tokio::try_join!(
-        service.load(
-            &c.block_rewards,
-            key,
-            format!("v1/mining/blocks/rewards/{key}"),
-            ttl,
-            project_block_rewards,
-        ),
-        service.load(
-            &c.block_fees,
-            key,
-            format!("v1/mining/blocks/fees/{key}"),
-            ttl,
-            project_block_fees,
-        ),
-    )?;
+    let (rewards, fees) =
+        tokio::try_join!(service.block_rewards(period), service.block_fees(period))?;
     Ok(respond(
         "https://mempool.space/graphs/mining/block-rewards",
         Some(period),
