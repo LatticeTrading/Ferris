@@ -1807,7 +1807,7 @@ What the job `liquidations` stored, read from the database for each request. Que
 
 - Rows are the `liquidations` channel's, oldest first, without `info` and `datetime`. Two equal rows are two liquidations.
 - `more` says that `limit` cut older rows. To page back, ask with `until` = the time of the oldest row plus 1 and drop the rows you have.
-- `recordedSince` is where the record begins, `null` before it does. On Bitfinex and Nado it moves back while their past is fetched: about 2 hours for Nado, longer for Bitfinex, at 3 requests a minute.
+- `recordedSince` is where the record begins, `null` before it does. On Bitfinex and Nado it moves back while their past is fetched: about 2 hours for Nado, about a day for Bitfinex, at 3 requests a minute.
 - `partial` says that some of the time asked for, after `recordedSince`, was not read: the server or the connection was down. Nothing is known of it. `stale` is true while nothing is being read, and `fetchedAt` is when it last was.
 - Other exchanges answer `501 UNSUPPORTED_FEATURE`; a `marketId` of another exchange `400 BAD_SYMBOL`; one the operator switched off `503 SOURCE_OFF`.
 
