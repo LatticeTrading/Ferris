@@ -282,7 +282,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     selected_open_interest: None,
     expire_funding_at_payment: false,
     live: Some(&LiveStatisticsPolicy {
-        feed: StatisticsFeed::Lighter,
+        feed: Some(StatisticsFeed::Lighter),
         scope: CatalogScope::Default,
         source: LIGHTER_LIVE_SOURCE,
         // These fields fail even before a first live observation. Last/volume

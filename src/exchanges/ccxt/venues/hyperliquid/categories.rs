@@ -1,8 +1,7 @@
 //! The asset class of builder markets, from `perpCategories`.
 //!
 //! One request covers every builder exchange. The answer rarely changes, so it
-//! is kept for a catalog's lifetime: while statistics are watched, catalogs are
-//! loaded every 30 seconds and share it.
+//! is kept for a catalog's lifetime and loads before its end share it.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 

@@ -65,6 +65,11 @@ impl Venue {
         }
     }
 
+    /// Upstream connections the venue's streams for viewers are built to use.
+    pub(crate) fn live_connections(self) -> usize {
+        super::venues::dispatch!(self, exchange => exchange::stream::LIVE_OWNERS)
+    }
+
     /// Acquisition profiles loaded at start, in this order.
     pub(super) fn prewarm(self) -> &'static [CatalogScope] {
         super::venues::dispatch!(self, exchange => exchange::PREWARM)
