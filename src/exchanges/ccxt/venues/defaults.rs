@@ -75,7 +75,8 @@ pub(in crate::exchanges::ccxt) fn raw_symbol(market: &Market, _info: &JsonValue)
 pub(in crate::exchanges::ccxt) fn category(_market: &Market) -> Option<String> {
     None
 }
-/// Most venues do not say what a market is priced on.
+/// Most venues do not say what a market is priced on. Conversion then asks the
+/// table of coins.
 pub(in crate::exchanges::ccxt) fn asset_class(
     _market: &Market,
     _info: &JsonValue,

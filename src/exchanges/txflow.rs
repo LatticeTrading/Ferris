@@ -16,8 +16,8 @@ use crate::{
     },
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
-        CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
-        ExchangeDataCapabilities, FeatureCapability, Fees, FetchMarketStatsParams,
+        AssetClass, CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade,
+        DataCapability, ExchangeDataCapabilities, FeatureCapability, Fees, FetchMarketStatsParams,
         FetchMarketsParams, FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams,
         FetchTradesParams, FundingKind, FundingRateUnit, FundingValue, MarketCatalog,
         MarketIdentity, MarketScope, MarketStatsAllMarketsCapability, MarketStatsCapabilities,
@@ -435,6 +435,18 @@ fn tag_label(name: &str) -> Option<(&'static str, bool)> {
         _ => return None,
     })
 }
+/// The class behind a label of [`tag_label`].
+fn labelled_class(label: &str) -> Option<AssetClass> {
+    Some(match label {
+        "crypto" => AssetClass::Crypto,
+        "stock" => AssetClass::Stock,
+        "index" => AssetClass::Index,
+        "commodity" => AssetClass::Commodity,
+        "fx" => AssetClass::Fx,
+        "pre-ipo" => AssetClass::PreIpo,
+        _ => return None,
+    })
+}
 fn parse_labels(tags: &Value) -> Labels {
     let names: HashMap<u64, String> = tags["l2"]
         .as_array()
@@ -631,7 +643,10 @@ fn unified(m: &Market, listed: bool) -> Result<UnifiedMarket, ExchangeError> {
         expiry: None,
         // Its documentation names one basic tier; the API has no rates.
         fees: listed.then_some(Fees::bps(4.5, 1.5)),
-        asset_class: None,
+        asset_class: match m.category {
+            Some(label) => labelled_class(label),
+            None => crate::coins::class_of("txflow", &id, &m.base),
+        },
         // D5: halted-but-listed stays active; only delisting deactivates.
         active: !m.delisted,
         // TxFlow documents no perp minimum order size; the step is not one.
@@ -1328,6 +1343,16 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("stock")
         );
+        let class = |c: &Catalog, id: u64| unified(&c.by_id[&id], true).unwrap().asset_class;
+        assert_eq!(class(&with, 59), Some(AssetClass::Stock));
+        assert_eq!(class(&with, 1), Some(AssetClass::Crypto));
+        // Without its tags the table knows BTC, and no stock.
+        assert_eq!(class(&without, 1), Some(AssetClass::Crypto));
+        assert_eq!(class(&without, 59), None);
+        for tag in ["Stocks", "Indices", "Commodities", "FX", "Pre-IPO", "Meme"] {
+            let (label, _) = tag_label(tag).unwrap();
+            assert!(labelled_class(label).is_some(), "{tag}");
+        }
         assert_eq!(
             unified(&without.by_id[&59], true).unwrap().info.category,
             None
