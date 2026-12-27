@@ -210,7 +210,7 @@ fn phoenix_leaves_out_the_tiers_that_fill_its_table() {
     });
     assert_eq!(
         rows(tiers::phoenix(&market)),
-        [(0.0, Some(1_065.8936), 40.0, 0.025, 0.0125, 0.0)]
+        [(0.0, Some(1_065.893_6), 40.0, 0.025, 0.0125, 0.0)]
     );
     // Of 1,000 lots each, behind a second tier that is a real one.
     let market = json!({
