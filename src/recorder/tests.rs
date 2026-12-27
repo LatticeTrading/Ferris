@@ -690,6 +690,58 @@ fn a_price_that_disagrees_for_an_hour_makes_a_coin_of_its_own() {
     }
 }
 
+/// A round of 13:00 saw its value after 13:00; what was fetched for 13:00 is how
+/// the bucket before ended.
+#[test]
+fn a_fetched_mark_ends_the_bucket_before_it() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    for at in [7, 10] {
+        let mut btc = row("binance", "BTC", 1.0, minute(at));
+        btc.open_interest = coins(100.0 + at as f64, minute(at));
+        bench.record(minute(at), vec![btc]);
+    }
+    let (id, oi) = (bench.id("binance:BTC"), Field::OpenInterest);
+    // Sunday 23:50 to Monday 00:05, in a packed day and the running one.
+    let marks: Vec<_> = (-2..=1).map(|n| (minute(5 * n), n as f64)).collect();
+    bench.engine.fill(id, oi, &marks, minute(11)).unwrap();
+    let read = |from: i64, until: i64, step: i64| -> Vec<(i64, f64)> {
+        let span = Span {
+            from: minute(from),
+            until: minute(until),
+            step: step * MINUTE,
+        };
+        let points = bench.history("binance:BTC", oi, In::Stored, span);
+        let at = |point: &Point| (point.time - MONDAY) / MINUTE;
+        points
+            .iter()
+            .map(|point| (at(point), point.value))
+            .collect()
+    };
+    let bars = [
+        (-15, -2.0),
+        (-10, -1.0),
+        (-5, 0.0),
+        (0, 1.0),
+        (5, 107.0),
+        (10, 110.0),
+    ];
+    assert_eq!(read(-15, 15, 5), bars);
+    // Two pages meet without losing or repeating one.
+    assert_eq!([read(-15, 0, 5), read(0, 15, 5)].concat(), bars);
+    assert_eq!(read(-60, 60, 60), [(-60, 0.0), (0, 110.0)]);
+    // By the minute they stand where they are stored.
+    let minutes = [
+        (-10, -2.0),
+        (-5, -1.0),
+        (0, 0.0),
+        (5, 1.0),
+        (7, 107.0),
+        (10, 110.0),
+    ];
+    assert_eq!(read(-15, 15, 1), minutes);
+}
+
 #[test]
 fn a_fetched_past_only_fills_empty_minutes() {
     let folder = Folder::new();
@@ -1051,6 +1103,52 @@ fn a_modules_tables_are_in_the_day_files_and_come_back() {
         .database()
         .execute("INSERT INTO settled VALUES (3, 'a', ?1, 0)", [MONDAY]);
     assert!(again.is_err(), "the key came back too");
+}
+
+/// Closes of old days are fetched today, and those of one day after the backup
+/// of the day before is due.
+#[test]
+fn closes_come_back_from_the_days_they_were_written() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let conn = bench.engine.database();
+    for table in closes::TABLES {
+        backup::keep(conn, table, closes::KEEP, MONDAY).unwrap();
+    }
+    let record = |bench: &mut Bench<Writer>, market: u32, days: std::ops::Range<i64>, now: i64| {
+        let span = (MONDAY + days.start * DAY, MONDAY + days.end * DAY);
+        let rows: Vec<_> = days.map(|day| (MONDAY + day * DAY, day as f64)).collect();
+        store::transact(bench.engine.database(), |db| {
+            closes::record(db, market, span, &rows, now)
+        })
+        .unwrap();
+    };
+    // Delisted on Monday, and one that goes on.
+    record(&mut bench, 1, -1000..0, MONDAY + HOUR);
+    record(&mut bench, 2, -1000..0, MONDAY + HOUR);
+    record(&mut bench, 2, 0..1, MONDAY + DAY + MINUTE);
+    bench.engine.tick(PACKED);
+    let backups = folder.join(backup::FOLDER);
+    let held = |folder: &Path, market: u32| {
+        let conn = open_read_only(&folder.join(DATABASE)).unwrap();
+        let days = "SELECT COUNT(*), MAX(day) FROM daily_close WHERE market = ?1";
+        let read = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        let days: (i64, i64) = conn.query_row(days, [market], read).unwrap();
+        (days, closes::asked(&conn, market).unwrap().unwrap())
+    };
+    let monday = MONDAY / DAY;
+    let before = ((1000, monday - 1), (monday - 1000, monday));
+    let other = Folder::new();
+    restore(&other, &backups).unwrap();
+    assert_eq!((held(&other, 1), held(&other, 2)), (before, before));
+
+    // The day after brings the rest.
+    bench.engine.tick(PACKED + DAY);
+    let other = Folder::new();
+    restore(&other, &backups).unwrap();
+    let after = ((1001, monday), (monday - 1000, monday + 1));
+    assert_eq!((held(&other, 1), held(&other, 2)), (before, after));
+    assert_eq!(held(&folder, 2), after);
 }
 
 #[test]

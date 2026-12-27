@@ -34,6 +34,7 @@ use crate::{exchanges::budget::Ban, proxy_cache::now_ms};
 
 mod backup;
 mod block;
+mod closes;
 mod day;
 mod figures;
 mod follower;
@@ -54,6 +55,7 @@ mod writer;
 
 pub(crate) use block::six_digits;
 pub use figures::{DepthFigures, ExchangeState, Figures, MarketFigures, DEPTH_MIN_OI_USD, WINDOWS};
+pub(crate) use market::is_dollar;
 pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use oi_profile::{OiProfile, ProfileRow};
 pub use routes::router;
@@ -510,25 +512,33 @@ impl Recorder {
             .await
     }
 
-    /// Stores daily closes of one market, each with any time of its day in ms.
-    /// [`Recorder::closes`] reads them.
+    /// Stores daily closes of one market, each with any time of its day in ms,
+    /// and that the exchange was asked for the days from `asked.0` until
+    /// `asked.1`. Days asked before and these must leave no gap between them.
+    /// [`Recorder::closes`] reads both.
     pub async fn record_closes(
         &self,
         market_id: &str,
+        asked: (i64, i64),
         closes: Vec<(i64, f64)>,
     ) -> Result<(), StoreError> {
         let market = self.known(market_id)?.id;
         self.store(true)?
             .write(move |db| {
-                let mut insert = db.prepare_cached(
-                    "INSERT OR REPLACE INTO daily_close (market, day, close) VALUES (?1, ?2, ?3)",
-                )?;
-                for (day, close) in closes {
-                    insert.execute((market, day_of(day), close))?;
-                }
-                Ok(())
+                // Read here, on the thread that also makes the backups.
+                let now = now_ms() as i64;
+                closes::record(db, market, asked, &closes, now)
             })
             .await
+    }
+
+    /// Puts what [`Self::record_closes`] stores into the daily backup.
+    pub async fn keep_closes(&self) -> Result<(), StoreError> {
+        let store = self.store(true)?;
+        for table in closes::TABLES {
+            store.keep(table, closes::KEEP).await?;
+        }
+        Ok(())
     }
 
     /// The state after the last round: what `/v1/recorder…` answers from.

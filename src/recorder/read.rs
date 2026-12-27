@@ -9,10 +9,11 @@ use parking_lot::RwLock;
 use rusqlite::Connection;
 
 use super::{
-    block, day_of, hour_of,
+    block, closes, day_of, hour_of,
     live::{stored_block, unpack, Live},
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
     oi_profile::{profile, Change},
+    store::or_empty,
     Field, OiProfile, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
 };
 
@@ -43,12 +44,23 @@ pub enum In {
     Dollars,
 }
 
-/// The last value of a bucket. A bucket without one is left out.
+/// The last value of a bucket. A bucket without one is left out. What an
+/// exchange published of the time before recording are values at full marks:
+/// one at 13:00 says how the bucket before ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     /// Start of the bucket, ms.
     pub time: i64,
     pub value: f64,
+}
+
+/// Of one market.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Closes {
+    /// The days the exchange was asked for, from (inclusive) and until
+    /// (exclusive), ms. One of them without a point had no candle.
+    pub asked: Option<(i64, i64)>,
+    pub points: Vec<Point>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -319,35 +331,40 @@ impl Recorder {
     }
 
     /// Daily closes of `market_ids`, oldest first, each with its day's start
-    /// in ms.
+    /// in ms. A market never recorded is absent.
     pub async fn closes(
         &self,
         market_ids: Vec<String>,
         from: i64,
         until: i64,
-    ) -> Result<HashMap<String, Vec<Point>>, StoreError> {
+    ) -> Result<HashMap<String, Closes>, StoreError> {
         let live = self.recorded()?.live.clone();
         self.store(self.runs(super::Job::Closes))?
             .read(move |conn| {
-                let mut closes = HashMap::new();
-                let mut query = conn.prepare_cached(
-                    "SELECT day, close FROM daily_close
-                     WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
-                )?;
-                for market_id in market_ids {
-                    let id = live.read().markets.find(&market_id).map(|market| market.id);
-                    let Some(id) = id else { continue };
-                    let days = query
-                        .query_map((id, ceil_day(from), ceil_day(until)), |row| {
-                            Ok(Point {
-                                time: row.get::<_, i64>(0)? * DAY,
-                                value: row.get(1)?,
-                            })
-                        })?
-                        .collect::<rusqlite::Result<_>>()?;
-                    closes.insert(market_id, days);
-                }
-                Ok(closes)
+                let read = || {
+                    let mut found = HashMap::new();
+                    let mut query = conn.prepare_cached(
+                        "SELECT day, close FROM daily_close
+                         WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
+                    )?;
+                    for market_id in market_ids {
+                        let id = live.read().markets.find(&market_id).map(|market| market.id);
+                        let Some(id) = id else { continue };
+                        let asked = closes::asked(conn, id)?;
+                        let asked = asked.map(|(first, until)| (first * DAY, until * DAY));
+                        let points = query
+                            .query_map((id, ceil_day(from), ceil_day(until)), |row| {
+                                Ok(Point {
+                                    time: row.get::<_, i64>(0)? * DAY,
+                                    value: row.get(1)?,
+                                })
+                            })?
+                            .collect::<rusqlite::Result<_>>()?;
+                        found.insert(market_id, Closes { asked, points });
+                    }
+                    Ok(found)
+                };
+                or_empty(read())
             })
             .await
     }
@@ -518,15 +535,21 @@ pub(super) fn thinned(
         return Ok(points);
     }
     let step = span.step.max(MINUTE);
-    let days = day_of(span.from)..=day_of(span.until - 1);
+    // A round's value was seen within its minute. All that is older than the
+    // first round was fetched, and each such value is of the moment itself.
+    // Minutes are answered as they are stored.
+    let ends_bucket = |time: i64| step > MINUTE && time < market.first_seen;
+    let last = span.until - i64::from(!ends_bucket(span.until));
+    let days = day_of(span.from)..=day_of(last);
     let mut take = |day: i64, values: &block::Values| {
         for (time, value) in (day * DAY..).step_by(MINUTE as usize).zip(values) {
-            if !value.is_nan() && time >= span.from && time < span.until {
+            let moment = time - i64::from(ends_bucket(time));
+            if !value.is_nan() && (span.from..span.until).contains(&moment) {
                 let value = match field {
                     Field::OpenInterest => market.one_side(*value, time),
                     _ => *value,
                 };
-                points.insert(time.div_euclid(step) * step, value.into());
+                points.insert(moment.div_euclid(step) * step, value.into());
             }
         }
     };

@@ -53,7 +53,7 @@ pub struct Calendar {
 
 impl Calendar {
     pub fn from_env() -> Result<Self, SourceError> {
-        Self::new(&base_url("FEDERAL_RESERVE_BASE_URL", SITE))
+        Self::new(&base_url("FEDERALRESERVE_BASE_URL", SITE))
     }
 
     pub fn new(base_url: &str) -> Result<Self, SourceError> {

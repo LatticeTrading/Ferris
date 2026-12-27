@@ -377,6 +377,31 @@ async fn launchpads_and_dexs_are_added_up_to_the_last_complete_day() {
     );
 }
 
+/// After a start both of the largest are asked for, and take minutes.
+#[tokio::test]
+async fn a_small_series_does_not_wait_for_the_largest() {
+    let slow = Upstream::start(|_| None).await;
+    let quick = Upstream::start(|path| Some(stablecoins(path)?.to_string())).await;
+    let mut setup = Setup::new();
+    setup.defillama.base_url = slow.base.clone();
+    setup.defillama.stablecoins_base_url = quick.base.clone();
+    let harness = std::sync::Arc::new(setup.start().await);
+    let _closed = slow.gate.write().await;
+    let largest = ["dex.volume", "launchpad.fees"].map(|id| {
+        let harness = harness.clone();
+        tokio::spawn(async move { harness.get(&format!("/v1/series/{id}")).await.0 })
+    });
+    while slow.calls().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    // Both have their place by now: one asks, one waits for it.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let small = harness.body("/v1/series/stablecoins.supply");
+    let small = tokio::time::timeout(std::time::Duration::from_secs(2), small).await;
+    assert_eq!(days(&small.expect("no place left")).len(), 2);
+    assert!(largest.iter().all(|one| !one.is_finished()));
+}
+
 #[tokio::test]
 #[ignore = "calls DefiLlama"]
 async fn live_activity() {

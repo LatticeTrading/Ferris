@@ -85,6 +85,7 @@ pub(super) fn feed(market: &Market, step: i64) -> Option<Feed> {
         step,
         page: CANDLES * step,
         late: 0,
+        runs: true,
         fetch,
         read: |values| *values,
     };
@@ -94,7 +95,10 @@ pub(super) fn feed(market: &Market, step: i64) -> Option<Feed> {
             ..candles(binance)
         },
         "binance" => candles(binance),
-        "aster" => candles(aster),
+        "aster" => Feed {
+            runs: false,
+            ..candles(aster)
+        },
         "bybit" => candles(bybit),
         "extended" => candles(extended),
         "hyperliquid" => hyperliquid::feed(|row| one(row[1].map(|premium| premium * 100.0))),

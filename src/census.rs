@@ -32,6 +32,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 pub mod trades;
+pub mod twaps;
 
 pub use routes::router;
 pub use state::{Account, ExactChange, Liquidation, MarginMode, Position};
