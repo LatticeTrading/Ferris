@@ -1682,7 +1682,11 @@ fn a_round_of_every_market_is_scanned_in_under_50_ms() {
         let of = |n: usize| {
             let mut market = calm(&format!("M{n}"), at);
             // One in ten has moved at this hour.
-            let moved = if at == now && n.is_multiple_of(10) { 1.2 } else { 1.0 };
+            let moved = if at == now && n.is_multiple_of(10) {
+                1.2
+            } else {
+                1.0
+            };
             market.open_interest = coins(1e6 * moved, at);
             market
         };
