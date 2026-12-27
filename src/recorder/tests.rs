@@ -1370,3 +1370,36 @@ fn totals_follow_a_coin_that_got_another_name() {
     let old: i64 = copy.query_row(old, [], |row| row.get(0)).unwrap();
     assert_eq!(old, 0);
 }
+
+#[test]
+fn no_totals_are_kept_of_the_time_before_the_first_round() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let mut btc = row("bybit", "BTC", 1.0, minute(601));
+    btc.open_interest = coins(1.0, minute(601));
+    bench.record(minute(601), vec![btc]);
+    let id = bench.id("bybit:BTC");
+    let hours = [(minute(540), 2.0), (minute(600), 2.0)];
+    for field in [Field::OpenInterest, Field::Mark] {
+        bench.engine.fill(id, field, &hours, minute(602)).unwrap();
+    }
+    bench.engine.tick(minute(660) + TICK_AT);
+    let count = |bench: &Bench<Writer>| -> i64 {
+        let count = "SELECT COUNT(*) FROM total";
+        bench.conn.query_row(count, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(count(&bench), 0);
+    let oi = bench.at("bybit:BTC", Field::OpenInterest, minute(540));
+    assert_eq!(oi, Some(2.0));
+    // As the first version left them.
+    let first_version = "DELETE FROM meta WHERE key = 'hours_repaired';
+                         INSERT INTO total SELECT 0, '', hour, 1, 1, 1, 1 FROM hourly GROUP BY hour;";
+    bench
+        .engine
+        .database()
+        .execute_batch(first_version)
+        .unwrap();
+    assert_eq!(count(&bench), 2);
+    drop(bench);
+    assert_eq!(count(&writer(&folder, minute(661))), 0);
+}

@@ -116,8 +116,8 @@ impl Writer {
         Ok(writer)
     }
 
-    /// Once: days packed before packing asked for the hours that were fetched
-    /// while they ran. Older days were fetched whole and had it asked for.
+    /// Once, for what the first version left: days packed without the hours
+    /// that were fetched while they ran. Older days were fetched whole and had it asked for.
     fn repair_hours(&mut self) -> Result<(), StoreError> {
         transact(&mut self.conn, |db| {
             let news = db.execute(
@@ -125,6 +125,11 @@ impl Writer {
                 [],
             )?;
             if news > 0 {
+                // Added up from what was fetched before the first hour.
+                db.execute(
+                    "DELETE FROM total WHERE hour * ?1 < (SELECT MIN(first_seen) FROM market)",
+                    [HOUR],
+                )?;
                 db.execute(
                     "UPDATE day SET hours_due = 1, backup_due = 1
                      WHERE day >= (SELECT MIN(first_seen) FROM market) / ?1 AND EXISTS (
@@ -474,7 +479,13 @@ impl Writer {
             if !lists.is_empty() {
                 let instant = Instant::read(&self.live, &self.conn, at)?;
                 let live = self.live.read();
-                let totals = totals::hourly(at, &instant.markets(&live.markets));
+                let mut totals = totals::hourly(at, &instant.markets(&live.markets));
+                // Before the first round there is only what some exchanges
+                // publish of their past: no sum of it compares with later ones.
+                let first = live.markets.iter().map(|market| market.first_seen).min();
+                if first.is_none_or(|first| at < first) {
+                    totals.clear();
+                }
                 transact(&mut self.conn, |db| {
                     for (field, values) in &lists {
                         store_hour(db, hour, *field, values)?;
