@@ -11,6 +11,7 @@ use ferris_market_data_backend::{
         self,
         hyperliquid::HyperliquidWallets,
         jupiter::{Jupiter, JupiterConfig},
+        lighter::{Lighter, LighterConfig},
         trades::Trades,
         twaps::{self, Twaps},
         Census, CensusConfig,
@@ -192,9 +193,16 @@ async fn main() -> anyhow::Result<()> {
         hyperliquid_stats.clone(),
     )
     .context("failed to prepare Hyperliquid's census")?;
+    let state_folder = census_config
+        .path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    let lighter = LighterConfig::from_env(&config, state_folder.unwrap_or("".as_ref()).into())
+        .and_then(Lighter::new)
+        .context("failed to prepare Lighter's census")?;
     let census = Census::start(
         census_config,
-        vec![Arc::new(wallets), Arc::new(jupiter)],
+        vec![Arc::new(wallets), Arc::new(lighter), Arc::new(jupiter)],
         hyperliquid::budget().clone(),
     )
     .await;
