@@ -1,0 +1,54 @@
+[
+ {
+  "report_date_as_yyyy_mm_dd": "2018-04-10T00:00:00.000",
+  "open_interest_all": "1702",
+  "dealer_positions_long_all": "0",
+  "dealer_positions_short_all": "0",
+  "dealer_positions_spread_all": "0",
+  "asset_mgr_positions_long": "122",
+  "asset_mgr_positions_short": "0",
+  "asset_mgr_positions_spread": "0",
+  "lev_money_positions_long": "902",
+  "lev_money_positions_short": "1108",
+  "lev_money_positions_spread": "25"
+ },
+ {
+  "report_date_as_yyyy_mm_dd": "2026-12-14T00:00:00.000",
+  "open_interest_all": "18931",
+  "dealer_positions_long_all": "4438",
+  "dealer_positions_short_all": "2089",
+  "dealer_positions_spread_all": "1051",
+  "asset_mgr_positions_long": "3943",
+  "asset_mgr_positions_short": "1719",
+  "asset_mgr_positions_spread": "825",
+  "lev_money_positions_long": "5583",
+  "lev_money_positions_short": "8272",
+  "lev_money_positions_spread": "2122"
+ },
+ {
+  "report_date_as_yyyy_mm_dd": "2026-12-16T00:00:00.000",
+  "open_interest_all": "20669",
+  "dealer_positions_long_all": "4377",
+  "dealer_positions_short_all": "1902",
+  "dealer_positions_spread_all": "1034",
+  "asset_mgr_positions_long": "4550",
+  "asset_mgr_positions_short": "1613",
+  "asset_mgr_positions_spread": "949",
+  "lev_money_positions_long": "6465",
+  "lev_money_positions_short": "9407",
+  "lev_money_positions_spread": "2117"
+ },
+ {
+  "report_date_as_yyyy_mm_dd": "2026-12-21T00:00:00.000",
+  "open_interest_all": "17633",
+  "dealer_positions_long_all": "5182",
+  "dealer_positions_short_all": "1392",
+  "dealer_positions_spread_all": "626",
+  "asset_mgr_positions_long": "3952",
+  "asset_mgr_positions_short": "2066",
+  "asset_mgr_positions_spread": "1174",
+  "lev_money_positions_long": "4237",
+  "lev_money_positions_short": "9510",
+  "lev_money_positions_spread": "1201"
+ }
+]
