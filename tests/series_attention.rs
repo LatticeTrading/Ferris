@@ -86,14 +86,15 @@ fn hacker_news(asked: &str) -> Option<String> {
     let mut stories = vec![(0, monday)];
     stories.extend((0..1_204).map(|n| (n + 1, monday + 14 * 86_400 + n / 2)));
     stories.reverse();
-    let until: i64 = asked
-        .split_once("created_at_i%3C%3D")
-        .map_or(i64::MAX, |(_, until)| {
-            until.split('&').next().unwrap().parse().unwrap()
-        });
+    let bound = |sign: &str| -> i64 {
+        let (_, bound) = asked.split_once(&format!("created_at_i{sign}")).unwrap();
+        let digits = bound.split(|c: char| !c.is_ascii_digit()).next();
+        digits.unwrap().parse().unwrap()
+    };
+    let within = bound("%3E%3D")..=bound("%3C%3D");
     let found: Vec<Value> = stories
         .into_iter()
-        .filter(|(_, time)| *time <= until)
+        .filter(|(_, time)| within.contains(time))
         .map(|(id, time)| json!({"objectID": id.to_string(), "created_at_i": time}))
         .collect();
     let page = &found[..found.len().min(1_000)];
@@ -124,8 +125,31 @@ async fn stories_are_counted_once_each_by_weeks_from_monday() {
         (&body["step"], &body["shape"]),
         (&json!("week"), &json!("flow"))
     );
-    assert_eq!(upstream.calls().len(), 2);
     assert!(upstream.calls()[0].contains("query=ethereum&"));
+}
+
+#[tokio::test]
+async fn a_refresh_asks_for_the_running_year_only() {
+    let upstream = Upstream::start(hacker_news).await;
+    let mut setup = Setup::new();
+    setup.set("HACKER_NEWS_BASE_URL", &upstream.base);
+    setup.config.ttl = Some(std::time::Duration::ZERO);
+    let harness = setup.start().await;
+    let path = "/v1/series/asset.eth.hacker-news-stories";
+    let first = points(&harness.body(path).await);
+    let asked = upstream.calls().len();
+    assert!(asked > 10);
+    // Until the refresh behind the kept copy is done.
+    while upstream.calls().len() == asked {
+        assert_eq!(points(&harness.body(path).await), first);
+    }
+    // For a day after its end a year still counts as running.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    for call in &upstream.calls()[asked..] {
+        let from = call.split_once("created_at_i%3E%3D").unwrap().1;
+        let from: i64 = from.split_once("%2C").unwrap().0.parse().unwrap();
+        assert!(from >= now - 366 * 86_400, "{call}");
+    }
 }
 
 #[tokio::test]
