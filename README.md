@@ -45,7 +45,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `POST /v1/fetchMarketStats`
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
-- DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
+- DefiLlama proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`, and every chain with its TVL, DEX volume, fees and stablecoins, `GET /v1/defillama/chains`, and what lending, staking and saving pay, `GET /v1/defillama/yields`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - Hyperliquid's traders and vaults ranked, and the names they chose: `GET /v1/hyperliquid/traders`, `GET /v1/hyperliquid/vaults`, `GET /v1/hyperliquid/names`; see [Hyperliquid traders and vaults](#hyperliquid-traders-and-vaults)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
@@ -638,7 +638,7 @@ curl -X POST http://127.0.0.1:8787/v1/fetchImpact -H 'content-type: application/
 
 Snapshot endpoint for exchange symbols/market metadata, acquired from stock CCXT. Display symbols use `BASE/QUOTE` without a settlement suffix; base/quote naming follows CCXT, except Extended preserves its native collateral display name. Symbols are not unique market identities and must not be normalized into IDs.
 
-Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. The venue's own filing goes first: Binance `underlyingType` (not on spot, and on options only for commodities), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`, Aster `underlyingSubType`, TxFlow `marketTags`. Hyperliquid's own perpetuals are `crypto`, and its builder markets are filed by `perpCategories`. Where a venue is silent, a market of a coin listed in `src/data/coins.json` is `crypto`. Everything else stays `null`, and so do nine tickers that are both a coin and a stock (`BB`, `C`, `CAT`, `CVX`, `FORM`, `ON`, `PURR`, `QNT`, `STX`).
+Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. The venue's own filing goes first: Binance `underlyingType` (not on spot, and on options only for commodities), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`, Aster `underlyingSubType`, TxFlow `marketTags`. Hyperliquid's own perpetuals are `crypto`, and its builder markets are filed by `perpCategories`. Where a venue is silent, a market of a coin listed in `src/data/coins.json` is `crypto`, and a perpetual or future of something in `src/data/assets.json` has the class other venues agree on. Everything else stays `null`, and so do nine tickers that are both a coin and a stock (`BB`, `C`, `CAT`, `CVX`, `FORM`, `ON`, `PURR`, `QNT`, `STX`).
 
 Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
 
@@ -1028,7 +1028,7 @@ Each venue's window was checked on 2026-12-09 against its own candles 24 hours e
 
 ### DefiLlama TVL
 
-Protocol TVL from [DefiLlama](https://defillama.com), served from this backend so the frontend never calls DefiLlama itself. Both endpoints are `GET`, return USD amounts and millisecond timestamps, and carry `source`, `sourceUrl` (link back to DefiLlama for attribution), `fetchedAt`, and `stale`.
+Protocol TVL from [DefiLlama](https://defillama.com), served from this backend so the frontend never calls DefiLlama itself. All endpoints are `GET`, return USD amounts and millisecond timestamps, and carry `source`, `sourceUrl` (link back to DefiLlama for attribution), `fetchedAt`, and `stale`.
 
 The upstream is the free API (`https://api.llama.fi`, no key). Responses are cut down to chart and table fields and cached in memory for 30 minutes (`DEFILLAMA_CACHE_TTL_SECONDS`), so a value can be up to 30 minutes older than DefiLlama's, which itself recomputes TVL hourly. `fetchedAt` says when the served value was read. After that the next request starts a refresh and waits up to 250 ms for it; if DefiLlama is slower, the cached value is served with `stale: true` while the refresh continues, as long as it is less than 5 hours old (10 cache periods, at most 6 hours). Older values are not served without waiting for the refresh. When a refresh fails, the last good value is served with `stale: true` for up to 6 hours. Upstream use is capped at 60 requests per minute; past that, uncached requests get `503 UPSTREAM_RATE_LIMITED` with `Retry-After`.
 
@@ -1134,7 +1134,53 @@ curl 'http://127.0.0.1:8787/v1/defillama/protocol/decibel'
 - `chainTvls` is the current TVL per chain and adds up to `tvl`.
 - `extraTvls` holds amounts DefiLlama reports beside TVL and does not count in it: `borrowed`, `staking`, `pool2`, `vesting` and similar, alone or per chain (`Ethereum-borrowed`).
 
-Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
+#### `GET /v1/defillama/chains`
+
+Every chain, largest TVL first, with its DEX volume, fees and dollar stablecoins. Query: `limit` (1 to 500, default 200); `total` counts the chains before it.
+
+```json
+{
+  "source": "defillama", "sourceUrl": "https://defillama.com/chains",
+  "fetchedAt": 1798360000000, "stale": false, "total": 424, "failed": [],
+  "chains": [
+    { "name": "Solana", "symbol": "SOL", "geckoId": "solana", "tvl": 4094905632.66,
+      "dexVolume24h": 997566966.4, "dexVolume30d": 36230775604.96,
+      "appFees24h": 5174711.92, "chainFees24h": 273881.0,
+      "stablecoins": 12511154188.72, "stablecoinsChange7d": -2.81 }
+  ]
+}
+```
+
+- `dexVolume24h` and `dexVolume30d` are everything DefiLlama files under DEX volume, launchpads included, so they match its page of the chain. What it marks as counted twice is left out.
+- `chainFees24h` was paid to the chain for its transactions, `appFees24h` to the protocols on it.
+- `stablecoins` counts dollar stablecoins, bridged ones included. `stablecoinsChange7d` is in percent, over the coins with a figure at both times.
+- `null` means DefiLlama has no figure for that chain.
+- The figures come from four replies, each cached for itself. One that could not be read is named in `failed` (`dexVolume`, `fees`, `stablecoins`) and its columns are `null`; `fetchedAt` is the oldest of them.
+
+#### `GET /v1/defillama/yields`
+
+About ninety rates to hold against a perpetual's funding: staked ETH, SOL and HYPE, the large lending markets, dollars that pay their holder, and Morpho's large vaults. The highest first, cached for an hour. Query: `asset` (`ETH`, `BTC`, `SOL`, `HYPE` or `USD`; all of them when left out).
+
+```json
+{
+  "source": "defillama", "sourceUrl": "https://defillama.com/yields",
+  "fetchedAt": 1798360000000, "stale": false, "failed": [],
+  "yields": [
+    { "id": "aa70268e-4b52-42bf-a116-608b370f9501", "asset": "USD", "kind": "lending",
+      "project": "aave-v3", "chain": "Ethereum", "symbol": "USDC", "poolMeta": null,
+      "apy": 3.58941, "apyReward": null, "apr": 3.5265, "apyMean30d": 3.33251,
+      "borrowApy": 4.57996, "borrowApr": 4.4782, "sizeUsd": 2721624488 }
+  ]
+}
+```
+
+- Rates are percent a year. `apy` is compounded and includes `apyReward`, the part paid in the protocol's own token. `apr` is the same rate without compounding, as funding is.
+- `kind` is `staking`, `lending`, `savings` or `vault`. `poolMeta` tells several markets of one protocol apart.
+- `borrowApy` and `borrowApr` are what borrowing the same coin costs, `null` where that is not possible or DefiLlama does not say. Rewards for borrowing are not taken off.
+- `sizeUsd` is everything supplied, `null` where DefiLlama only knows what is left to borrow.
+- The borrow rates come from an endpoint DefiLlama does not document. Without it `failed` is `["borrow"]`, and the supply rates stand alone.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `defillama`.
 
 ### Bitcoin network data (mempool.space)
 
@@ -1947,16 +1993,22 @@ Defaults:
 - `TXFLOW_API_WS_URL` (default: the network's `wss://…/api-ws`)
 - `TXFLOW_NETWORK` (`mainnet` | `testnet`; derived from the API host, required for custom hosts; mixed-network URLs fail at startup)
 - `DEFILLAMA_BASE_URL` (default: `https://api.llama.fi`; root of DefiLlama's TVL API. A paid plan uses `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths)
-- `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list and each protocol's TVL are reused before DefiLlama is asked again)
+- `DEFILLAMA_STABLECOINS_BASE_URL` (default: `https://stablecoins.llama.fi`; on a paid plan `https://pro-api.llama.fi/{KEY}/stablecoins`)
+- `DEFILLAMA_YIELDS_BASE_URL` (default: `https://yields.llama.fi`; on a paid plan `https://pro-api.llama.fi/{KEY}/yields`)
+- `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list, each protocol's TVL and the chains are reused before DefiLlama is asked again)
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
 - `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder of the files `leaderboard` and `vaults`)
+- `TREASURY_BASE_URL` (default: `https://home.treasury.gov`; the US Treasury's yield curves, for the `us.yield.*`, `us.real-yield.*`, `us.spread.*` and `us.breakeven.10y` series of `/v1/series`)
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
+- `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
+- `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
+- `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
-- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`)
+- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`; the routes of `defillama` answer `503 SOURCE_OFF`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)

@@ -1389,7 +1389,12 @@ fn market_to_unified(m: &PhoenixMarket) -> Result<UnifiedMarket, ExchangeError> 
         // As on <https://docs.phoenix.trade/phoenix/matching-engine/fees>, read
         // on 2026-12-27.
         fees: Some(Fees::of_fractions(Some(m.taker_fee), Some(m.maker_fee))),
-        asset_class: crate::coins::class_of("phoenix", &m.symbol, &m.symbol),
+        asset_class: crate::coins::class_of(
+            "phoenix",
+            &m.symbol,
+            &m.symbol,
+            UnifiedMarketType::Perp,
+        ),
         active: active(&m.market_status),
         min_order_size: Some(min_order_size),
         tick_size: Some(tick_size),
