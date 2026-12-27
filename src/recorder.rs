@@ -529,6 +529,11 @@ impl Recorder {
         latest.clone().ok_or(StoreError::Stopped)
     }
 
+    /// The same without waiting: `None` before the first round.
+    pub fn latest_figures(&self) -> Option<Arc<Figures>> {
+        self.recorded().ok()?.figures.borrow().clone()
+    }
+
     fn known(&self, market_id: &str) -> Result<Arc<Market>, StoreError> {
         self.recorded()?;
         self.market(market_id)

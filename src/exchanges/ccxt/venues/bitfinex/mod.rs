@@ -73,8 +73,11 @@ pub(in crate::exchanges::ccxt) fn aliases(
     }
 }
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
+/// Stock has the exchange's own 0 / 0 (<https://www.bitfinex.com/fees/>, read
+/// on 2026-12-27).
+pub(in crate::exchanges::ccxt) use super::defaults::trading_metadata;
 pub(in crate::exchanges::ccxt) use super::defaults::{
     asset_class, catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
-    raw_symbol, trading_metadata, PREWARM, RATE_LIMIT_PAUSES,
+    raw_symbol, PREWARM, RATE_LIMIT_PAUSES,
 };
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

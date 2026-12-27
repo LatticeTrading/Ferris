@@ -7,6 +7,8 @@ mod defillama;
 mod fear_greed;
 mod hacker_news;
 mod wikimedia;
+mod mempool;
+mod recorder;
 
 /// Their order is the order of the app's list.
 pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
@@ -15,5 +17,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(defillama::DefiLlama::new(deps)),
         Box::new(wikimedia::Wikimedia::new(deps)?),
         Box::new(hacker_news::HackerNews::new(deps)?),
+        Box::new(recorder::Recorded::new(deps)),
+        Box::new(mempool::Mempool::new(deps)),
     ])
 }
