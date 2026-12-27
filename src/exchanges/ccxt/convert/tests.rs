@@ -162,33 +162,27 @@ fn incomplete_or_nonfinite_candles_are_not_fabricated() {
         let mut cells = valid.clone();
         cells[missing] = Value::Null;
         assert!(matches!(
-            convert_candles(Venue::Binance, Value::from(vec![Value::from(cells)])),
+            convert_candles(Value::from(vec![Value::from(cells)])),
             Err(ExchangeError::UpstreamData(_))
         ));
     }
     let mut cells = valid.clone();
     cells[5] = Value::Float(f64::NAN);
     assert!(matches!(
-        convert_candles(Venue::Binance, Value::from(vec![Value::from(cells)])),
+        convert_candles(Value::from(vec![Value::from(cells)])),
         Err(ExchangeError::UpstreamData(_))
     ));
     assert_eq!(
-        convert_candles(Venue::Binance, Value::from(vec![Value::from(valid)])).unwrap(),
+        convert_candles(Value::from(vec![Value::from(valid)])).unwrap(),
         vec![(1_700_000_000_000, 10.0, 12.0, 9.0, 11.0, Some(3.0))]
     );
     let no_volume = serde_json::json!([[1_700_000_000_000u64, 10, 12, 9, 11, null]]);
-    let candles = convert_candles(Venue::Binance, Value::from_json(&no_volume)).unwrap();
+    let candles = convert_candles(Value::from_json(&no_volume)).unwrap();
     assert_eq!(
         candles,
         vec![(1_700_000_000_000, 10.0, 12.0, 9.0, 11.0, None)]
     );
     assert!(serde_json::to_value(candles).unwrap()[0][5].is_null());
-    // Extended's count what was bought and what was sold.
-    let both = serde_json::json!([[1_700_000_000_000u64, 10, 12, 9, 11, 3]]);
-    for (venue, once) in [(Venue::Extended, 1.5), (Venue::Kucoin, 3.0)] {
-        let candles = convert_candles(venue, Value::from_json(&both)).unwrap();
-        assert_eq!(candles[0].5, Some(once));
-    }
 }
 
 #[test]

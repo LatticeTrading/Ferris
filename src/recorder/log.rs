@@ -6,7 +6,7 @@
 
 use std::{
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
@@ -64,6 +64,68 @@ pub(super) struct End {
 
 /// Hands over every complete record from byte `from` on.
 pub(super) fn read(path: &Path, from: u64, mut each: impl FnMut(Record)) -> io::Result<End> {
+    records(path, from, |head, body, is_sound| {
+        if is_sound {
+            let (slot, filled) = described(head);
+            let rows = body.chunks_exact(ROW).map(row).collect();
+            each(Record { slot, filled, rows });
+        }
+        Ok(())
+    })
+}
+
+/// Copies a log to `new`, byte for byte but for the values `change` sets: it
+/// gets the minute, the market and its values. The copy is on the disk when
+/// this returns.
+pub(super) fn rewrite(
+    path: &Path,
+    new: &Path,
+    mut change: impl FnMut(i64, u32, &mut [f32; 5]),
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(1 << 18, File::create(new)?);
+    let end = records(path, 0, |head, body, is_sound| {
+        if is_sound {
+            let (slot, _) = described(head);
+            for bytes in body.chunks_exact_mut(ROW) {
+                let (market, mut values) = row(bytes);
+                change(slot, market, &mut values);
+                for (bytes, value) in bytes[4..].chunks_exact_mut(4).zip(values) {
+                    bytes.copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            let sum = checksum(&head[..8], body);
+            head[8..].copy_from_slice(&sum.to_le_bytes());
+        }
+        out.write_all(head)?;
+        out.write_all(body)
+    })?;
+    let mut torn = File::open(path)?;
+    torn.seek(SeekFrom::Start(end.at))?;
+    io::copy(&mut torn, &mut out)?;
+    out.into_inner()?.sync_all()
+}
+
+/// The minute of a record, and whether its values were fetched.
+fn described(head: &[u8; HEADER]) -> (i64, bool) {
+    let word = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().expect("four bytes"));
+    (i64::from(word(0)) * MINUTE, word(4) & FILLED != 0)
+}
+
+fn row(bytes: &[u8]) -> Row {
+    let word = |i: usize| bytes[4 * i..4 * i + 4].try_into().expect("four bytes");
+    (
+        u32::from_le_bytes(word(0)),
+        [1, 2, 3, 4, 5].map(|i| f32::from_le_bytes(word(i))),
+    )
+}
+
+/// Hands over every record that is all there: its head, its rows and whether
+/// the checksum fits.
+fn records(
+    path: &Path,
+    from: u64,
+    mut each: impl FnMut(&mut [u8; HEADER], &mut [u8], bool) -> io::Result<()>,
+) -> io::Result<End> {
     let file = File::open(path)?;
     // Whatever is appended from here on waits for the next read.
     let len = file.metadata()?.len();
@@ -78,8 +140,8 @@ pub(super) fn read(path: &Path, from: u64, mut each: impl FnMut(Record)) -> io::
         }
         let mut head = [0; HEADER];
         file.read_exact(&mut head)?;
-        let [minute, count, sum] =
-            [0, 4, 8].map(|i| u32::from_le_bytes(head[i..i + 4].try_into().expect("four bytes")));
+        let [count, sum] =
+            [4, 8].map(|i| u32::from_le_bytes(head[i..i + 4].try_into().expect("four bytes")));
         let rows = count & !FILLED;
         let size = HEADER as u64 + u64::from(rows) * ROW as u64;
         if rows > MAX_ROWS || size > left {
@@ -87,29 +149,15 @@ pub(super) fn read(path: &Path, from: u64, mut each: impl FnMut(Record)) -> io::
         }
         body.resize(size as usize - HEADER, 0);
         file.read_exact(&mut body)?;
-        if checksum(&head[..8], &body) != sum {
+        let is_sound = checksum(&head[..8], &body) == sum;
+        if !is_sound {
             if size == left {
                 return Ok(End { at, torn: true });
             }
             tracing::error!(path = %path.display(), at, "skipped a damaged round");
-            at += size;
-            continue;
         }
         at += size;
-        each(Record {
-            slot: i64::from(minute) * MINUTE,
-            filled: count & FILLED != 0,
-            rows: body
-                .chunks_exact(ROW)
-                .map(|row| {
-                    let word = |i: usize| row[4 * i..4 * i + 4].try_into().expect("four bytes");
-                    (
-                        u32::from_le_bytes(word(0)),
-                        [1, 2, 3, 4, 5].map(|i| f32::from_le_bytes(word(i))),
-                    )
-                })
-                .collect(),
-        });
+        each(&mut head, &mut body, is_sound)?;
     }
 }
 

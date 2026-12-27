@@ -2224,8 +2224,7 @@ async fn extended_delivers_trades_and_separate_price_candle_caches() {
                 60002.0,
                 59999.0,
                 (60000 + sequence) as f64,
-                // Extended counts both sides of a trade; the 3 it sent is 1.5.
-                1.5
+                3.0
             ]])
         );
         assert_eq!(

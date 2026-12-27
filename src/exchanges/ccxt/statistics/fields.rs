@@ -14,8 +14,8 @@ use crate::{
 use super::{
     failure_reason,
     scalars::{
-        exchange_time, lexical, lexical_f64, nonneg_member, nonneg_number, one_side,
-        positive_integer, raw_lexical,
+        exchange_time, lexical, lexical_f64, nonneg_member, nonneg_number, positive_integer,
+        raw_lexical,
     },
     Receipt, NOT_REQUESTED,
 };
@@ -144,24 +144,6 @@ pub(in crate::exchanges::ccxt) fn volume_field(
             Some(receipt.at),
         ),
     }
-}
-
-/// Like [`volume_field`] where the exchange adds what was bought and what was
-/// sold.
-pub(in crate::exchanges::ccxt) fn volume_field_of_both_sides(
-    source: &'static str,
-    row: Option<&Value>,
-    error: Option<&'static str>,
-    receipt: Option<Receipt>,
-    base_key: &str,
-    quote_key: &str,
-) -> (MarketStatsField, Option<Instant>) {
-    let (mut field, at) = volume_field(source, row, error, receipt, base_key, quote_key);
-    if let Some(MarketStatsValue::Volume24h(volume)) = &mut field.value {
-        volume.base_volume = volume.base_volume.map(one_side);
-        volume.quote_volume = volume.quote_volume.map(one_side);
-    }
-    (field, at)
 }
 
 /// Native ticker members of the rolling 24h price statistics. A venue lists
