@@ -113,6 +113,24 @@ pub enum EthosRole {
     Founder,
 }
 
+impl Coin {
+    /// What people call it, where the table knows: `Hyperliquid`, else `HYPE`.
+    pub fn name(&self) -> &str {
+        let project = self.ethos.iter().find(|one| one.role == EthosRole::Project);
+        // `Solana (blockchain platform)`
+        let article = self.wikipedia.as_deref().and_then(|t| t.split(" (").next());
+        project
+            .map(|project| project.name.as_str())
+            .or(article)
+            .unwrap_or(&self.coin)
+    }
+}
+
+/// Every line of the table.
+pub fn all() -> &'static [Coin] {
+    &TABLE.coins
+}
+
 struct Table {
     coins: Vec<Coin>,
     /// Every name and alias.
@@ -215,14 +233,28 @@ pub fn entry(coin: &str) -> Option<&'static Coin> {
 }
 
 /// The line for a symbol somebody typed: exact names and aliases first, then
-/// without the units (`1000PEPE`, `kPEPE`, `SHIB1000`). A double ticker finds
-/// nothing, because nobody said which of the two is meant.
+/// without the units (`1000PEPE`, `kPEPE`, `KPEPE`, `SHIB1000`). A double
+/// ticker finds nothing, because nobody said which of the two is meant.
 pub fn find(symbol: &str) -> Option<&'static Coin> {
     let line = |name: &str| TABLE.named(&name.to_ascii_uppercase());
     let symbol = symbol.trim();
     line(symbol)
         .or_else(|| line(split_units(symbol).0))
+        // Ferris's bases on Hyperliquid have lost the small k.
+        .or_else(|| line(symbol.strip_prefix(['k', 'K'])?))
         .filter(|line| !DOUBLE_TICKERS.contains(&line.coin.as_str()))
+}
+
+/// The key a typed symbol means, also of what is not in the table: `XYZ-MSTR`,
+/// a base of Hyperliquid's builder markets, is `MSTR`. `None` for a double
+/// ticker, as [`find`].
+pub fn typed(symbol: &str) -> Option<String> {
+    let symbol = symbol.trim().rsplit(['-', ':']).next()?;
+    if let Some(line) = find(symbol) {
+        return Some(line.coin.clone());
+    }
+    let name = split_units(symbol).0.to_ascii_uppercase();
+    (!name.is_empty() && !DOUBLE_TICKERS.contains(&&*name)).then_some(name)
 }
 
 /// A market's ticker as the venue writes it, without what is not part of it.
@@ -573,6 +605,7 @@ mod tests {
             ("pepe", "PEPE"),
             ("1000PEPE", "PEPE"),
             ("kPEPE", "PEPE"),
+            ("kpepe", "PEPE"),
             ("SHIB1000", "SHIB"),
             ("XBT", "BTC"),
             ("TON", "GRAM"),
@@ -584,6 +617,17 @@ mod tests {
             assert!(find(unknown).is_none(), "{unknown}");
         }
         assert!(entry("XBT").is_none(), "keys are never aliases");
+        for (symbol, key) in [
+            ("KPEPE", Some("PEPE")),
+            ("XYZ-MSTR", Some("MSTR")),
+            ("xyz:TSLA", Some("TSLA")),
+            ("mstr", Some("MSTR")),
+            ("STX", None),
+            ("XYZ-STX", None),
+            ("", None),
+        ] {
+            assert_eq!(typed(symbol).as_deref(), key, "{symbol}");
+        }
     }
 
     #[test]
