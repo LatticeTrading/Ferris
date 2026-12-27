@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::{super::info::For, NetworkService};
 use crate::{
     proxy_cache::{now_ms, RefreshError},
-    recorder::{Job, Recorder, Store, StoreError, DAY, MINUTE},
+    recorder::{Job, Keep, Recorder, Store, StoreError, DAY, MINUTE},
 };
 
 const JOB: For = For::Job("hyperliquidNetwork");
@@ -73,6 +73,11 @@ pub fn start(recorder: &Recorder, service: &NetworkService) {
 /// Ends only when the database fails.
 async fn run(service: &NetworkService, store: &Store) -> Result<(), StoreError> {
     store.create(SCHEMA).await?;
+    let daily = Keep::Daily {
+        column: "day",
+        unit: DAY,
+    };
+    store.keep("hyperliquid_network", daily).await?;
     loop {
         let now = now_ms() as i64;
         let day = now.div_euclid(DAY);
