@@ -21,7 +21,7 @@ use ferris_market_data_backend::{
         registry::ExchangeRegistry,
         variational::VariationalExchange,
     },
-    market_history::{self, MarketHistory, Settlements},
+    market_history::{self, MarketHistory, Ratios, Settlements},
     models::UnifiedMarketType,
     recorder::{
         Amount, Field, Fill, Identity, Recorder, RecorderConfig, Round, RoundRow, Sides, Unit, DAY,
@@ -242,6 +242,76 @@ async fn binance_open_interest(State(mock): State<Mock>, Query(query): Asked) ->
     Json(json!(rows)).into_response()
 }
 
+/// How many are long depends on the day a snapshot was taken on.
+fn long_share(at: i64) -> f64 {
+    0.5 + (at.div_euclid(DAY) % 100) as f64 / 1_000.0
+}
+
+async fn binance_ratio(mock: Mock, query: HashMap<String, String>, figure: &str) -> Response {
+    if let Some(refused) = mock.note(figure, &query) {
+        return refused;
+    }
+    let step = match query["period"].as_str() {
+        "5m" => 5 * MINUTE,
+        "1d" => DAY,
+        other => panic!("period {other}"),
+    };
+    let (start, end) = (time(&query, "startTime"), time(&query, "endTime"));
+    assert!(start > now() - 30 * DAY, "Binance refuses this");
+    assert!(end <= now(), "asked for the future");
+    let first = (start + step - 1).div_euclid(step) * step;
+    let rows: Vec<_> = (first..=end)
+        .step_by(step as usize)
+        .take(time(&query, "limit") as usize)
+        .map(|at| {
+            json!({
+                "symbol": query["symbol"], "timestamp": at, "longShortRatio": "1",
+                "longAccount": format!("{:.4}", long_share(at)),
+                "shortAccount": format!("{:.4}", 1.0 - long_share(at)),
+            })
+        })
+        .collect();
+    Json(json!(rows)).into_response()
+}
+
+async fn binance_accounts(State(mock): State<Mock>, Query(query): Asked) -> Response {
+    binance_ratio(mock, query, "accounts").await
+}
+
+async fn binance_top_accounts(State(mock): State<Mock>, Query(query): Asked) -> Response {
+    binance_ratio(mock, query, "topAccounts").await
+}
+
+async fn binance_top_positions(State(mock): State<Mock>, Query(query): Asked) -> Response {
+    binance_ratio(mock, query, "topPositions").await
+}
+
+async fn bybit_ratio(State(mock): State<Mock>, Query(query): Asked) -> Response {
+    if let Some(refused) = mock.note("account-ratio", &query) {
+        return refused;
+    }
+    if query["symbol"] != "BTCUSDT" {
+        let body =
+            json!({"retCode": 10001, "retMsg": "params error: symbol not support", "result": {}});
+        return Json(body).into_response();
+    }
+    assert_eq!(query["period"], "1d");
+    let (start, end) = (time(&query, "startTime"), time(&query, "endTime"));
+    let newest = end.div_euclid(DAY) * DAY;
+    let rows: Vec<_> = (0..time(&query, "limit"))
+        .map(|back| newest - back * DAY)
+        .filter(|at| *at >= start.max(FIRST_OPEN_INTEREST + DAY))
+        .map(|at| {
+            json!({
+                "symbol": "BTCUSDT", "timestamp": at.to_string(),
+                "buyRatio": format!("{:.4}", long_share(at)),
+                "sellRatio": format!("{:.4}", 1.0 - long_share(at)),
+            })
+        })
+        .collect();
+    Json(json!({"retCode": 0, "retMsg": "OK", "result": {"list": rows}})).into_response()
+}
+
 /// Settles every four hours.
 async fn variational(State(mock): State<Mock>) -> Response {
     let refused = mock.note("variational", &HashMap::new());
@@ -301,6 +371,19 @@ impl Harness {
             .route("/dapi/v1/exchangeInfo", get(binance_inverse_markets))
             .route("/dapi/v1/fundingRate", get(binance_inverse_funding))
             .route("/futures/data/openInterestHist", get(binance_open_interest))
+            .route(
+                "/futures/data/globalLongShortAccountRatio",
+                get(binance_accounts),
+            )
+            .route(
+                "/futures/data/topLongShortAccountRatio",
+                get(binance_top_accounts),
+            )
+            .route(
+                "/futures/data/topLongShortPositionRatio",
+                get(binance_top_positions),
+            )
+            .route("/v5/market/account-ratio", get(bybit_ratio))
             .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -857,6 +940,119 @@ async fn a_coin_margined_market_of_binance_is_found_and_has_no_open_interest_of_
         (503, &json!("RECORDER_OFF"))
     );
     h.stop().await;
+}
+
+#[tokio::test]
+async fn bybit_ratios_go_back_to_its_first_day() {
+    let h = Harness::start().await;
+    // 2020-09-15, exclusive.
+    let until = "1600128000000";
+    let more = [("interval", "1d"), ("until", until), ("limit", "1000")];
+    let body = h.history(BYBIT_BTC, "longShortAccounts", &more).await;
+    assert_eq!(body["columns"], json!(["time", "longPercent"]));
+    let first = FIRST_OPEN_INTEREST;
+    let points = body["points"].as_array().unwrap();
+    // The snapshot of the next midnight ends a day.
+    let share = (long_share(first + DAY) * 10_000.0).round() / 100.0;
+    assert_eq!(points[0][0], first);
+    assert_eq!(points[0][1].as_f64(), Some(share));
+    assert_eq!(points.len(), 42);
+    assert_eq!(
+        (&body["availableFrom"], &body["older"]),
+        (&json!(first), &Value::Null)
+    );
+    let query = [
+        ("exchange", "bybit"),
+        ("marketId", BYBIT_DATED),
+        ("metric", "longShortAccounts"),
+        ("interval", "1d"),
+    ];
+    let (status, body) = h.ask(&query).await;
+    assert_eq!(status, 501, "{body}");
+    assert_eq!(
+        body["message"],
+        "Bybit publishes no long/short ratio of this market"
+    );
+    h.stop().await;
+}
+
+/// The job takes every series from the oldest that Binance has. The route adds
+/// what it kept where Binance no longer answers.
+#[tokio::test]
+async fn binance_ratios_are_kept_before_binance_drops_them() {
+    const BINANCE_BTC: &str = r#"["binance","perp",null,null,"BTCUSDT"]"#;
+    let (recorder, _folder) = recording("ratios", "binance", &[BINANCE_BTC]).await;
+    let h = Harness::start_on(recorder.clone(), |_| false).await;
+    let (idle, past) = tokio::sync::watch::channel(false);
+    let ratios = Ratios::start(&h.history, Some(past));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.mock.count(), 0, "it waits for the past");
+    idle.send(true).unwrap();
+    // Four requests at 40 a minute.
+    let four = async {
+        while h.mock.count() < 4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), four)
+        .await
+        .expect("four requests");
+    ratios.stop().await;
+    let calls = h.mock.calls.lock().unwrap().clone();
+    let figures: Vec<_> = calls.iter().map(|(figure, _)| figure.as_str()).collect();
+    assert_eq!(
+        figures,
+        ["accounts", "topAccounts", "topPositions", "accounts"],
+        "side by side"
+    );
+    let start = |call: usize| time(&calls[call].1, "startTime");
+    assert!((now() - 30 * DAY..now() - 29 * DAY).contains(&start(0)));
+    assert_eq!(start(3) - time(&calls[0].1, "endTime"), 5 * MINUTE);
+
+    // Two days that Binance dropped long ago: each holds 288 times 61.70%.
+    let today = now().div_euclid(DAY);
+    let store = recorder.store(true).unwrap();
+    let market = recorder.market(BINANCE_BTC).unwrap().id;
+    store
+        .write(move |db| {
+            for day in [today - 41, today - 40] {
+                let data: Vec<u8> = (0..288).flat_map(|_| 6_170_u16.to_le_bytes()).collect();
+                db.execute(
+                    "INSERT INTO long_short (market, kind, day, data, written)
+                     VALUES (?1, 0, ?2, ?3, ?2)",
+                    (market, day, data),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let more = [("interval", "1d"), ("limit", "60")];
+    let body = h.history(BINANCE_BTC, "longShortAccounts", &more).await;
+    let points = body["points"].as_array().unwrap();
+    assert_eq!(
+        points[..2],
+        [
+            json!([(today - 41) * DAY, 61.7]),
+            json!([(today - 40) * DAY, 61.7])
+        ]
+    );
+    // Yesterday ended with the snapshot of last midnight.
+    let share = (long_share(today * DAY) * 10_000.0).round() / 100.0;
+    let last = points.last().unwrap();
+    assert_eq!(last[0], (today - 1) * DAY);
+    assert_eq!(last[1].as_f64(), Some(share));
+    assert_eq!(body["segments"][0]["by"], "recorder");
+    assert_eq!(
+        body["segments"].as_array().unwrap().last().unwrap()["by"],
+        "venue"
+    );
+    assert_eq!(
+        (&body["availableFrom"], &body["older"]),
+        (&json!((today - 41) * DAY), &Value::Null)
+    );
+    h.stop().await;
+    recorder.stop().await;
 }
 
 /// Rows of the table, by market.

@@ -40,7 +40,7 @@ use ferris_market_data_backend::{
     },
     hyperliquid_stats::{self, HyperliquidStats},
     impact, liquidation_history,
-    market_history::{self, MarketHistory, Settlements},
+    market_history::{self, MarketHistory, Ratios, Settlements},
     mempool_space::{self, MempoolSpaceService},
     options::{self, OptionsConfig, OptionsService},
     realtime::RealtimeService,
@@ -146,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
         sources::is_off,
     )
     .context("failed to start the market history")?;
+    let ratios = Ratios::start(&market_history, past.idle("binance"));
     let settlements = Settlements::start(&market_history).await;
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let dex_pools = DexPoolsService::from_env(registry.clone())
@@ -306,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
     state.shutdown_websockets().await;
     census.stop().await;
     past.stop().await;
+    ratios.stop().await;
     breadth.stop().await;
     closes.stop().await;
     settlements.stop().await;
