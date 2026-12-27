@@ -135,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
-    let closes = DailyCloses::start(&recorder, &registry, sources::is_off);
+    let closes = DailyCloses::start(&recorder, &registry, sources::is_off).await;
     let breadth = Breadth::start(&registry, &closes);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let market_history = MarketHistory::new(

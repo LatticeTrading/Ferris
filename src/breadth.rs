@@ -20,7 +20,7 @@ use crate::{
     exchanges::{registry::ExchangeRegistry, traits::MarketDataExchange},
     models::{AssetClass, FetchMarketsParams, UnifiedMarketType},
     proxy_cache::now_ms,
-    recorder::{is_dollar, read::Point, Job, Market, Recorder, StoreError, DAY},
+    recorder::{is_dollar, read::Point, store::Keep, Job, Market, Recorder, StoreError, DAY},
 };
 
 pub const EXCHANGES: [&str; 3] = ["binance", "bybit", "hyperliquid"];
@@ -106,6 +106,7 @@ async fn ask(exchange: &dyn MarketDataExchange, closes: &DailyCloses) -> anyhow:
     let ids: Vec<u32> = coins.iter().map(|market| market.id).collect();
     let store = recorder.store(true)?;
     store.create(SCHEMA).await?;
+    store.keep("breadth_market", Keep::Whole).await?;
     store
         .write(move |db| {
             let mut insert = db.prepare("INSERT OR IGNORE INTO breadth_market VALUES (?1)")?;

@@ -169,11 +169,16 @@ impl DailyCloses {
     /// `is_off` says which exchanges the operator switched off:
     /// [`crate::sources::is_off`]. Fetches only where this process has to do
     /// [`Job::Closes`].
-    pub fn start(
+    pub async fn start(
         recorder: &Recorder,
         registry: &ExchangeRegistry,
         is_off: fn(&str) -> bool,
     ) -> Self {
+        if recorder.runs(Job::Closes) {
+            if let Err(error) = recorder.keep_closes().await {
+                tracing::error!(%error, "no backup of the daily closes");
+            }
+        }
         let mut lanes = BTreeMap::new();
         let mut tasks = Vec::new();
         for exchange in registry.ids().into_iter().filter_map(|id| registry.get(id)) {

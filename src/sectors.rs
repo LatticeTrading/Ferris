@@ -111,12 +111,13 @@ impl RefreshError for ExchangeError {
     }
 }
 
-/// Every active market of the exchange's default catalog, and Binance's COIN-M
-/// contracts, which are a catalog of their own.
+/// Every active market of the exchange's default catalog. Binance's COIN-M
+/// contracts and spot markets are catalogs of their own; Ferris loads them at
+/// its start as well.
 async fn load(exchange: Arc<dyn MarketDataExchange>) -> Result<Sectors, ExchangeError> {
     let mut selections = vec![json!({})];
     if exchange.id() == "binance" {
-        selections.push(json!({"category": "inverse"}));
+        selections.extend([json!({"category": "inverse"}), json!({"category": "spot"})]);
     }
     let mut markets = Vec::new();
     for params in selections {
