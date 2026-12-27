@@ -18,6 +18,7 @@ use crate::{
 
 use super::scope_error;
 
+mod book;
 pub(in crate::exchanges::ccxt) mod rest;
 pub(in crate::exchanges::ccxt) mod statistics;
 pub(in crate::exchanges::ccxt) mod stream;

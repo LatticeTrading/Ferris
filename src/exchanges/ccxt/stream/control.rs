@@ -46,6 +46,9 @@ pub(in crate::exchanges::ccxt) fn stock_unsubscribe_except_liquidations(
 
 pub(in crate::exchanges::ccxt) enum LiveEvent {
     Data(Value),
+    /// A book the provider keeps itself has changed, by unified symbol: see
+    /// `LiveProvider::kept_book`.
+    Book(String),
     Unsubscribed(String),
 }
 
