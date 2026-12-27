@@ -2101,9 +2101,9 @@ What is dated: US economic releases, the Fed's meetings, networks' upgrades, vot
 
 | Source | Gives | Read every |
 | --- | --- | --- |
-| Bureau of Labor Statistics | CPI, jobs report, PPI; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
+| Bureau of Labor Statistics | CPI, jobs report, PPI since five years ago; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
 | Bureau of Economic Analysis | GDP, personal income and PCE prices | 6 h |
-| Federal Reserve Board | decisions, minutes, press conferences, speeches | 6 h |
+| Federal Reserve Board | decisions, minutes and press conferences since five years ago, speeches | 6 h |
 | Forkcast, Snapshot | Ethereum's upgrades; votes on 21 protocols | 6 h, 10 min |
 | Ethereum, through PublicNode | mints and burns of USDC and USDT from $50M an hour | 60 s |
 
