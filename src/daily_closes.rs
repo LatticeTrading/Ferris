@@ -45,10 +45,14 @@ pub fn closed_until(now: i64) -> i64 {
     (now - FINAL_AFTER).div_euclid(DAY) * DAY
 }
 
-/// Time between two requests: five a second, and no more than a fifth of what
-/// the exchange allows.
-fn pace(exchange: &str) -> Duration {
+/// Time after a request for `rows` candles until the next: five a second, and
+/// no more than a fifth of what the exchange allows.
+fn pace(exchange: &str, rows: usize) -> Duration {
     Duration::from_millis(match exchange {
+        // 2,400 weight a minute. A request costs 1, 2 from 100 candles on and 5
+        // from 500 on.
+        "binance" if rows >= 500 => 625,
+        "binance" if rows >= 100 => 250,
         // 30 candle requests a minute.
         "bitfinex" => 10_000,
         // 60 requests a minute.
@@ -88,6 +92,17 @@ fn request(market: &Identity) -> (&str, Value) {
         _ => (&market.market_id, json!({})),
     }
 }
+
+/// Where new wants go.
+#[derive(Clone, Copy)]
+enum Place {
+    First,
+    Queue,
+    Last,
+}
+
+/// The rank of the first want behind all others.
+const LAST: i64 = 1_000_000;
 
 struct Want {
     days: i64,
@@ -215,12 +230,22 @@ impl DailyCloses {
         market_ids: impl IntoIterator<Item = &'a str>,
         days: i64,
     ) {
-        self.enqueue(exchange, market_ids, days, false);
+        self.enqueue(exchange, market_ids, days, Place::Queue);
+    }
+
+    /// The same for what nobody waits for: behind all others.
+    pub fn want_last<'a>(
+        &self,
+        exchange: &str,
+        market_ids: impl IntoIterator<Item = &'a str>,
+        days: i64,
+    ) {
+        self.enqueue(exchange, market_ids, days, Place::Last);
     }
 
     /// The same for one market somebody is looking at: before all others.
     pub fn want_first(&self, exchange: &str, market_id: &str, days: i64) {
-        self.enqueue(exchange, [market_id], days, true);
+        self.enqueue(exchange, [market_id], days, Place::First);
     }
 
     fn enqueue<'a>(
@@ -228,7 +253,7 @@ impl DailyCloses {
         exchange: &str,
         market_ids: impl IntoIterator<Item = &'a str>,
         days: i64,
-        first: bool,
+        place: Place,
     ) {
         let Some(lane) = self.inner.lanes.get(exchange) else {
             return;
@@ -238,12 +263,14 @@ impl DailyCloses {
         }
         let now = now_ms() as i64;
         let mut queue = lane.queue.lock();
-        for (place, market_id) in (0..).zip(market_ids) {
-            let rank = if first {
-                queue.first -= 1;
-                queue.first
-            } else {
-                place
+        for (at, market_id) in (0..).zip(market_ids) {
+            let rank = match place {
+                Place::First => {
+                    queue.first -= 1;
+                    queue.first
+                }
+                Place::Queue => at,
+                Place::Last => LAST + at,
             };
             match queue.wants.get_mut(market_id) {
                 Some(want) => {
@@ -443,7 +470,7 @@ impl Fetcher {
     /// Waits until a request for `rows` candles may go out.
     async fn turn(&mut self, rows: usize) -> Result<(), Failure> {
         tokio::time::sleep_until(self.next_at).await;
-        self.next_at = Instant::now() + pace(self.exchange.id());
+        self.next_at = Instant::now() + pace(self.exchange.id(), rows);
         if self.exchange.id() != "hyperliquid" {
             return Ok(());
         }

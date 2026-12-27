@@ -52,6 +52,7 @@ mod writer;
 
 pub(crate) use block::six_digits;
 pub use figures::{DepthFigures, ExchangeState, Figures, MarketFigures, DEPTH_MIN_OI_USD, WINDOWS};
+pub(crate) use market::is_dollar;
 pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use routes::router;
 pub(crate) use routes::RouteError;

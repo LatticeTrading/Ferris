@@ -3,6 +3,7 @@
 
 use super::{Deps, Provider, SeriesError};
 
+mod breadth;
 mod cftc;
 mod coinbase;
 mod coingecko;
@@ -37,6 +38,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
         Box::new(coinbase::Coinbase::new(deps)?),
         Box::new(explore21::Explore21::new(deps)?),
         Box::new(recorder::Recorded::new(deps)),
+        Box::new(breadth::Breadth::new(deps)),
         Box::new(mempool::Mempool::new(deps)),
         Box::new(hyperliquid::Hyperliquid::new(deps)),
         Box::new(treasury::Treasury::new(deps)?),
