@@ -97,8 +97,15 @@ pub struct Setup {
 
 impl Setup {
     pub fn new() -> Self {
-        let settings = ["COINGECKO_BASE_URL", "TREASURY_BASE_URL"]
-            .map(|name| (name.to_string(), NOWHERE.to_string()));
+        let settings = [
+            "CFTC_BASE_URL",
+            "COINGECKO_BASE_URL",
+            "FEDERALRESERVE_BASE_URL",
+            "FISCALDATA_BASE_URL",
+            "NEWYORKFED_BASE_URL",
+            "TREASURY_BASE_URL",
+        ]
+        .map(|name| (name.to_string(), NOWHERE.to_string()));
         Self {
             config: SeriesConfig {
                 settings: HashMap::from(settings),
