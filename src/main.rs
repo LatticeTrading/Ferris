@@ -142,7 +142,6 @@ async fn main() -> anyhow::Result<()> {
         &config,
         ccxt.clone(),
         registry.clone(),
-        state.market_stats().clone(),
         recorder.clone(),
         sources::is_off,
     )

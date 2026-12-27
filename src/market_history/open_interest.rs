@@ -65,6 +65,7 @@ pub(super) fn feed(market: &Market, step: i64) -> Option<Feed> {
         step,
         page: rows * step,
         late: 0,
+        runs: false,
         fetch,
         read: |values| *values,
     };
@@ -80,6 +81,7 @@ pub(super) fn feed(market: &Market, step: i64) -> Option<Feed> {
         "extended" => Feed {
             step: if step == DAY { DAY } else { HOUR },
             page: 960 * if step == DAY { DAY } else { HOUR },
+            runs: true,
             ..feed(0, extended)
         },
         "bitfinex" => bitfinex::feed(|row| values(row[1], None)),

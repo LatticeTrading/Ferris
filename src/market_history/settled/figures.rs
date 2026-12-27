@@ -52,8 +52,9 @@ fn is_after_gap(rows: &[Settled], place: usize) -> bool {
         .filter(|row| row.is_sampled)
         .filter_map(|row| row.interval)
         .max();
-    let longest = every.map_or(DAY, |every| every + every / 2);
-    row.time - before.time > longest + SAME
+    // One missing sample is a gap. What an exchange settled may come late.
+    let longest = every.map_or(DAY + SAME, |every| every + every / 2);
+    row.time - before.time > longest
 }
 
 #[derive(Debug, Clone, PartialEq)]
