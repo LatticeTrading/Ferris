@@ -55,8 +55,8 @@ impl HackerNews {
         })
     }
 
-    /// The newest stories up to `until`. Without the flags "ether" would find
-    /// "Ethernet".
+    /// The newest stories up to `until`. Without the flags a word also finds
+    /// longer ones that begin with it, and similar ones.
     fn page(&self, word: &str, until: Option<i64>) -> reqwest::Url {
         let mut url = self.base.clone();
         if let Ok(mut path) = url.path_segments_mut() {

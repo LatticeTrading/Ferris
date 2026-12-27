@@ -6,10 +6,10 @@ use super::{Deps, Provider, SeriesError};
 mod defillama;
 mod fear_greed;
 mod hacker_news;
-mod wikimedia;
 mod mempool;
 mod recorder;
 mod treasury;
+mod wikimedia;
 
 /// Their order is the order of the app's list.
 pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
