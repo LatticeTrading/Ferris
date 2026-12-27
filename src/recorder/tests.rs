@@ -348,6 +348,8 @@ impl Stats<'_> {
                 base: self.base.into(),
                 quote: self.quote.into(),
                 market_type: UnifiedMarketType::Perp,
+                asset_class: None,
+                expiry: None,
                 active: true,
                 min_order_size: None,
                 tick_size: None,
