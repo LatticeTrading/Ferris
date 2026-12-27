@@ -7,12 +7,12 @@ use crate::{
     config::Config,
     exchanges::{
         ccxt::{
-            convert::{json_string, IdentityParts},
+            convert::{json_bool, json_string, IdentityParts, TradingMetadata},
             venue::{CatalogScope, Venue},
         },
         traits::ExchangeError,
     },
-    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 use super::scope_error;
@@ -96,9 +96,9 @@ pub(in crate::exchanges::ccxt) fn asset_class(
     _market: &Market,
     info: &JsonValue,
 ) -> Option<AssetClass> {
-    match json_string(info, "category")?.as_str() {
-        "Crypto" | "L1" | "L2" | "Infra" => Some(AssetClass::Crypto),
-        "RWA" => match json_string(info, "subCategory")?.as_str() {
+    match asset_kind(info)? {
+        Kind::Crypto => Some(AssetClass::Crypto),
+        Kind::RealWorld => match json_string(info, "subCategory")?.as_str() {
             "Equity" => Some(AssetClass::Stock),
             "Commodity" => Some(AssetClass::Commodity),
             "FX" => Some(AssetClass::Fx),
@@ -106,6 +106,18 @@ pub(in crate::exchanges::ccxt) fn asset_class(
             "ETF/Index" => fund_or_index(info),
             _ => None,
         },
+    }
+}
+
+enum Kind {
+    Crypto,
+    RealWorld,
+}
+
+fn asset_kind(info: &JsonValue) -> Option<Kind> {
+    match json_string(info, "category")?.as_str() {
+        "Crypto" | "L1" | "L2" | "Infra" => Some(Kind::Crypto),
+        "RWA" => Some(Kind::RealWorld),
         _ => None,
     }
 }
@@ -158,8 +170,38 @@ pub(in crate::exchanges::ccxt) fn rest_core(
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, catalog_ttl, configure, data_default, market_types, raw_symbol,
-    trading_metadata, PREWARM, RATE_LIMIT_PAUSES,
+    catalog_default, catalog_ttl, configure, data_default, market_types, raw_symbol, PREWARM,
+    RATE_LIMIT_PAUSES,
 };
+
+/// <https://docs.extended.exchange/trading/trading-fees-and-rebates>, read on
+/// 2026-12-27. Stock still has the rates before that.
+pub(in crate::exchanges::ccxt) fn trading_metadata(
+    market: &Market,
+    info: &JsonValue,
+) -> TradingMetadata {
+    let taker = if market.spot {
+        Some(5.5)
+    } else {
+        match asset_kind(info) {
+            Some(Kind::Crypto) => Some(3.5),
+            Some(Kind::RealWorld) => Some(1.5),
+            None => None,
+        }
+    };
+    // Market makers fill every order there, also one that rested.
+    let maker = if json_bool(info, "isRfq") == Some(true) {
+        taker
+    } else {
+        taker.map(|_| 0.0)
+    };
+    TradingMetadata {
+        fees: Fees {
+            taker_bps: taker,
+            maker_bps: maker,
+        },
+        ..super::defaults::trading_metadata(market, info)
+    }
+}
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

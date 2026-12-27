@@ -46,9 +46,12 @@ pub(in crate::exchanges::ccxt) fn ohlcv_max(_market: &CatalogMarket) -> usize {
     1_000
 }
 
+/// Levels a side of an option's book.
+pub(in crate::exchanges::ccxt) const OPTION_LEVELS: u64 = 25;
+
 pub(in crate::exchanges::ccxt) fn book_max(market: &CatalogMarket) -> u64 {
     if market.market.market_type == UnifiedMarketType::Option {
-        25
+        OPTION_LEVELS
     } else {
         10_000
     }
