@@ -60,6 +60,13 @@ pub(crate) enum RouteError {
     Validation(String),
     #[error("Exchange '{0}' is not supported")]
     InvalidExchange(String),
+    #[error("{0}")]
+    BadSymbol(String),
+    /// Neither the exchange nor the recorder will ever have it.
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0} is switched off on this server")]
+    SourceOff(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -69,6 +76,9 @@ impl IntoResponse for RouteError {
         let (status, code) = match &self {
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             Self::InvalidExchange(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EXCHANGE"),
+            Self::BadSymbol(_) => (StatusCode::BAD_REQUEST, "BAD_SYMBOL"),
+            Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE"),
+            Self::SourceOff(_) => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::Store(StoreError::Off | StoreError::Stopped) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "RECORDER_OFF")
             }

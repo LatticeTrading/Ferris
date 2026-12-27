@@ -17,12 +17,17 @@ use ferris_market_data_backend::{
         variational::VariationalExchange,
     },
     fear_greed::{self, FearGreedService},
-    hyperliquid::{self, budget::Limits},
-    impact,
+    hyperliquid::{
+        self,
+        budget::Limits,
+        network::{self, NetworkConfig, NetworkService},
+    },
+    impact, liquidation_history,
     market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    series::{self, SeriesConfig, SeriesService},
     sources, us_close,
     web::{self, AppState},
 };
@@ -101,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;
+    liquidation_history::start(&recorder, &ccxt, &realtime, &config);
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
@@ -125,6 +131,23 @@ async fn main() -> anyhow::Result<()> {
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
+    let series = SeriesService::new(series::Deps {
+        config: SeriesConfig::from_env()?,
+        defillama: defillama.clone(),
+        fear_greed: fear_greed.clone(),
+        mempool_space: mempool_space.clone(),
+        recorder: recorder.clone(),
+        registry: registry.clone(),
+    })
+    .context("failed to start the series")?;
+
+    let network = NetworkService::new(
+        NetworkConfig::new(&config.hyperliquid_base_url),
+        hyperliquid::budget().clone(),
+        defillama.clone(),
+    )
+    .context("failed to start Hyperliquid's own figures")?;
+    network::record::start(&recorder, &network);
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -140,10 +163,16 @@ async fn main() -> anyhow::Result<()> {
         .merge(impact::router(registry))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
+        .merge(network::router(network))
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(series::router(series))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
+        .merge(liquidation_history::router(
+            recorder.clone(),
+            exchanges.clone(),
+        ))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
         // compresses towards browsers, but the way to it, and clients that go

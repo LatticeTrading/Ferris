@@ -1,0 +1,16 @@
+{
+ "data": [
+  {
+   "record_date": "2022-04-15",
+   "account_type": "Treasury General Account (TGA)",
+   "open_today_bal": "602292",
+   "close_today_bal": "578473"
+  },
+  {
+   "record_date": "2021-10-01",
+   "account_type": "Treasury General Account (TGA)",
+   "open_today_bal": "215160",
+   "close_today_bal": "132452"
+  }
+ ]
+}

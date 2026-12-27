@@ -69,6 +69,10 @@ fn too_little_a_gap_and_a_late_exchange_have_no_sum() {
     assert_eq!((late.paid[0], late.percentile), (None, None));
     assert_eq!(late.last_rate, 0.01);
     assert_eq!(summary(&[], T), None);
+    // The hour after recording began.
+    let one = summary(&[sample(T, 0.01)], T).unwrap();
+    assert_eq!((one.first, one.last, one.paid), (T, T, [None; 3]));
+    assert_eq!(one.interval, Some(HOUR));
 }
 
 #[test]

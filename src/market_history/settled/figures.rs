@@ -92,8 +92,9 @@ pub(super) fn summary(rows: &[Settled], now: i64) -> Option<Summary> {
         let first = rows.partition_point(|row| !inside(row.time, window));
         // The window begins within the time the first payment in it was for.
         let covers = first > whole_from || {
-            let for_first = rows.get(first + 1).and(interval(rows, first + 1));
-            let for_first = for_first.or(rows[first].interval).unwrap_or(HOUR);
+            // The first one's own is not known: it was for as long as the next.
+            let next = (first + 1 < rows.len()).then(|| interval(rows, first + 1));
+            let for_first = next.flatten().or(rows[first].interval).unwrap_or(HOUR);
             rows[first].time - for_first <= last.time - window + SAME
         };
         let is_known = first >= whole_from && covers && !is_late;

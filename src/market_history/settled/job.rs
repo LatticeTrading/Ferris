@@ -28,7 +28,8 @@ use crate::{
     models::{FetchMarketStatsParams, MarketStatsFieldName, MarketStatsValue, UnifiedMarketType},
     proxy_cache::now_ms,
     recorder::{
-        read::Span, six_digits, Field, Job, Recorder, Store, StoreError, DAY, HOUR, MINUTE,
+        read::Span, six_digits, store::Keep, Field, Job, Recorder, Store, StoreError, DAY, HOUR,
+        MINUTE,
     },
 };
 
@@ -127,6 +128,14 @@ impl Settlements {
 pub(super) async fn open(recorder: &Recorder) -> Result<Store, StoreError> {
     let store = recorder.store(true)?;
     store.create(SCHEMA).await?;
+    // A restore asks the exchanges for their own again. What was sampled comes
+    // back as it was, with the intervals of that time.
+    let daily = Keep::Daily {
+        column: "time",
+        unit: 1,
+    };
+    store.keep("funding_settled", daily).await?;
+    store.keep("funding_sampled", Keep::Whole).await?;
     Ok(store)
 }
 

@@ -1,0 +1,45 @@
+{
+  "generatedAt": "2026-12-27T07:17:16.909Z",
+  "count": 7,
+  "upgrades": [
+    {
+      "id": "shapella",
+      "name": "Shapella Upgrade",
+      "status": "Live",
+      "tagline": "Enabling staking withdrawals and completing the transition to proof-of-stake.",
+      "activationDateLabel": "Apr 12, 2023",
+      "externalLink": "https://eips.ethereum.org/EIPS/eip-7568"
+    },
+    {
+      "id": "fusaka",
+      "name": "Fusaka Upgrade",
+      "status": "Live",
+      "tagline": "PeerDAS enables nodes to specialize in storing data subsets, increasing capacity for Layer 2 networks.",
+      "activationDateLabel": "Dec 3, 2025",
+      "activationDetails": {
+        "blockNumber": 23935694,
+        "epochNumber": 411392,
+        "slotNumber": 13164544
+      },
+      "url": "/upgrade/fusaka"
+    },
+    {
+      "id": "glamsterdam",
+      "name": "Glamsterdam Upgrade",
+      "status": "Upcoming",
+      "tagline": "ePBS (EIP-7732) and Block-Level Access Lists (EIP-7928)",
+      "activationDateLabel": "Jan 26, 2027",
+      "projectedActivation": "2027-01-26",
+      "url": "/upgrade/glamsterdam"
+    },
+    {
+      "id": "hegota",
+      "name": "Hegotá Upgrade",
+      "status": "Planning",
+      "tagline": "Rescoping underway: FOCIL out, Frame Tx sole headliner",
+      "activationDateLabel": "2027",
+      "projectedActivation": "2027-06-16",
+      "url": "/upgrade/hegota"
+    }
+  ]
+}

@@ -8,7 +8,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{
-    offer::Offer, open_interest, premium, HistoryError, Market, MarketHistory, Upstream, Values,
+    liquidations, offer::Offer, open_interest, premium, HistoryError, Market, MarketHistory,
+    Upstream, Values,
 };
 use crate::{
     models::HistoryMetric,
@@ -115,6 +116,8 @@ pub(super) struct Series {
     pub available_from: Option<i64>,
     pub fetched_at: i64,
     pub stale: bool,
+    /// Whether some values may be too small.
+    pub partial: bool,
 }
 
 pub(super) fn floor(time: i64, step: i64) -> i64 {
@@ -255,6 +258,9 @@ impl MarketHistory {
         wanted: Wanted,
     ) -> Result<Series, HistoryError> {
         match wanted.step {
+            Some(step) if wanted.metric == HistoryMetric::Liquidations => {
+                liquidations::series(&self.inner.recorder, market, step, &wanted).await
+            }
             Some(step) => self.buckets(market, offer, step, &wanted).await,
             None => self.settlements(market, offer, &wanted).await,
         }
@@ -288,6 +294,7 @@ impl MarketHistory {
             available_from: None,
             fetched_at: wanted.now,
             stale: false,
+            partial: false,
         };
         let mut points = BTreeMap::new();
 
