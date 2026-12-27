@@ -273,7 +273,9 @@ fn the_table_of_coins_answers_where_a_venue_is_silent() {
     for venue in [Venue::Aster, Venue::Lighter, Venue::Apex, Venue::Bitfinex] {
         assert_eq!(class(venue, "BTC", |_| ()), Some(Crypto), "{venue:?}");
         assert_eq!(class(venue, "1000PEPE", |_| ()), Some(Crypto), "{venue:?}");
-        for unknown in ["STX", "CVX", "TSLA", "SPX"] {
+        let stock = Some(crate::models::AssetClass::Stock);
+        assert_eq!(class(venue, "TSLA", |_| ()), stock, "{venue:?}");
+        for unknown in ["STX", "CVX", "NOSUCH"] {
             assert_eq!(class(venue, unknown, |_| ()), None, "{venue:?} {unknown}");
         }
     }

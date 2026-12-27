@@ -643,9 +643,17 @@ fn unified(m: &Market, listed: bool) -> Result<UnifiedMarket, ExchangeError> {
         expiry: None,
         // Its documentation names one basic tier; the API has no rates.
         fees: listed.then_some(Fees::bps(4.5, 1.5)),
-        asset_class: match m.category {
-            Some(label) => labelled_class(label),
-            None => crate::coins::class_of("txflow", &id, &m.base),
+        asset_class: {
+            let known = || crate::coins::class_of("txflow", &id, &m.base, UnifiedMarketType::Perp);
+            match m.category.map(labelled_class) {
+                // Its indexes include funds, which every other venue files as
+                // the stocks they are traded as.
+                Some(Some(AssetClass::Index)) if known() == Some(AssetClass::Stock) => {
+                    Some(AssetClass::Stock)
+                }
+                Some(class) => class,
+                None => known(),
+            }
         },
         // D5: halted-but-listed stays active; only delisting deactivates.
         active: !m.delisted,
@@ -1346,9 +1354,18 @@ pub(crate) mod tests {
         let class = |c: &Catalog, id: u64| unified(&c.by_id[&id], true).unwrap().asset_class;
         assert_eq!(class(&with, 59), Some(AssetClass::Stock));
         assert_eq!(class(&with, 1), Some(AssetClass::Crypto));
-        // Without its tags the table knows BTC, and no stock.
+        // Without its tags the tables know them.
         assert_eq!(class(&without, 1), Some(AssetClass::Crypto));
-        assert_eq!(class(&without, 59), None);
+        assert_eq!(class(&without, 59), Some(AssetClass::Stock));
+        let mut fund = Market {
+            base: "SPY".into(),
+            category: Some("index"),
+            ..btc()
+        };
+        let class = |m: &Market| unified(m, true).unwrap().asset_class;
+        assert_eq!(class(&fund), Some(AssetClass::Stock));
+        fund.base = "SP500".into();
+        assert_eq!(class(&fund), Some(AssetClass::Index));
         for tag in ["Stocks", "Indices", "Commodities", "FX", "Pre-IPO", "Meme"] {
             let (label, _) = tag_label(tag).unwrap();
             assert!(labelled_class(label).is_some(), "{tag}");
