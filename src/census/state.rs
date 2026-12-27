@@ -303,9 +303,9 @@ impl VenueState {
     }
 
     pub fn is_stale(&self, now: i64) -> bool {
-        let has_old_marks = !self.markets.is_empty()
-            && (self.marks_at).is_none_or(|at| now - at > MARKS_STALE_AFTER + self.lag);
-        has_old_marks || now - self.fetched_at().unwrap_or(self.since) >= STALE_AFTER
+        let marks_age = now - self.marks_at.unwrap_or(self.since);
+        let age = now - self.fetched_at().unwrap_or(self.since);
+        marks_age > MARKS_STALE_AFTER + self.lag || age >= STALE_AFTER
     }
 
     /// A market's figures of `at`.
