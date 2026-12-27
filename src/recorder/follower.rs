@@ -13,6 +13,7 @@ use super::{
     log,
     market::Markets,
     store::{open_read_only, StoreError, DATABASE},
+    unusual::Scanner,
     Engine, DAY,
 };
 
@@ -23,6 +24,7 @@ pub(super) struct Follower {
     books: Option<Connection>,
     live: Arc<RwLock<Live>>,
     figures: watch::Sender<Option<Arc<Figures>>>,
+    scanner: Scanner,
     /// How far each day's log has been read.
     read: HashMap<i64, u64>,
 }
@@ -43,6 +45,7 @@ impl Follower {
             folder,
             live,
             figures,
+            scanner: Scanner::default(),
             read: HashMap::new(),
         };
         follower.follow()?;
@@ -85,7 +88,7 @@ impl Follower {
 
     fn work_out_figures(&mut self, now: i64) -> Result<(), StoreError> {
         let books = self.books.as_ref().unwrap_or(&self.conn);
-        let mut figures = figures(&self.live, &self.conn, books, now)?;
+        let mut figures = figures(&self.live, &self.conn, books, &mut self.scanner, now)?;
         figures.database_bytes = super::database_bytes(&self.folder);
         self.figures.send_replace(Some(Arc::new(figures)));
         Ok(())

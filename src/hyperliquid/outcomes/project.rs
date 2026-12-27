@@ -70,6 +70,8 @@ pub struct Market {
     pub title: String,
     /// The coin, as [`coins::of`] calls it.
     pub asset: Option<String>,
+    /// The perpetual it settles on, by Hyperliquid's own name: `xyz:GOLD`.
+    pub perp: Option<String>,
     pub level: Option<f64>,
     pub low: Option<f64>,
     pub high: Option<f64>,
@@ -430,6 +432,7 @@ impl Subject {
             kind: self.kind,
             title: self.title,
             asset: self.perp.as_deref().map(coin),
+            perp: self.perp,
             level: self.level,
             low: self.bounds.map(|(low, _)| low),
             high: self.bounds.map(|(_, high)| high),

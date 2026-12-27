@@ -160,7 +160,7 @@ async fn the_fed_decision_comes_first_and_its_chances_add_up() {
         json!({
             "id": "q816", "group": "rates", "type": "decision",
             "title": "Federal Open Market Committee January 2027 rate decision",
-            "asset": null, "level": null, "low": null, "high": null, "impliedPrice": null,
+            "asset": null, "perp": null, "level": null, "low": null, "high": null, "impliedPrice": null,
             "expiresAt": 1801076400000u64,
             // The mids add up to 0.993.
             "outcomes": [
@@ -251,6 +251,24 @@ async fn every_kind_of_market_on_a_price_says_what_it_is_about() {
         assert_eq!(outcome["shares"], 0.0, "{id}");
     }
     assert_eq!(market(&body, "o86915")["impliedPrice"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_market_names_the_perpetual_it_settles_on() {
+    let harness = Harness::start(|_| {}).await;
+    let body = harness.body("").await;
+    for (id, perp) in [
+        // `perp:BTC`, `perp:xyz:GOLD`
+        ("o58379", json!("BTC")),
+        ("o78485", json!("xyz:GOLD")),
+        // `underlying:BTC`, alone and as a question
+        ("o89582", json!("BTC")),
+        ("q913", json!("BTC")),
+        // The Fed's decision is on no price.
+        ("q816", Value::Null),
+    ] {
+        assert_eq!(market(&body, id).get("perp"), Some(&perp), "{id}");
+    }
 }
 
 #[tokio::test]

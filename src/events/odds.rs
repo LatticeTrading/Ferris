@@ -106,6 +106,7 @@ mod tests {
             kind: Kind::Decision,
             title: "x".into(),
             asset: None,
+            perp: None,
             level: None,
             low: None,
             high: None,
