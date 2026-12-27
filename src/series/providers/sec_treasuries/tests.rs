@@ -16,6 +16,15 @@ fn known(company: &str, date: &str) -> State {
     states.find(|state| state.date == day(date)).unwrap()
 }
 
+impl State {
+    fn on(self, date: &str) -> Self {
+        Self {
+            date: day(date),
+            ..self
+        }
+    }
+}
+
 fn state(report: Report) -> State {
     match report {
         Report::State(state) => state,
@@ -42,9 +51,16 @@ fn strategy_has_to_be_read_week_by_week() {
     let text = text(STRATEGY);
     // Known already.
     assert_eq!(strategy(&text, &known("mstr", "2026-12-20")), Report::Other);
-    // The sales of the week between would be missing.
-    let gap = strategy(&text, &known("mstr", "2026-12-06"));
-    assert!(matches!(gap, Report::Unreadable(_)), "{gap:?}");
+    assert!(!state(strategy(&text, &known("mstr", "2026-12-13"))).lacks_changes);
+    // The sales of the week between are missing. What is held is not.
+    let last = known("mstr", "2026-12-06");
+    let gap = state(strategy(&text, &last));
+    assert!(gap.lacks_changes);
+    assert_eq!(gap.btc, Some(855_000.0));
+    assert_eq!(gap.shares, last.shares.map(|shares| shares + 10_933_462.0));
+    // One that begins in a week that is counted would count it twice.
+    let twice = strategy(&text, &known("mstr", "2026-12-13").on("2026-12-16"));
+    assert!(matches!(twice, Report::Unreadable(_)), "{twice:?}");
 }
 
 #[test]
