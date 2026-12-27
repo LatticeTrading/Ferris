@@ -45,7 +45,7 @@ fn scale(value: f64, exponent: i32) -> f64 {
 
 /// The number as it reads with six significant digits: 32-bit floats carry
 /// about seven, and the rest is noise in an answer.
-pub(super) fn six_digits(value: f64) -> f64 {
+pub(crate) fn six_digits(value: f64) -> f64 {
     if !value.is_finite() {
         return value;
     }
