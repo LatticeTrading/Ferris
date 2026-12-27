@@ -223,10 +223,11 @@ impl Lighter {
             );
             Ok(true)
         };
-        let is_first = self.book.lock().watched().is_empty();
+        let was_seeding = self.book.lock().is_seeding();
         let done = tokio::task::spawn_blocking(reading).await??;
-        if is_first {
-            self.book.lock().rank();
+        let mut book = self.book.lock();
+        if book.watched().is_empty() || (was_seeding && !book.is_seeding()) {
+            book.rank();
         }
         Ok(done)
     }

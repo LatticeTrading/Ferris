@@ -181,6 +181,9 @@ pub(super) struct Book {
     /// By rank.
     watched: Vec<i64>,
     swept: Vec<i64>,
+    /// They were ranked with the whole seed. Until then each day brings larger
+    /// ones, and nobody keeps a place.
+    is_settled: bool,
     /// The watched ones whose positions arrive.
     live: HashSet<i64>,
     /// Thirty days, by address in lower case.
@@ -286,6 +289,7 @@ impl Book {
             book.has_past = memory.has_past;
             book.watched = memory.watched;
             book.swept = memory.swept;
+            book.is_settled = !book.is_seeding();
         }
         book.changed = book.shown.iter().chain(book.rows.keys()).copied().collect();
         Ok(book)
@@ -675,7 +679,9 @@ impl Book {
         }
 
         let had: HashSet<i64> = self.watched.drain(..).collect();
-        let kept = (ranked.iter().take(KEPT_TO)).filter(|id| had.contains(id));
+        let kept_to = if self.is_settled { KEPT_TO } else { WATCHED };
+        self.is_settled = !self.is_seeding();
+        let kept = (ranked.iter().take(kept_to)).filter(|id| had.contains(id));
         let mut watched: HashSet<i64> = kept.copied().collect();
         for id in &ranked {
             if watched.len() >= WATCHED {

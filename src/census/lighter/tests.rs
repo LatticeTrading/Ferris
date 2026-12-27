@@ -314,6 +314,15 @@ fn what_was_read_of_a_position_ends_with_it() {
     );
 }
 
+/// A book with the first of its three days.
+fn book_of_a_day() -> Book {
+    let mut book = book();
+    book.live(&[other(1_000, TODAY * DAY + 5)]);
+    book.file_done(TODAY - 1, Some((600, 999)));
+    assert!(book.is_seeding());
+    book
+}
+
 /// Accounts 1, 2, 3… are worth less and less; `moved` stands at a rank given.
 fn ranked(book: &mut Book, after: i64, moved: Option<(i64, i64)>) {
     for account in 1..=600 {
@@ -349,6 +358,12 @@ fn an_account_keeps_its_place_down_to_rank_250() {
     // Back at 201 it has to wait until somebody falls.
     ranked(&mut book, 1_000, Some((199, 201)));
     assert!(!book.watched().contains(&199));
+
+    // While the seed runs the places go by rank alone.
+    let mut seeding = book_of_a_day();
+    ranked(&mut seeding, 1_000, None);
+    ranked(&mut seeding, 1_000, Some((199, 201)));
+    assert!(!seeding.watched().contains(&199) && seeding.watched().contains(&201));
 
     // Below 500 nobody asks for a liquidation price.
     let given = book.take_changed();
