@@ -148,6 +148,11 @@ fn total(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
         .map(|sum| digits(sum, 9))
 }
 
+/// `None` if one of them is not known: the others would pass for all.
+fn whole_total(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    values.sum::<Option<f64>>().map(|sum| digits(sum, 9))
+}
+
 impl Expiry {
     /// `contracts` are those of one expiry, sorted.
     fn of(contracts: &[Contract], now: u64) -> Self {
@@ -204,7 +209,7 @@ impl Expiry {
             max_pain: math::max_pain(&open),
             call_open_interest: side(true),
             put_open_interest: side(false),
-            volume24h: total(contracts.iter().map(|c| c.volume)),
+            volume24h: whole_total(contracts.iter().map(|c| c.volume)),
         }
     }
 }

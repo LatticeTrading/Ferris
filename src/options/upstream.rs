@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,12 +15,14 @@ use serde::{
 };
 
 use super::{OptionsConfig, OptionsError};
-use crate::proxy_cache;
+use crate::proxy_cache::{self, Snapshot};
 
 /// Deribit's USDC options are 1.6 MB, the most of all replies.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// How long nobody asks after a refusal that names no time.
 const REFUSED_PAUSE: Duration = Duration::from_secs(60);
+/// How long an address is shut out at the least after a 403: Bybit's ban.
+const BANNED_PAUSE: Duration = Duration::from_secs(600);
 /// How soon a list is read again for a name it did not have.
 const LIST_AGAIN: Duration = Duration::from_secs(300);
 
@@ -29,6 +32,7 @@ pub(super) struct Upstream {
     /// For messages.
     venue: &'static str,
     client: reqwest::Client,
+    patience: Duration,
     base_url: String,
     /// The venue refuses until then. Binance bans an address that goes on, and
     /// the exchange itself is read from the same one.
@@ -52,6 +56,7 @@ impl Upstream {
         Ok(Self {
             venue,
             client,
+            patience: config.patience,
             base_url: base_url.trim_end_matches('/').into(),
             refused_until: Mutex::default(),
         })
@@ -64,13 +69,41 @@ impl Upstream {
         }
     }
 
-    /// The venue counts too many requests.
+    /// The venue counts too many requests. One that was under way does not
+    /// shorten what an earlier refusal asked for.
     pub fn refused(&self, retry_after: Option<Duration>) -> OptionsError {
-        let pause = retry_after.unwrap_or(REFUSED_PAUSE);
-        *self.refused_until.lock() = Some(Instant::now() + pause);
+        let now = Instant::now();
+        let until = now + retry_after.unwrap_or(REFUSED_PAUSE);
+        let mut refused_until = self.refused_until.lock();
+        let until = refused_until.map_or(until, |earlier| earlier.max(until));
+        *refused_until = Some(until);
         OptionsError::RateLimited {
             venue: self.venue,
-            retry_after: Some(pause),
+            retry_after: Some(until - now),
+        }
+    }
+
+    /// `read` of `slot`, for an answer that can do without. When it takes too
+    /// long the last value counts, if there is one, and the read goes on for
+    /// whoever asks next.
+    pub async fn soon<T>(
+        &self,
+        slot: &Slot<T>,
+        max_stale: Duration,
+        read: impl Future<Output = Result<Snapshot<T>, OptionsError>>,
+    ) -> Result<Snapshot<T>, OptionsError> {
+        match tokio::time::timeout(self.patience, read).await {
+            Ok(value) => value,
+            Err(_) => match slot.last(max_stale) {
+                Some(value) => Ok(Snapshot {
+                    stale: true,
+                    ..value
+                }),
+                None => Err(OptionsError::UpstreamRequest {
+                    venue: self.venue,
+                    why: "no answer yet".into(),
+                }),
+            },
         }
     }
 
@@ -95,17 +128,24 @@ impl Upstream {
         let request = self.client.get(url).query(query);
         let mut response = request.send().await.map_err(failed)?;
         let status = response.status();
-        // Binance's 418 is the ban that follows on its 429.
-        if matches!(
-            status,
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::IM_A_TEAPOT
-        ) {
+        // Binance's 418 is the ban that follows on its 429, a 403 that of
+        // Bybit, which lasts for ten minutes without requests.
+        let is_banned = status == StatusCode::FORBIDDEN;
+        if is_banned
+            || matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::IM_A_TEAPOT
+            )
+        {
             let retry_after = response
                 .headers()
                 .get(header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok()?.trim().parse().ok())
                 .map(Duration::from_secs);
-            return Err(self.refused(retry_after));
+            return Err(self.refused(match is_banned {
+                true => retry_after.max(Some(BANNED_PAUSE)),
+                false => retry_after,
+            }));
         }
         if !status.is_success() {
             return Err(OptionsError::UpstreamStatus {

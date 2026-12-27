@@ -101,6 +101,9 @@ pub struct OptionsConfig {
     /// Wait after a failed refresh before the same thing is tried again.
     pub failure_backoff: Duration,
     pub request_timeout: Duration,
+    /// How long an answer waits for a part it can do without. The part is read
+    /// on behind it.
+    pub patience: Duration,
     /// Venues the operator switched off (`SOURCES_OFF`).
     pub off: Vec<Venue>,
 }
@@ -116,6 +119,8 @@ impl Default for OptionsConfig {
             list_ttl: Duration::from_secs(3_600),
             failure_backoff: Duration::from_secs(30),
             request_timeout: Duration::from_secs(20),
+            // The app gives up after 15.
+            patience: Duration::from_secs(5),
             off: Vec::new(),
         }
     }
