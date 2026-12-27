@@ -3,6 +3,7 @@
 
 use super::{Deps, Provider, SeriesError};
 
+mod coinmetrics;
 mod defillama;
 mod fear_greed;
 
@@ -11,5 +12,6 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
     Ok(vec![
         Box::new(fear_greed::FearGreed::new(deps)),
         Box::new(defillama::DefiLlama::new(deps)),
+        Box::new(coinmetrics::CoinMetrics::new(deps)?),
     ])
 }

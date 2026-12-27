@@ -97,7 +97,8 @@ pub struct Setup {
 
 impl Setup {
     pub fn new() -> Self {
-        let settings = ["COINGECKO_BASE_URL"].map(|name| (name.to_string(), NOWHERE.to_string()));
+        let settings = ["COINGECKO_BASE_URL", "COINMETRICS_BASE_URL"]
+            .map(|name| (name.to_string(), NOWHERE.to_string()));
         Self {
             config: SeriesConfig {
                 settings: HashMap::from(settings),
@@ -149,6 +150,13 @@ impl Setup {
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Harness { base, task }
     }
+}
+
+/// `setup` with the real sources that a setting names.
+pub async fn live(mut setup: Setup) -> Harness {
+    setup.config.settings.clear();
+    setup.config.request_timeout = Duration::from_secs(20);
+    setup.start().await
 }
 
 /// The routes of `/v1/series`, and DefiLlama's.
