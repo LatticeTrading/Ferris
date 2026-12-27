@@ -164,15 +164,15 @@ pub struct Reading {
 /// `[timestampMs, value]`, the layout the TVL history uses.
 type Point = (u64, u8);
 
-struct Index {
+pub(crate) struct Index {
     /// Oldest first, one per day, unique timestamps.
-    readings: Vec<Reading>,
+    pub readings: Vec<Reading>,
     /// When upstream said the next value would be published, ms since epoch.
     next_update_at: Option<u64>,
 }
 
 impl Index {
-    fn latest(&self) -> &Reading {
+    pub fn latest(&self) -> &Reading {
         self.readings.last().expect("index is never empty")
     }
 
@@ -328,7 +328,7 @@ impl FearGreedService {
     }
 
     /// Returns the cached index, refreshing it when due.
-    async fn index(&self) -> Result<Snapshot<Index>, FearGreedError> {
+    pub(crate) async fn index(&self) -> Result<Snapshot<Index>, FearGreedError> {
         let inner = &self.inner;
         let policy = Policy {
             source: "Fear & Greed",

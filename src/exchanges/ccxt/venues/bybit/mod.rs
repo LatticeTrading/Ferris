@@ -142,23 +142,40 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
     market: &Market,
     info: &JsonValue,
 ) -> TradingMetadata {
-    let defaults = super::defaults::trading_metadata(market, info);
+    // The exchange's list has no rates, and stock fills in old ones. All pages
+    // were read on 2026-12-27.
+    let kind = json_string(info, "symbolType");
+    let fees = if market.option {
+        // <https://www.bybit.com/en/fee/options> is a share of the underlying's
+        // price, not of the trade's value.
+        Fees::default()
+    } else if !market.contract {
+        // <https://www.bybit.com/en/fee/spot>
+        match kind.as_deref() {
+            None if FIAT.contains(&market.quote.as_str()) => Fees::bps(20.0, 15.0),
+            None => Fees::bps(10.0, 10.0),
+            Some("adventure" | "xstocks") => Fees::bps(20.0, 20.0),
+            Some(_) => Fees::default(),
+        }
+    } else {
+        // <https://www.bybit.com/en/fee/futures>. `/v5/market/fee-group-info`
+        // files these four under "TradFi", also before they are listed.
+        match kind.as_deref() {
+            Some("stock" | "ETF" | "commodity" | "forex") => Fees::bps(2.75, 0.0),
+            _ if json_bool(info, "isPreListing") == Some(true) => Fees::bps(10.0, 4.0),
+            Some("innovation") => Fees::bps(11.0, 4.0),
+            None => Fees::bps(5.5, 2.0),
+            Some(_) => Fees::default(),
+        }
+    };
     TradingMetadata {
-        // The exchange's list has no rates, and stock fills in old ones.
-        fees: if market.option {
-            Fees::default()
-        } else if !market.contract {
-            defaults.fees
-        } else if json_bool(info, "isPreListing") == Some(true) {
-            Fees::bps(10.0, 4.0)
-        } else if json_string(info, "symbolType").as_deref() == Some("innovation") {
-            Fees::bps(11.0, 4.0)
-        } else {
-            Fees::bps(5.5, 2.0)
-        },
-        ..defaults
+        fees,
+        ..super::defaults::trading_metadata(market, info)
     }
 }
+
+/// Government currencies that spot markets are quoted in.
+const FIAT: [&str; 6] = ["AED", "BRL", "EUR", "PLN", "TRY", "USD"];
 
 /// Bybit's refusals (10006) are short: in production the calls sent right after
 /// one succeeded. A blocked address gets HTTP 403, which is not repeated.

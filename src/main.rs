@@ -23,6 +23,7 @@ use ferris_market_data_backend::{
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, books::Books, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    series::{self, SeriesConfig, SeriesService},
     sources, us_close,
     web::{self, AppState},
 };
@@ -128,6 +129,15 @@ async fn main() -> anyhow::Result<()> {
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
+    let series = SeriesService::new(series::Deps {
+        config: SeriesConfig::from_env()?,
+        defillama: defillama.clone(),
+        fear_greed: fear_greed.clone(),
+        mempool_space: mempool_space.clone(),
+        recorder: recorder.clone(),
+        registry: registry.clone(),
+    })
+    .context("failed to start the series")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -146,6 +156,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(series::router(series))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare

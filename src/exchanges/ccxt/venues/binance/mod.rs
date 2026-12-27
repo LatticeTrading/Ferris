@@ -10,12 +10,12 @@ use crate::{
     exchanges::{
         ccxt::{
             catalog::CatalogMarket,
-            convert::{json_string, IdentityParts},
+            convert::{json_string, IdentityParts, TradingMetadata},
             venue::CatalogScope,
         },
         traits::ExchangeError,
     },
-    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -181,8 +181,61 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_ttl, category, display_quote, raw_symbol, trading_metadata, RATE_LIMIT_PAUSES,
+    catalog_ttl, category, display_quote, raw_symbol, RATE_LIMIT_PAUSES,
 };
+
+/// The exchange's list has no rates, and stock fills in old ones. All pages
+/// were read on 2026-12-27.
+pub(in crate::exchanges::ccxt) fn trading_metadata(
+    market: &Market,
+    info: &JsonValue,
+) -> TradingMetadata {
+    let quote = market.quote.as_str();
+    let real_world =
+        json_string(info, "contractType").is_some_and(|kind| kind == "TRADIFI_PERPETUAL");
+    TradingMetadata {
+        fees: if market.option {
+            // <https://www.binance.com/en/fee/optionsTrading> is a share of the
+            // underlying's price, not of the trade's value.
+            Fees::default()
+        } else if !market.contract {
+            spot_fees(&market.base, quote)
+        } else if market.inverse == Some(true) {
+            // <https://www.binance.com/en/support/announcement/detail/f4433fc2964b4c92998132f433edff7c>
+            Fees::bps(5.0, 2.0)
+        } else if real_world || (market.swap && matches!(quote, "USDC" | "USD1" | "U")) {
+            // Promotions "until further notice", which end by announcement.
+            // Stocks, commodities and currencies; from 2026-12-30 08:00 UTC the
+            // second, with the same rates for this tier:
+            // <https://www.binance.com/en/support/announcement/detail/e3424d3a781841eb8b507bc694c0ca3a>
+            // <https://www.binance.com/en/support/announcement/detail/fef6bd2449a542c8978de7a490b84d7d>
+            // USDC, USD1 and U:
+            // <https://www.binance.com/en/support/announcement/detail/03180947641b414ebcb9a6c407fe80e2>
+            // <https://www.binance.com/en/support/announcement/detail/623b1a7037a0471c9be319738d479a6b>
+            // <https://www.binance.com/en/support/announcement/detail/2d6508a405454beb8ebbb9e0f1a695fe>
+            Fees::bps(4.0, 0.0)
+        } else {
+            // <https://www.binance.com/en/support/faq/detail/360033544231>
+            Fees::bps(5.0, 2.0)
+        },
+        ..super::defaults::trading_metadata(market, info)
+    }
+}
+
+/// <https://www.binance.com/en/fee/trading>. The exceptions are promotions of
+/// single pairs (<https://www.binance.com/en/fee/tradingPromote>), which change
+/// often: unknown where they are common and the pair's own was not found.
+fn spot_fees(base: &str, quote: &str) -> Fees {
+    match (base, quote) {
+        // USDC and U, FDUSD being on the page above:
+        // <https://www.binance.com/en/support/announcement/detail/8341d41a9d7d4361babd25b65e96b945>
+        // <https://www.binance.com/en/support/announcement/detail/54de0a1147d04cf382707002a30901fd>
+        ("USDC" | "FDUSD" | "U", "USDT") | ("U", "USDC") => Fees::bps(0.0, 0.0),
+        ("USD1", _) | (_, "U" | "USD1" | "FDUSD") => Fees::default(),
+        (_, "USDC") => Fees::bps(9.5, 10.0),
+        _ => Fees::bps(10.0, 10.0),
+    }
+}
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;
 pub(in crate::exchanges::ccxt) const PREWARM: &[CatalogScope] = &[
