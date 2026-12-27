@@ -107,11 +107,16 @@ impl MarketHistory {
         let Some(venue) = Venue::from_public_id(exchange) else {
             return self.native_market(exchange, market_id).await;
         };
-        let snapshot = self
-            .inner
-            .ccxt
-            .catalog_of(venue, product, category.as_deref())
-            .await?;
+        let ccxt = &self.inner.ccxt;
+        let mut snapshot = ccxt.catalog_of(venue, product, category.as_deref()).await?;
+        let is_contract = matches!(product, UnifiedMarketType::Perp | UnifiedMarketType::Future);
+        if venue == Venue::Binance
+            && is_contract
+            && snapshot.catalog.resolve(market_id, &Value::Null).is_err()
+        {
+            // Its ids do not say which of its two futures exchanges they are of.
+            snapshot = ccxt.catalog_of(venue, product, Some("inverse")).await?;
+        }
         let found = snapshot.catalog.resolve(market_id, &Value::Null)?;
         let identity = found.market.identity.as_ref();
         let identity = identity

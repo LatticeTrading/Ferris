@@ -279,7 +279,9 @@ impl MarketHistory {
         }
         // Buckets that start before `until`.
         let end = floor(wanted.until - 1, step) + step;
-        let mut from = end - wanted.limit as i64 * step;
+        let is_newest = end > wanted.now;
+        // The running bucket has no value yet where only snapshots are taken.
+        let mut from = end - (wanted.limit as i64 + i64::from(is_newest)) * step;
         let mut series = Series {
             points: Vec::new(),
             older: None,
@@ -347,7 +349,6 @@ impl MarketHistory {
             .map(|(time, (values, by))| Point { time, values, by })
             .collect();
         let first = series.points.first().map(|point| point.time);
-        let is_newest = end > wanted.now;
         let silence = NOTHING_OLDER.max(10 * step);
         // A silence of the recorder's own is only a gap.
         let records_older = since.is_some_and(|since| since < first.unwrap_or(end));
@@ -360,6 +361,10 @@ impl MarketHistory {
         series.older = (!covered && !ends_here).then(|| first.unwrap_or(from));
         if ends_here && !covered {
             series.available_from = first.or(series.available_from);
+        }
+        if series.points.len() > wanted.limit {
+            series.points.remove(0);
+            series.older = series.points.first().map(|point| point.time);
         }
         Ok(series)
     }

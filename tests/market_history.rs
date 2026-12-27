@@ -189,6 +189,27 @@ async fn binance_markets() -> Json<Value> {
     }]}))
 }
 
+/// COIN-M: a catalog of its own, and rates like those of USD-M.
+async fn binance_inverse_markets() -> Json<Value> {
+    Json(json!({"symbols": [{
+        "symbol": "BTCUSD_PERP", "pair": "BTCUSD",
+        "contractType": "PERPETUAL", "contractStatus": "TRADING", "contractSize": 100,
+        "baseAsset": "BTC", "quoteAsset": "USD", "marginAsset": "BTC",
+        "onboardDate": 1_597_042_800_000_i64, "pricePrecision": 1, "quantityPrecision": 0,
+        "filters": [
+            {"filterType": "PRICE_FILTER", "minPrice": "0.1", "maxPrice": "1000000", "tickSize": "0.1"},
+            {"filterType": "LOT_SIZE", "minQty": "1", "maxQty": "10000", "stepSize": "1"}
+        ]
+    }]}))
+}
+
+async fn binance_inverse_funding(Query(query): Asked) -> Json<Value> {
+    assert_eq!(query["symbol"], "BTCUSD_PERP");
+    let end = time(&query, "endTime").div_euclid(8 * HOUR) * 8 * HOUR;
+    let row = |at| json!({"symbol": "BTCUSD_PERP", "fundingTime": at, "fundingRate": "0.0001"});
+    Json(json!([row(end - 8 * HOUR), row(end)]))
+}
+
 async fn binance_open_interest(State(mock): State<Mock>, Query(query): Asked) -> Response {
     if let Some(refused) = mock.note("openInterestHist", &query) {
         return refused;
@@ -247,6 +268,8 @@ impl Harness {
             .route("/v5/market/index-price-kline", get(bybit_index))
             .route("/variational", get(variational))
             .route("/fapi/v1/exchangeInfo", get(binance_markets))
+            .route("/dapi/v1/exchangeInfo", get(binance_inverse_markets))
+            .route("/dapi/v1/fundingRate", get(binance_inverse_funding))
             .route("/futures/data/openInterestHist", get(binance_open_interest))
             .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -361,6 +384,13 @@ async fn bybit_open_interest_goes_back_to_its_first_day_without_a_gap() {
     let newest = first["points"].as_array().unwrap().last().unwrap();
     let today = now().div_euclid(DAY) * DAY;
     assert_eq!(*newest, json!([today - DAY, contracts(today) as i64, null]));
+
+    let one = [("interval", "1d"), ("limit", "1")];
+    let one = h.history(BYBIT_BTC, "openInterest", &one).await;
+    assert_eq!(
+        (&one["points"], &one["older"]),
+        (&json!([newest]), &newest[0])
+    );
 
     let mut all = times(&first);
     let mut older = first["older"].as_i64();
@@ -733,4 +763,27 @@ async fn an_exchange_without_settled_rates_answers_what_was_recorded_at_them() {
     assert_eq!(body["older"], Value::Null);
     h.stop().await;
     recorder.stop().await;
+}
+
+#[tokio::test]
+async fn a_coin_margined_market_of_binance_is_found_and_has_no_open_interest_of_its_own() {
+    const BTC: &str = r#"["binance","perp",null,null,"BTCUSD_PERP"]"#;
+    let h = Harness::start().await;
+    let body = h.history(BTC, "funding", &[("limit", "1")]).await;
+    assert_eq!(
+        body["points"][0].as_array().unwrap()[1..3],
+        [json!(0.01), json!(28_800_000)]
+    );
+    let query = [
+        ("exchange", "binance"),
+        ("marketId", BTC),
+        ("metric", "openInterest"),
+        ("interval", "1h"),
+    ];
+    let (status, body) = h.ask(&query).await;
+    assert_eq!(
+        (status.as_u16(), &body["code"]),
+        (503, &json!("RECORDER_OFF"))
+    );
+    h.stop().await;
 }
