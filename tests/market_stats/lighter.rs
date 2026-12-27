@@ -337,7 +337,7 @@ async fn lighter_rest_and_live_watch_cover_distinct_fields_on_one_url() {
         btc["fields"]["volume24h"]["value"]["quoteVolume"],
         5000000.0
     );
-    // WS OI is one-sided USDC notional; publish the venue's two-sided value.
+    // WS OI is one-sided USDC notional and is published as it is.
     let interest = &btc["fields"]["openInterest"];
     assert_eq!(interest["state"], "available");
     assert_eq!(interest["reason"], Value::Null);
@@ -345,7 +345,7 @@ async fn lighter_rest_and_live_watch_cover_distinct_fields_on_one_url() {
     assert_eq!(interest["exchangeTimestamp"], Value::Null);
     assert_eq!(
         interest["value"],
-        json!({"openInterestAmount":null,"openInterestValue":246.0})
+        json!({"openInterestAmount":null,"openInterestValue":123.0})
     );
     // Distinct rows carry distinct funding.
     let doge = row(&all["markets"], &id(99));
@@ -530,7 +530,7 @@ async fn lighter_live_invalid_scalars_clear_only_themselves() {
     assert_eq!(btc["fields"]["volume24h"]["state"], "available");
     assert_eq!(
         btc["fields"]["openInterest"]["value"],
-        json!({"openInterestAmount":null,"openInterestValue":246.0})
+        json!({"openInterestAmount":null,"openInterestValue":123.0})
     );
     // A second row in the same frame is unaffected.
     let doge = row(&all["markets"], &id(99));
@@ -545,7 +545,7 @@ async fn lighter_live_invalid_scalars_clear_only_themselves() {
 }
 
 #[tokio::test]
-async fn lighter_oi_only_frame_reports_two_sided_notional_without_a_mark() {
+async fn lighter_oi_only_frame_reports_one_sided_notional_without_a_mark() {
     let (mock, base, stop, task) = server().await;
     *mock.frames.write().await = vec![json!({
         "type":"update/market_stats", "channel":"market_stats:all",
@@ -565,7 +565,7 @@ async fn lighter_oi_only_frame_reports_two_sided_notional_without_a_mark() {
         StatusCode::OK,
     )
     .await;
-    for (market_id, expected) in [(86, 236446426.0), (99, 0.0)] {
+    for (market_id, expected) in [(86, 118223213.0), (99, 0.0)] {
         let interest = &row(&all["markets"], &id(market_id))["fields"]["openInterest"];
         assert_eq!(interest["state"], "available");
         assert_eq!(

@@ -712,7 +712,7 @@ Omitted/null/empty params canonicalize to `{"category":"linear"}`. Use `category
 {"exchange":"bybit","fields":["funding","markPrice","indexPrice","lastPrice","volume24h","openInterest"],"params":{"category":"linear"}}
 ```
 
-Stock bulk `fetchTickers` supplies observations; stock `parseOpenInterest` preserves product-specific OI meanings. Option tickers are collected by catalog base-coin groups rather than per viewer. Catalog loads/pagination remain stock-owned. HTTP and Ferris WS share acquisition per category.
+Stock bulk `fetchTickers` supplies observations; stock `parseOpenInterest` preserves product-specific OI meanings. For perpetuals and futures it is given the ticker's `singleOpenInterest`: Bybit's `openInterest` counts both sides. A ticker without the single count has no open interest. Option tickers have only `openInterest`, which counts one side. Option tickers are collected by catalog base-coin groups rather than per viewer. Catalog loads/pagination remain stock-owned. HTTP and Ferris WS share acquisition per category.
 
 Funding preserves native `fundingRate` as an exact `decimalFraction` `estimate`. Valid ticker `fundingIntervalHour` wins over instrument `fundingInterval` minutes; absence allows metadata fallback, explicit invalidity leaves intervals/equivalents null, and a valid conflict records `funding-interval-mismatch`. No universal eight-hour interval is assumed. Native `nextFundingTime` drives `funding-payment-passed` expiry without relabeling the estimate settled or expiring sibling prices. Last-settled funding and history are unsupported.
 
@@ -726,7 +726,7 @@ Stock `fetchTickers` polls `orderBookDetails` for last price and rolling volume.
 
 Funding uses exact percentage-valued strings with a one-hour basis: `rateUnit: percent`, `rateIntervalMs: 3600000`, `paymentIntervalMs: 3600000`. `current_funding_rate` is an estimate; `funding_rate` is distinct settled funding. A qualified `funding_timestamp` belongs only to settled `paymentTimestamp`, not to every field's exchange time. Thus `-0.0003` means `-0.0003%`, not `-0.03%`.
 
-Lighter open interest is **two-sided** (outstanding longs + shorts), matching the venue UI. `openInterestValue` is `2 × market_stats.open_interest` in USDC; the WS API field is one-sided notional. `openInterestAmount` stays null: Ferris does not divide by mark or mix in REST `orderBookDetails.open_interest`, which is one-sided base coins. For example, WS `118223213` yields `{"openInterestAmount":null,"openInterestValue":236446426}`. Do not double the returned value again.
+Lighter open interest is `market_stats.open_interest` in USDC, which counts one side. Lighter's own site and REST `open_interest_usd` show longs plus shorts, twice as much. `openInterestAmount` stays null: Ferris does not divide by mark or mix in REST `orderBookDetails.open_interest`, which is one side in base coins. For example, WS `118223213` yields `{"openInterestAmount":null,"openInterestValue":118223213}`.
 
 REST polling cannot freshen silent live funding/mark/index/OI observations. Each field expires after 90 seconds from its own receipt. Missing OI keys leave its prior observation untouched; null clears it as missing, invalid/nonfinite/negative values clear it as invalid, and zero remains available. Spot OI is `notApplicable`.
 
@@ -766,7 +766,7 @@ Stock `fetchTickers` adds last price and numeric rolling volume. Perpetual/spot 
 
 Use with `/v1/fetchOHLCV`. Trade candles only: `1m`, `5m`, `15m`, `30m`, `1h`, `3h`, `4h`, `6h`, `12h`, `1d`/`1D`, `1w`/`7D`, `2w`/`14D`, `1M`. No inverse, dated futures, options, funding-currency markets, or mark/index/premium candles. REST books use aggregated `P0`, maximum 250 levels; live books share 100 levels with a 25-level default display. Book time and nonce are absent, not fabricated from receipt time.
 
-Statistics share bulk `fetchTickers` and `fetchOpenInterests`; funding/mark use the stock funding parser on the same status response. Spot exposes last/base volume; perpetuals additionally expose current-period funding, mark, and contract-count OI. Funding is an eight-hour decimal fraction (`currentUnclassified`), not next-period accrued funding or last-settled funding. Index price is unsupported because CCXT's field is actually a derivative-book midpoint. Quote volume and OI notional are null. Metadata uses significant-digit price precision (no fixed tick), stock contract size one, and native settlement identity (`USTF0`, unified `USDT`); active means present in current config, not independently verified trading status.
+Statistics share bulk `fetchTickers` and `fetchOpenInterests`; funding/mark use the stock funding parser on the same status response. Spot exposes last/base volume; perpetuals additionally expose current-period funding, mark, and OI in base units (contract size one). Funding is an eight-hour decimal fraction (`currentUnclassified`), not next-period accrued funding or last-settled funding. Index price is unsupported because CCXT's field is actually a derivative-book midpoint. Quote volume and OI notional are null. Metadata uses significant-digit price precision (no fixed tick), stock contract size one, and native settlement identity (`USTF0`, unified `USDT`); active means present in current config, not independently verified trading status.
 
 Native unsubscribe keeps unrelated feeds connected when safe. Reused channel IDs or failed/timed-out control cause a shared reconnect; clients must accept continuity errors and fresh snapshots. Stock top-25 checksum validation remains enabled, but no full-depth sequence guarantee is claimed. [Detailed support, upstream decisions, official references, and verification](docs/bitfinex.md).
 
@@ -784,7 +784,7 @@ Use with `/v1/fetchOHLCV`. REST trades and candles cap at 500 rows. Both apply `
 {"exchange":"nado","fields":["funding","markPrice","indexPrice","lastPrice","volume24h","openInterest"]}
 ```
 
-Use with `/v1/fetchMarketStats`, or add `"op":"subscribe","channel":"marketstats"` for `/v1/ws`. Each shared poll makes **two bulk calls**, not per-market calls: stock `fetchTickers` supplies last/volume, and `fetchFundingRates` supplies the contracts rows, including mark/index and **bulk open interest** from retained `info`. No duplicate `fetchOpenInterests` request is needed. OI is native `open_interest` amount plus `open_interest_usd` USD notional; no price multiplication or USDT0 relabeling. The upstream default `edge=true` aggregates volume/OI across chains. Funding is a decimal-fraction **24-hour rate with hourly settlement**, `currentUnclassified`, with the next change timestamp normalized to milliseconds; it is not a settled rate. Last-settled funding is unsupported. Bulk rows have no exchange timestamp: freshness uses receipt time, with shared 30-second polling and 90-second expiry. Spot funding/mark/index/OI are not applicable.
+Use with `/v1/fetchMarketStats`, or add `"op":"subscribe","channel":"marketstats"` for `/v1/ws`. Each shared poll makes **two bulk calls**, not per-market calls: stock `fetchTickers` supplies last/volume, and `fetchFundingRates` supplies the contracts rows, including mark/index and **bulk open interest** from retained `info`. No duplicate `fetchOpenInterests` request is needed. OI is half of native `open_interest` and of `open_interest_usd`, which count both sides; no price multiplication or USDT0 relabeling. The upstream default `edge=true` aggregates volume/OI across chains. Funding is a decimal-fraction **24-hour rate with hourly settlement**, `currentUnclassified`, with the next change timestamp normalized to milliseconds; it is not a settled rate. Last-settled funding is unsupported. Bulk rows have no exchange timestamp: freshness uses receipt time, with shared 30-second polling and 90-second expiry. Spot funding/mark/index/OI are not applicable.
 
 **Realtime limitations:**
 
@@ -816,7 +816,7 @@ The existing `Controlled` outer driver retains stock-owned parsing and synchroni
 {"exchange":"kucoin","fields":["funding","markPrice","indexPrice","lastPrice","volume24h","openInterest"],"params":{}}
 ```
 
-Use with `/v1/fetchMarketStats`. Each shared acquisition issues two ticker calls (spot `fetchTickers` + contract `fetchTickers`), one bulk `fetchFundingRates`, and one bulk `fetchOpenInterests`. Funding is the UTA `nextFundingRate` as a decimal-fraction `estimate` with the native `currentGranularity` interval and `fundingTime` as the next payment time. Open interest is the native `openInterest` contract/lot count (the multiplier is not applied), amount only. Contract volume is stock's `volumeOf24h`/`turnoverOf24h`; spot volume is `vol`/`volValue`. Prices preserve stock’s unified timestamp when supplied (spot bulk carries the aggregate time); freshness uses receipt time. Last-settled funding and funding history are unsupported. Contract acquisition cannot separate linear/inverse/dated rows, so a linear/inverse statistics scope includes every contract product in the loaded catalog.
+Use with `/v1/fetchMarketStats`. Each shared acquisition issues two ticker calls (spot `fetchTickers` + contract `fetchTickers`), one bulk `fetchFundingRates`, and one bulk `fetchOpenInterests`. Funding is the UTA `nextFundingRate` as a decimal-fraction `estimate` with the native `currentGranularity` interval and `fundingTime` as the next payment time. Open interest is the native `openInterest` lot count times the lot's multiplier: an amount in coins for linear contracts, a value in USD for inverse ones. Contract volume is stock's `volumeOf24h`/`turnoverOf24h`; spot volume is `vol`/`volValue`. Prices preserve stock’s unified timestamp when supplied (spot bulk carries the aggregate time); freshness uses receipt time. Last-settled funding and funding history are unsupported. Contract acquisition cannot separate linear/inverse/dated rows, so a linear/inverse statistics scope includes every contract product in the loaded catalog.
 
 Config: `KUCOIN_REST_BASE_URL` (spot REST and UTA paths), `KUCOIN_FUTURES_REST_BASE_URL`, `KUCOIN_WS_URL`, `KUCOIN_FUTURES_WS_URL`. Verification: deterministic `tests/kucoin.rs` exercises the pinned stock methods over loopback HTTP/WS: catalog/aliases, REST trades/books/candles, scalar provenance, unsupported bounds, bulk call shapes, and live trades/candles/books over the negotiated URL with stock unsubscribe. Tests also cover native futures payloads on a separate negotiated endpoint, token renewal/cleanup, fresh reconnect books, JSON heartbeats, inverse/dated metadata, and cancellation during bullet negotiation. This is not a public-network or load qualification. See [KuCoin decisions and limitations](docs/kucoin.md).
 
@@ -840,7 +840,7 @@ Use that request with `/v1/fetchOHLCV`. Symbols also resolve as `BTC`, `BTC-USDT
 
 Use this with `/v1/fetchMarketStats`, or add `"op":"subscribe","channel":"marketstats"` for `/v1/ws`. One bulk `fetchTickers` call supplies all six fields, including **bulk open interest**, with no per-market fanout. Statistics use shared 30-second polling and 90-second freshness, not hundreds of per-symbol ticker subscriptions. Non-catalog ticker rows are ignored. Last-settled funding and funding history are not exposed.
 
-Funding preserves `fundingRate` as an hourly decimal fraction, `currentUnclassified` (not the separate `predictedFundingRate`, and not settled). The [venue's Funding Fee documentation](https://api-docs.omni.apex.exchange/) declares hourly payments and a multiplicative rate. Complete ISO-8601 `nextFundingTime` values are parsed; time-only values remain unknown. OI is base-asset quantity with null notional; volume carries base and quote amounts. Bulk ticker exchange timestamps are absent, so freshness uses receipt time.
+Funding preserves `fundingRate` as an hourly decimal fraction, `currentUnclassified` (not the separate `predictedFundingRate`, and not settled). The [venue's Funding Fee documentation](https://api-docs.omni.apex.exchange/) declares hourly payments and a multiplicative rate. Complete ISO-8601 `nextFundingTime` values are parsed; time-only values remain unknown. OI is half of native `openInterest`, which counts both sides: a base-asset quantity with null notional; volume carries base and quote amounts. Bulk ticker exchange timestamps are absent, so freshness uses receipt time.
 
 Verification: public Apex HTTP snapshots and mixed live trades/books/candles/statistics passed, including statistics snapshot→delta delivery. A subsequent public unsubscribe/re-add check kept sibling feeds live without continuity errors. Deterministic `tests/apex.rs` and `tests/apex/` cover shared depths, finite bursts, reconnects, native feed retirement, acknowledgment races/failures/timeouts, pre-ack snapshots, aliases, limits, and bulk request counts. This is not a long-duration or load qualification. Detailed findings and integration decisions: [docs/pending exchange/apex.md](docs/pending%20exchange/apex.md).
 
@@ -869,7 +869,7 @@ Each field is `{state,value,reason,exchangeTimestamp,receivedTimestamp,source}`.
 `equivalents` use decimal-string arithmetic and simple linear scaling. Missing/invalid intervals or arithmetic overflow leave equivalents null without discarding the exact native rate, including zero. Positive means longs pay shorts. Do not treat an equivalent interval as a separate funding event or compound the annualized value.
 - Prices are `{amount,baseAsset,quoteAsset}`; quote is not necessarily settlement. Never replace index with midpoint or last price.
 - Spot funding/last-settled funding/OI/mark/index are `notApplicable`; supported spot last/volume follow capabilities. Expiry futures/options have no funding. Implemented inactive observations are `unavailable` / `inactive-market`.
-- Last-settled funding is supported only for Lighter perpetuals. Aster OI has no stock method; Lighter OI is two-sided USDC notional. Other implemented metric units are listed below. Runtime outages do not change capabilities.
+- Last-settled funding is supported only for Lighter perpetuals. Aster OI has no stock method; Lighter OI is a USDC value. Other implemented metric units are listed below. Runtime outages do not change capabilities.
 - Bulk sources poll every 30 seconds per exchange/acquisition scope; selected Binance OI has shared per-market demand. The catalog they are listed by reloads behind the poll that finds it expired, so a listing or delisting shows up one poll later (on Hyperliquid with the values). While that reload fails, `sourceFailures` names `{exchange}:ccxt:loadMarkets` and `enumerationComplete` is false. Cache reads never manufacture receipts. Failures immediately stale retained values; independent 90-second expiry also runs during pending requests. Aster/Bybit estimates additionally expire at their advertised payment boundary. Explicit invalid values cannot be resurrected by later failures.
 - HTTP requests renew a 90-second demand lease; WS subscriptions hold persistent reference-counted demand. Idle workers stop. A viewer who returns within the poll interval gets the current observation. Later, for up to 15 minutes, a new one is awaited for one second; if the source is slower, the last observation is served with its own receipt timestamps and `stale` fields, and the new one follows with the next request or delta. Capabilities disclose these limits and receipt-time freshness.
 
@@ -895,24 +895,52 @@ The original integrated pass exercised `marketstats` over `/v1/ws` for all six o
 
 `fields.volume24h.value` is `{"baseVolume":12.5,"quoteVolume":812500.0}`. `fields.openInterest.value` is `{"openInterestAmount":123.5,"openInterestValue":null}`. Both member names are required, each member is a nullable finite JSON number, and zero is valid. Missing one side remains null; no usable observation means an outer unavailable/stale field, not invented zeroes. Negative/nonfinite/malformed measurements are invalid. Numeric precision follows stock values; funding/price precision remains decimal-string based. Empty, cross-metric, unknown-member and string-number objects are rejected on decoding.
 
-No Ferris currency/contract conversion or missing-side price multiplication is performed. `openInterestAmount` does **not** universally mean base coins:
+**Open interest counts every contract once**, on every exchange, whatever the exchange publishes: see [the table below](#open-interest-one-side-or-both). Linear markets fill `openInterestAmount` in coins as the market names them, inverse markets fill `openInterestValue` in USD, and the other member is null unless the exchange gives it. Lighter and Variational publish only a value in USDC. No missing side is filled in with a price. Options are the exception: their amount is contracts.
 
 | Venue/product | `baseVolume` / `quoteVolume` | `openInterestAmount` / `openInterestValue` |
 | --- | --- | --- |
 | Binance linear perpetual/future | Native base `volume` / quote `quoteVolume` | Base amount / null; selected IDs only |
 | Binance inverse perpetual/future | Native `baseVolume` / null when quote turnover is absent; not contract `volume` | Contract count / null; selected IDs only |
 | Binance option | Native contract `volume` only when explicit catalog `unit` is 1 base coin; otherwise null / quote `amount` | Contract count / USD `sumOpenInterestUsd`; selected IDs only, no contract-size conversion |
-| Bybit linear perpetual/future | Base `volume24h` / quote `turnover24h` | Base amount / null (stock parser does not preserve ticker `openInterestValue`) |
-| Bybit inverse perpetual/future | Base `turnover24h` / USD `volume24h` | null / USD value, not base quantity |
+| Bybit linear perpetual/future | Base `volume24h` / quote `turnover24h` | Base amount `singleOpenInterest` / null |
+| Bybit inverse perpetual/future | Base `turnover24h` / USD `volume24h` | null / USD value `singleOpenInterest`, not base quantity |
 | Bybit option | Base `volume24h` / quote `turnover24h` | Base amount (contract multiplier 1) / null |
-| Hyperliquid perpetual | null / quote `dayNtlVlm` | Base amount / null |
-| Extended perpetual | Base `dailyVolumeBase` / collateral `dailyVolume` | Base `openInterestBase` / collateral `openInterest` (catalog USD naming) |
+| Hyperliquid perpetual | null / quote `dayNtlVlm` | Half of base `openInterest` / null |
+| Extended perpetual | Base `dailyVolumeBase` / collateral `dailyVolume` | Half of base `openInterestBase` / half of collateral `openInterest` (catalog USD naming) |
 | Aster perpetual | Base `volume` / quote `quoteVolume` | Unsupported |
-| Lighter perpetual | Base `daily_base_token_volume` / quote `daily_quote_token_volume` | null / two-sided USDC notional (`2 ×` WS `open_interest`) |
-| Nado perpetual | Base `base_volume` / USDT0 `quote_volume` | Native `open_interest` / USD `open_interest_usd` (upstream default edge aggregate) |
+| Lighter perpetual | Base `daily_base_token_volume` / quote `daily_quote_token_volume` | null / USDC value, WS `open_interest` |
+| Nado perpetual | Base `base_volume` / USDT0 `quote_volume` | Half of base `open_interest` / half of USD `open_interest_usd` (upstream default edge aggregate) |
+| KuCoin linear perpetual/future | Native `volumeOf24h` / `turnoverOf24h` | Base amount, lots × multiplier / null |
+| KuCoin inverse perpetual/future | Native `volumeOf24h` / `turnoverOf24h` | null / USD value, lots × multiplier |
+| Apex perpetual | Base `volume24h` / quote `turnover24h` | Half of base `openInterest` / null |
+| Bitfinex perpetual | Base `VOLUME` / null | Base `OPEN_INTEREST` / null |
+| TxFlow perpetual | Unsupported | Half of base `openInterest` / null |
+| Variational perpetual/swap | null / USDC `volume_24h` | null / USDC, the larger of trader longs and shorts |
 | Supported spot products | Base / quote from the venue ticker; Hyperliquid preserves quote-only volume | Not applicable |
 
 Primary field references: [Binance OI](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest), [Binance option contracts and units](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Exchange-Information), [option volume](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/24hr-Ticker-Price-Change-Statistics), [option OI](https://developers.binance.com/legacy-docs/derivatives/options-trading/market-data/Open-Interest), [Bybit OI units](https://bybit-exchange.github.io/docs/v5/market/open-interest), [Bybit option multiplier/quantity](https://www.bybit.com/en/learn/options/bybit-options-lesson-options-parameters-introduction), [Hyperliquid contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals), [Extended market statistics](https://api.docs.extended.exchange/#get-markets). These explain venue fields; the exact pinned stock mappings and unavailable members remain part of Ferris's contract.
+
+#### Open interest: one side or both
+
+Some exchanges add longs and shorts together, which counts every contract twice. Ferris halves those. Few of them document it, so it was tested on 27 December 2026: longs equal shorts, so their sum is an even number of lots (the smallest order step) on every market, while a single count is odd on about half of them. "Even" is the number of markets with an even count of lots, of those with open interest.
+
+| Exchange | Its own figure counts | Known from | Ferris publishes |
+| --- | --- | --- | --- |
+| Binance USD-M, COIN-M | one side | even on 19 of 40 and 14 of 30 | as it is |
+| Binance options | unknown | not tested | as it is |
+| Bybit perpetuals, futures | both in `openInterest`, one in `singleOpenInterest` | [its documentation](https://bybit-exchange.github.io/docs/v5/market/tickers); the single count is even on 464 of 939 | `singleOpenInterest` |
+| Bybit options | one side | even on 319 of 670 | as it is |
+| Hyperliquid | both | even on 177 of 177 | half |
+| Aster | one side | even on 18 of 39 | as it is |
+| Lighter | one side (WS value and REST `open_interest`) | REST coins even on 102 of 213; `open_interest_usd` beside it is twice as much | as it is |
+| Extended | both | even on 231 of 284, far more than half; [CoinGecko](https://www.coingecko.com/en/exchanges/extended) says so too | half |
+| Apex | both | even on 361 of 361 | half |
+| Bitfinex | one side | even on 48 of 85, in units of 10⁻⁸ | as it is |
+| KuCoin | **unknown** | even on 460 of 722, which fits neither, and it moves by more than what is traded | as it is |
+| Nado | both | even on 77 of 77; a trade moves it by twice its size | half |
+| TxFlow | both | even on 238 of 238 | half |
+| Phoenix | one side | even on 59 of 124; never moved by more than what was traded | as it is |
+| Variational | longs and shorts apart | [its documentation](https://docs.variational.io/technical-documentation/api) | the larger of the two: one pool is the other side of every trade and holds the difference |
 
 ### 24h Price Change
 
