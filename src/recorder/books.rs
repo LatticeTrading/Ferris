@@ -9,7 +9,7 @@
 use std::{sync::Arc, time::Duration};
 
 use serde_json::json;
-use tokio::task::JoinHandle;
+use tokio::{sync::broadcast::error::RecvError, task::JoinHandle};
 
 use super::{
     compared::{main_market, MAJORS},
@@ -26,25 +26,29 @@ use crate::{
     models::{CcxtOrderBook, FetchOhlcvParams},
     orderbook::{AmountUnit, LiquidityKind},
     proxy_cache::now_ms,
+    realtime::{RealtimeChannel, RealtimeService, RealtimeTopic, RealtimeUpdate},
     sources,
 };
 
-/// Exchanges with an order book, and how many levels a side they give over
-/// REST; `None` where they send all they have.
+/// Exchanges with an order book, and how many levels a side they are asked for;
+/// `None` where they send all they have.
 const EXCHANGES: [(&str, Option<usize>); 12] = [
     ("binance", Some(1_000)),
-    ("bybit", Some(1_000)),
+    ("bybit", Some(5_000)),
     ("hyperliquid", Some(20)),
     ("aster", Some(1_000)),
     ("kucoin", Some(100)),
     ("bitfinex", Some(250)),
-    ("lighterxyz", Some(100)),
+    ("lighterxyz", Some(10_000)),
     ("extended", Some(1_000)),
     ("apex", Some(200)),
     ("nado", Some(100)),
     ("phoenix", None),
-    ("txflow", Some(20)),
+    ("txflow", Some(200)),
 ];
+/// Over REST these two end within 2 basis points of BTC's mid. Their live books
+/// reach past 1%, and begin with a whole one.
+const LIVE: [&str; 2] = ["lighterxyz", "txflow"];
 const MAJORS_EVERY: i64 = 5;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// A market whose book did not come is tried in the next minutes too.
@@ -94,7 +98,11 @@ pub struct Books {
 
 impl Books {
     /// Starts nothing unless this process does the job.
-    pub fn start(recorder: &Recorder, registry: &Arc<ExchangeRegistry>) -> Self {
+    pub fn start(
+        recorder: &Recorder,
+        registry: &Arc<ExchangeRegistry>,
+        realtime: &RealtimeService,
+    ) -> Self {
         let mut tasks = Vec::new();
         if recorder.runs(Job::Books) {
             for ((id, levels), place) in EXCHANGES.into_iter().zip(0..) {
@@ -104,6 +112,7 @@ impl Books {
                 let reader = Reader {
                     recorder: recorder.clone(),
                     exchange,
+                    live: LIVE.contains(&id).then(|| realtime.clone()),
                     levels,
                     place,
                 };
@@ -130,6 +139,7 @@ impl Books {
 struct Reader {
     recorder: Recorder,
     exchange: Arc<dyn MarketDataExchange>,
+    live: Option<RealtimeService>,
     levels: Option<usize>,
     /// Among the exchanges, so that they don't all start together.
     place: i64,
@@ -252,6 +262,9 @@ impl Reader {
         market: &Market,
         figures: Option<u8>,
     ) -> Result<CcxtOrderBook, ExchangeError> {
+        if let Some(live) = &self.live {
+            return in_time(first_live(live, market, self.levels)).await;
+        }
         let mut request = impact::book_request(handle(market), &json!({}), self.levels);
         if let Some(figures) = figures {
             request.params["nSigFigs"] = figures.into();
@@ -267,6 +280,32 @@ impl Reader {
         // request had it read again.
         tokio::time::sleep(CATALOG_PATIENCE).await;
         in_time(self.exchange.fetch_order_book(request)).await
+    }
+}
+
+/// The first book of a live feed, which ends with this unless someone watches it.
+async fn first_live(
+    live: &RealtimeService,
+    market: &Market,
+    levels: Option<usize>,
+) -> Result<CcxtOrderBook, ExchangeError> {
+    let topic = RealtimeTopic {
+        exchange: market.identity.exchange.clone(),
+        symbol: handle(market).to_string(),
+        params: json!({"amountUnit": "base", "limit": levels}),
+    };
+    let mut feed = live.subscribe(RealtimeChannel::OrderBook, topic).await?;
+    loop {
+        match feed.receiver.recv().await {
+            Ok(RealtimeUpdate::OrderBook(book)) => return Ok(Arc::unwrap_or_clone(book)),
+            Ok(RealtimeUpdate::Error(error)) => {
+                return Err(ExchangeError::UpstreamConnection(error.to_string()));
+            }
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => {
+                return Err(ExchangeError::UpstreamConnection("the feed ended".into()));
+            }
+        }
     }
 }
 

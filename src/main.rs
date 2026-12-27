@@ -103,12 +103,12 @@ async fn main() -> anyhow::Result<()> {
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
-    let state = AppState::new(registry.clone(), realtime);
+    let state = AppState::new(registry.clone(), realtime.clone());
     let off: Vec<_> = sources::off().collect();
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
-    let books = Books::start(&recorder, &registry);
+    let books = Books::start(&recorder, &registry, &realtime);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
