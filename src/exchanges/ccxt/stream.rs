@@ -123,28 +123,25 @@ pub(super) async fn prepare_live(
     let mut timeframe = None;
     let mut depth = None;
     let mut levels = usize::MAX;
+    let mut asked = levels;
     match feed_channel {
         OrderBook => {
             super::book::policy(venue, market, catalog.timestamp)
                 .validate_mode(BookAmountMode::parse(&topic.params)?)?;
             let (default, maximum, acquisition) =
                 venues::dispatch!(venue, exchange => exchange::stream::book_depth(market));
-            levels = integer(&topic.params, &["levels", "depth", "limit"])?
+            asked = integer(&topic.params, &["levels", "depth", "limit"])?
                 .map(usize::try_from)
                 .transpose()
                 .map_err(|_| ExchangeError::BadSymbol("book depth is too large".into()))?
                 .unwrap_or(default);
-            if levels == 0 {
+            if asked == 0 {
                 return Err(ExchangeError::BadSymbol(
                     "book depth must be positive".into(),
                 ));
             }
-            if levels > maximum {
-                return Err(unsupported(
-                    venue,
-                    &format!("live book depth exceeds {maximum}"),
-                ));
-            }
+            // Released copies of Lattice ask for more than some venues have.
+            levels = asked.min(maximum);
             depth = acquisition;
             venues::dispatch!(venue, exchange => exchange::stream::book_params(market, &topic.params, &mut params))?;
         }
@@ -241,7 +238,8 @@ pub(super) async fn prepare_live(
     } else {
         serde_json::to_string(&(
             &spec.key,
-            (feed_channel == OrderBook).then_some((levels, mode)),
+            // As asked for, not as served: each topic gets frames of its own.
+            (feed_channel == OrderBook).then_some((asked, mode)),
         ))
     }
     .map_err(|e| ExchangeError::Internal(e.to_string()))?;

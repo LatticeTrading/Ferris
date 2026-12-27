@@ -172,7 +172,7 @@ pub(super) fn contract(id: &str, symbol: &str, base: &str, inverse: bool) -> Val
 
 pub(super) struct Fixture {
     venue: Venue,
-    config: ProviderConfig,
+    pub(super) config: ProviderConfig,
     catalog: Arc<CatalogSnapshot>,
     provider: Provider,
     pub(super) hub: LiveHub,

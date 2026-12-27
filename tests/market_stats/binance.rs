@@ -527,7 +527,10 @@ async fn coin_margined_perpetuals_settle_every_eight_hours_unless_listed_otherwi
     let rows = serde_json::to_value(&snapshot.rows).unwrap();
     let btc = funding(&rows, "perp", "BTCUSD_PERP");
     assert_eq!(btc["value"]["paymentIntervalMs"], 28_800_000u64);
-    assert_eq!(btc["value"]["equivalents"]["annualizedPercent"], "10.9500");
+    assert_eq!(
+        btc["value"]["equivalents"]["annualizedPercent"],
+        "10.950000"
+    );
     let eth = funding(&rows, "perp", "ETHUSD_PERP");
     assert_eq!(eth["value"]["paymentIntervalMs"], 14_400_000u64);
     let dated = funding(&rows, "future", "BTCUSD_270326");
