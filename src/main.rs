@@ -7,6 +7,7 @@ use axum::{
 };
 use ferris_market_data_backend::{
     config::Config,
+    contract::{self, Contracts},
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
@@ -179,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
         .merge(impact::router(registry.clone()))
+        .merge(contract::router(Contracts::new(market_history.clone())))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
         .merge(network::router(network))

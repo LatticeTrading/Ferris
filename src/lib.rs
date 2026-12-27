@@ -1,5 +1,6 @@
 pub mod coins;
 pub mod config;
+pub mod contract;
 pub mod defillama;
 pub mod dex_pools;
 pub mod errors;

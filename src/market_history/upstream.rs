@@ -15,13 +15,13 @@ use crate::{
     config::Config,
     exchanges::{
         budget::{Budget, BINANCE_FUTURES_DATA},
-        phoenix,
+        phoenix, txflow,
     },
     hyperliquid::{self, budget::Refused},
 };
 
 /// What the body of a `200` can still say.
-pub(super) enum Verdict {
+pub(crate) enum Verdict {
     Fine,
     /// The rate limit.
     Refused,
@@ -30,7 +30,7 @@ pub(super) enum Verdict {
 
 /// Who waits for the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pace {
+pub(crate) enum Pace {
     /// Somebody: at once, or an error that says when.
     User,
     /// Nobody: in its turn, after the users'.
@@ -41,7 +41,7 @@ pub(super) enum Pace {
 
 /// Requests of one kind to one exchange, and what they may spend.
 #[derive(Clone)]
-pub(super) struct Lane {
+pub(crate) struct Lane {
     /// The exchange's name in messages.
     name: &'static str,
     budget: Arc<Budget>,
@@ -61,7 +61,7 @@ impl Lane {
 
 /// Clones share the budgets.
 #[derive(Clone)]
-pub(super) struct Upstream {
+pub(crate) struct Upstream {
     pace: Pace,
     pub client: Client,
     pub bybit_url: String,
@@ -89,8 +89,12 @@ pub(super) struct Upstream {
     pub kucoin: Lane,
     pub nado_url: String,
     pub nado: Lane,
+    pub nado_gateway_url: String,
+    pub nado_gateway: Lane,
     pub phoenix_url: String,
     pub phoenix: Lane,
+    pub txflow_url: String,
+    pub txflow: Lane,
 }
 
 impl Upstream {
@@ -145,9 +149,15 @@ impl Upstream {
             nado_url: url(&config.nado_archive_base_url),
             // A page costs up to 20 of 400 in 10 s.
             nado: Lane::new("Nado", 4, 10),
+            nado_gateway_url: url(&config.nado_gateway_base_url),
+            // 1,200 a minute, of which a question costs 2.
+            nado_gateway: Lane::new("Nado", 120, 60),
             phoenix_url: url(&phoenix::api_url()),
             // Its limit is not published; the recorder keeps to 120 a minute.
             phoenix: Lane::new("Phoenix", 24, 60),
+            txflow_url: url(&txflow::api_url()),
+            // Its limit is not published either.
+            txflow: Lane::new("TxFlow", 24, 60),
         })
     }
 

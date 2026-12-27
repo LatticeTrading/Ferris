@@ -563,7 +563,7 @@ impl MarketHistory {
         wanted: &Wanted,
     ) -> Result<Series, HistoryError> {
         let recorder = &self.inner.recorder;
-        let every = self.settles_every(market).await?;
+        let every = self.settles_every(&market.exchange, &market.id).await?;
         // The first settlement at or after `until`.
         let end = floor(wanted.until - 1, every) + every;
         let from = end - wanted.limit as i64 * every;
@@ -601,13 +601,17 @@ impl MarketHistory {
     }
 
     /// Between two settlements at present, ms, from the statistics.
-    async fn settles_every(&self, market: &Market) -> Result<i64, HistoryError> {
-        if market.exchange == "nado" {
+    pub(crate) async fn settles_every(
+        &self,
+        exchange: &str,
+        market_id: &str,
+    ) -> Result<i64, HistoryError> {
+        if exchange == "nado" {
             return Ok(HOUR);
         }
         let request = FetchMarketStatsRequest {
-            exchange: market.exchange.clone(),
-            market_ids: Some(vec![market.id.clone()]),
+            exchange: exchange.into(),
+            market_ids: Some(vec![market_id.into()]),
             fields: Some(vec![MarketStatsFieldName::Funding]),
             params: Value::Null,
         };
@@ -627,7 +631,7 @@ impl MarketHistory {
         .ok_or_else(|| {
             HistoryError::UpstreamData(format!(
                 "{} did not say how often this market settles",
-                about(&market.exchange).0
+                about(exchange).0
             ))
         })
     }

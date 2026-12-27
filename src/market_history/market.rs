@@ -1,11 +1,13 @@
 //! Finds the market a request names, with what its exchange's requests need.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use super::{HistoryError, MarketHistory};
 use crate::{
-    exchanges::ccxt::{CatalogMarket, Venue},
-    models::{FetchMarketsParams, UnifiedMarketType},
+    exchanges::ccxt::{CatalogMarket, CatalogSnapshot, Venue},
+    models::{FetchMarketsParams, UnifiedMarket, UnifiedMarketType},
     orderbook::{AmountUnit, BookPolicy},
 };
 
@@ -28,6 +30,18 @@ pub(super) struct Market {
     pub listed_at: Option<i64>,
     /// Between two settlements at present, ms, where the exchange says so.
     pub settles_every: Option<i64>,
+}
+
+/// A market's row in the catalog, and what the exchange itself said of it.
+pub(crate) struct Listing {
+    pub market: UnifiedMarket,
+    /// The exchange's own row.
+    pub info: Value,
+    pub is_inverse: bool,
+    /// As [`Market::perp`].
+    pub perp: String,
+    /// As [`Market::listed_at`].
+    pub listed_at: Option<i64>,
 }
 
 /// The product and category in one of Ferris's market ids.
@@ -96,16 +110,46 @@ fn is_perp_of(perp: &CatalogMarket, dated: &CatalogMarket) -> bool {
         && settle(perp) == settle(dated)
 }
 
+/// The row with this very id: the catalog knows markets by other names too.
+fn find<'a>(
+    snapshot: &'a CatalogSnapshot,
+    exchange: &str,
+    market_id: &str,
+) -> Result<(&'a CatalogMarket, &'a str), HistoryError> {
+    let found = snapshot.catalog.resolve(market_id, &Value::Null)?;
+    let identity = found.market.identity.as_ref();
+    let identity = identity
+        .filter(|identity| identity.market_id == market_id)
+        .ok_or_else(|| unknown(exchange, market_id))?;
+    Ok((found, &identity.exchange_market_id))
+}
+
+/// The perpetual on the same index as this market.
+fn perp_of(snapshot: &CatalogSnapshot, found: &CatalogMarket, native_id: &str) -> String {
+    let perp = match found.market.market_type {
+        UnifiedMarketType::Future => snapshot
+            .catalog
+            .entries()
+            .iter()
+            .filter(|market| is_perp_of(market, found))
+            .find_map(|market| Some(market.market.identity.as_ref()?.exchange_market_id.clone())),
+        _ => None,
+    };
+    perp.unwrap_or_else(|| native_id.into())
+}
+
 impl MarketHistory {
-    pub(super) async fn market(
+    /// The catalog that lists this market. `None` for an exchange that is not
+    /// read through CCXT.
+    async fn snapshot(
         &self,
         exchange: &str,
         market_id: &str,
-    ) -> Result<Market, HistoryError> {
+    ) -> Result<Option<(Venue, Arc<CatalogSnapshot>)>, HistoryError> {
         let (product, category) =
             parts(exchange, market_id).ok_or_else(|| unknown(exchange, market_id))?;
         let Some(venue) = Venue::from_public_id(exchange) else {
-            return self.native_market(exchange, market_id).await;
+            return Ok(None);
         };
         let ccxt = &self.inner.ccxt;
         let mut snapshot = ccxt.catalog_of(venue, product, category.as_deref()).await?;
@@ -117,32 +161,26 @@ impl MarketHistory {
             // Its ids do not say which of its two futures exchanges they are of.
             snapshot = ccxt.catalog_of(venue, product, Some("inverse")).await?;
         }
-        let found = snapshot.catalog.resolve(market_id, &Value::Null)?;
-        let identity = found.market.identity.as_ref();
-        let identity = identity
-            .filter(|identity| identity.market_id == market_id)
-            .ok_or_else(|| unknown(exchange, market_id))?;
-        let native_id = identity.exchange_market_id.clone();
-        let perp = match product {
-            UnifiedMarketType::Future => snapshot
-                .catalog
-                .entries()
-                .iter()
-                .filter(|market| is_perp_of(market, found))
-                .find_map(|market| {
-                    Some(market.market.identity.as_ref()?.exchange_market_id.clone())
-                })
-                .unwrap_or_else(|| native_id.clone()),
-            _ => native_id.clone(),
+        Ok(Some((venue, snapshot)))
+    }
+
+    pub(super) async fn market(
+        &self,
+        exchange: &str,
+        market_id: &str,
+    ) -> Result<Market, HistoryError> {
+        let Some((venue, snapshot)) = self.snapshot(exchange, market_id).await? else {
+            return self.native_market(exchange, market_id).await;
         };
+        let (found, native_id) = find(&snapshot, exchange, market_id)?;
         let info = &found.raw["info"];
         Ok(Market {
             id: market_id.into(),
             exchange: exchange.into(),
-            native_id,
+            native_id: native_id.into(),
             is_inverse: found.inverse == Some(true),
             amounts: found.amounts(venue),
-            perp,
+            perp: perp_of(&snapshot, found, native_id),
             pair: match venue {
                 Venue::Apex => info["symbol"].as_str(),
                 _ => info["pair"].as_str(),
@@ -153,8 +191,39 @@ impl MarketHistory {
         })
     }
 
-    /// Of an exchange that is not read through CCXT.
-    async fn native_market(&self, exchange: &str, market_id: &str) -> Result<Market, HistoryError> {
+    /// The market's whole row, for `GET /v1/contract`.
+    pub(crate) async fn listing(
+        &self,
+        exchange: &str,
+        market_id: &str,
+    ) -> Result<Listing, HistoryError> {
+        let Some((venue, snapshot)) = self.snapshot(exchange, market_id).await? else {
+            let (mut market, native_id) = self.native_row(exchange, market_id).await?;
+            return Ok(Listing {
+                info: market.info.native.take().unwrap_or_default(),
+                market,
+                is_inverse: false,
+                perp: native_id,
+                listed_at: None,
+            });
+        };
+        let (found, native_id) = find(&snapshot, exchange, market_id)?;
+        let info = &found.raw["info"];
+        Ok(Listing {
+            market: found.market.clone(),
+            info: info.clone(),
+            is_inverse: found.inverse == Some(true),
+            perp: perp_of(&snapshot, found, native_id),
+            listed_at: listed_at(venue, info),
+        })
+    }
+
+    /// A row, and its native id, of an exchange that is not read through CCXT.
+    async fn native_row(
+        &self,
+        exchange: &str,
+        market_id: &str,
+    ) -> Result<(UnifiedMarket, String), HistoryError> {
         let adapter = self.inner.registry.get(exchange);
         let adapter = adapter.ok_or_else(|| HistoryError::InvalidExchange(exchange.into()))?;
         let params = FetchMarketsParams {
@@ -162,16 +231,26 @@ impl MarketHistory {
             params: Value::Null,
         };
         let catalog = adapter.fetch_markets(params).await?;
-        let found = catalog.markets.into_iter().find_map(|market| {
-            let identity = market.identity.filter(|ids| ids.market_id == market_id)?;
-            Some((market.base, identity))
-        });
-        let (base, identity) = found.ok_or_else(|| unknown(exchange, market_id))?;
+        catalog
+            .markets
+            .into_iter()
+            .find_map(|market| {
+                let identity = market.identity.as_ref()?;
+                let is_it = identity.market_id == market_id;
+                let native_id = is_it.then(|| identity.exchange_market_id.clone())?;
+                Some((market, native_id))
+            })
+            .ok_or_else(|| unknown(exchange, market_id))
+    }
+
+    async fn native_market(&self, exchange: &str, market_id: &str) -> Result<Market, HistoryError> {
+        let (market, native_id) = self.native_row(exchange, market_id).await?;
+        let base = market.base;
         Ok(Market {
             id: market_id.into(),
             exchange: exchange.into(),
-            perp: identity.exchange_market_id.clone(),
-            native_id: identity.exchange_market_id,
+            perp: native_id.clone(),
+            native_id,
             is_inverse: false,
             amounts: match exchange {
                 "phoenix" => BookPolicy::base(&base, "phoenix:stats"),

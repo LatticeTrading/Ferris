@@ -137,9 +137,13 @@ type Labels = HashMap<u64, (Option<&'static str>, Vec<String>)>;
 /// `(marketTags version, labels)`.
 type LabelCache = Option<(String, Arc<Labels>)>;
 
+pub(crate) fn api_url() -> String {
+    std::env::var("TXFLOW_API_URL").unwrap_or_else(|_| API.into())
+}
+
 impl TxflowExchange {
     pub fn new() -> Result<Self, ExchangeError> {
-        let api = std::env::var("TXFLOW_API_URL").unwrap_or_else(|_| API.into());
+        let api = api_url();
         let ws = std::env::var("TXFLOW_WS_URL").ok();
         let api_ws = std::env::var("TXFLOW_API_WS_URL").ok();
         let network = std::env::var("TXFLOW_NETWORK").ok();

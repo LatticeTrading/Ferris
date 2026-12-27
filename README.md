@@ -1949,6 +1949,47 @@ Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVA
 
 `GET /v1/capabilities` lists the same for each exchange under `history`, by metric: `{state, reason, from, intervals, products}`. `from` is the earliest time of the exchange or the recorder, not of a market. `intervals` has only those that are really filled and is empty for `funding`.
 
+#### `GET /v1/contract`
+
+The terms of one market: smallest order, funding, leverage tiers with their maintenance margin, what its index is made of, the insurance fund. Query: `exchange` and `marketId`, both required, as `fetchMarkets` gives them. Kept for 10 minutes per market, for one minute when a part failed. At most three requests to the exchange per market.
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/trade/BTC", "fetchedAt": 1798368305171, "stale": false,
+  "exchange": "hyperliquid", "marketId": "[\"hyperliquid\",\"perp\",null,\"\",\"BTC\"]", "assetClass": "crypto",
+  "tickSize": 1.0, "minOrderSize": null, "contractSize": 1.0,
+  "fundingIntervalMs": 3600000, "fundingCap": 0.005, "listedAt": null, "delistsAt": null,
+  "tiers": [
+    {"from": 0.0, "to": 150000000.0, "maxLeverage": 40.0, "initialRate": 0.025, "maintenanceRate": 0.0125, "deduction": 0.0},
+    {"from": 150000000.0, "to": null, "maxLeverage": 20.0, "initialRate": 0.05, "maintenanceRate": 0.025, "deduction": 1875000.0}
+  ],
+  "tierUnit": "quote", "index": null, "insuranceFund": null, "failed": [], "reasons": {}
+}
+```
+
+- **Rates are fractions here:** `0.0125` is 1.25%. `fundingCap` is a fraction per funding interval.
+- `from` and `to` are position values in the quote (`tierUnit` `quote`) or sizes in the base (`base`: inverse contracts, Bitfinex, Phoenix, TxFlow). `to` is `null` when a tier has no end. A last tier with an end is where the exchange's table stops: beyond it nothing is known.
+- The maintenance margin of a position of value `N` is `N × maintenanceRate − deduction`. On Hyperliquid and Bybit each part of a position pays the rate of its own tier, which the deduction accounts for. The others charge the whole position the rate of the tier it is in, and the deduction is 0. TxFlow liquidates a little earlier: it also keeps the taker fee in reserve.
+- `index` is a list of `{exchange, symbol, weight}`; KuCoin only names the exchanges. `insuranceFund` covers the exchange or a pool of markets, not this one.
+- `null` means nobody publishes it, unless the part is named in `failed`: then a request failed. `reasons` says more about some of them, by the name of the part. Spot markets have only what the catalog has.
+
+| Exchange | Tiers | Index | Insurance fund | Funding cap |
+|---|---|---|---|---|
+| Hyperliquid | from `meta`; maintenance is half the initial rate | | | 0.5% an hour, not on builders' exchanges |
+| Binance | only for an account's key | with weights | USD-M | where Binance changed it |
+| Bybit | yes | with weights | yes | yes |
+| KuCoin | for isolated margin | names | yes | yes |
+| Aster | only for an account's key | with weights | | yes |
+| Extended | yes; maintenance is half the initial rate, and 100% past the end | | | yes |
+| Lighter, Nado | one tier | | Nado | yes |
+| Apex | yes | | | yes |
+| Bitfinex | the first; how the rates rise after it is not documented | | | yes |
+| Phoenix | yes | | | yes |
+| TxFlow | not for markets with `useNotionalMargin`, whose table may not be the one in force | | | |
+| Variational | only as a page of text | | | 2% an hour |
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 BAD_SYMBOL` for a market the exchange does not have, `422 INVALID_EXCHANGE`, `503 SOURCE_OFF`, and `502` or `503` when the exchange's list of markets cannot be read.
+
 #### `GET /v1/funding-summary/{exchange}`
 
 What every perpetual of an exchange paid, read from the table the job `funding` of the [recorder](#recorder) fills. No parameters. Kept for 5 minutes; no exchange is asked.
