@@ -180,7 +180,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
-        .merge(impact::router(registry))
+        .merge(impact::router(registry.clone()))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
         .merge(network::router(network))
@@ -188,6 +188,11 @@ async fn main() -> anyhow::Result<()> {
         .merge(outcomes::router(outcomes))
         .merge(dex_pools::router(dex_pools))
         .merge(fear_greed::router(fear_greed))
+        .merge(ethos::tokens::router(
+            ethos.clone(),
+            registry.clone(),
+            recorder.clone(),
+        ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .merge(series::router(series))
