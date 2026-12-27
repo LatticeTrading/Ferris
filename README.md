@@ -46,6 +46,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -1577,6 +1578,78 @@ curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### Recorder
+
+Ferris can keep the past of every perpetual and dated future: open interest, mark price, index price, funding and 24h volume, one value a minute, in one SQLite file. It is off unless a setting names a folder; `GET /v1/recorder…` then answers `503 RECORDER_OFF`. Neither route asks an exchange for anything.
+
+| Setting | Effect |
+|---|---|
+| `RECORDER_PATH=<folder>` | Records into this folder, which is made if it is missing. One process at a time: a second one logs an error and runs with the recorder off, and so does one that cannot write there. |
+| `RECORDER_READ=<folder>` | Follows the recorder of another process on this machine. Writes nothing there, takes no lock and records no rounds. |
+| both | Rounds, totals and markets come from `RECORDER_READ`. The jobs named in `RECORDER_JOBS` write their own tables to `RECORDER_PATH`. |
+| `RECORDER_JOBS=<names>` | The jobs that may run, comma-separated (default: all): `rounds`, `past`, `funding`, `ratios`, `books`, `closes`, `liquidations`, `apps`, `network`. An unknown name stops the start. |
+
+The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
+
+To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
+
+```bash
+RECORDER_PATH=/var/lib/latticeterminal/recorder ferris-market-data-backend --restore /path/to/backup
+```
+
+Values are stored to six significant digits as the exchange gave them, in coins or in dollars, and converted when they are read. Open interest counts one side. A missing value is never filled in: an exchange that updates a figure every 5 minutes has one value every 5 minutes. Markets of one coin share a key (`1000PEPE` and `kPEPE` are both `PEPE`), unless the price of one, per coin and in dollars, was more than 10% from the median for an hour: it then has a key of its own, such as `PRL@lighterxyz`, and the log says so. Markets quoted in test currencies are left out.
+
+#### `GET /v1/recorder`
+
+No parameters. Worked out once a minute.
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
+  "since": 1798329600000, "intervalMs": 60000, "coins": 1156,
+  "databaseBytes": 41230336, "lastBackupAt": 1798330260000,
+  "exchanges": [
+    {"exchange": "binance", "markets": 867, "since": 1798329600000, "lastAt": 1798340820000,
+     "minutes24h": 186, "openInterestSince": 1795737600000, "error": null}
+  ]
+}
+```
+
+- `recordedAt` is the last round, `null` before the first. `stale` is true once it is 3 minutes old.
+- `markets` and `coins` count those with a value in the last 24 hours, `minutes24h` how many of the last 1,440 minutes have one.
+- `openInterestSince` is earlier than `since` where the exchange's own past was fetched.
+- `error` says why the exchange's last round failed. A server that follows with `RECORDER_READ` does not know, and says `null`.
+
+#### `GET /v1/recorder/markets`
+
+| Parameter | Meaning |
+|---|---|
+| `exchange` | Exchange ids, comma-separated. Absent: all. |
+| `minOiUsd` | Only markets with at least this much open interest, in dollars. Default 0: also those without any. |
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
+  "readyAt": {"1h": 1798333200000, "4h": 1798344000000, "24h": 1798416000000, "7d": 1798934400000},
+  "columns": ["exchange", "marketId", "symbol", "coin", "coinUnits", "oiCoins", "oiUsd", "priceUsd",
+    "volume24hUsd", "fundingApr", "oi1h", "oi4h", "oi24h", "oi7d",
+    "price1h", "price4h", "price24h", "price7d", "bids1pctUsd", "asks1pctUsd", "depthComplete"],
+  "rows": [
+    ["bybit", "[\"bybit\",\"perp\",\"linear\",null,\"1000PEPEUSDT\"]", "1000PEPE/USDT", "PEPE", 1000,
+     4100000000000, 15424200, 0.000003762, 61200000, 10.95, 1.21, null, null, null,
+     -0.35, null, null, null, 402000, 388000, true]
+  ]
+}
+```
+
+- A row per market with a value in the last 10 minutes. Older values are `null`, never repeated.
+- `oiCoins` counts coins (PEPE, not 1000PEPE). `priceUsd` is the market's own mark price per coin; amounts in dollars use the coin's median price over its markets in USD, USDT, USDC and USDT0.
+- `fundingApr` is percent a year. Changes are percent: of coins for open interest, of the mark price for `price…`. The 7-day change compares with the nearest full hour.
+- `readyAt` is when the recording covers a window.
+- `bids1pctUsd` and `asks1pctUsd` rest within 1% of mid: the median of up to 24 hourly books, `null` under $5M of open interest. `depthComplete: false` means at least this much.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
+
 ### Health
 
 `GET /healthz`
@@ -1656,6 +1729,7 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
+- `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)
