@@ -84,7 +84,14 @@ async fn a_refusal_stops_everything_for_as_long_as_it_says() {
     tokio::time::advance(PACE).await;
     assert!(matches!(sweep.inner.next(Instant::now()), Next::Ask(id) if id == "SMALL"));
     let wait = Duration::from_secs(90);
-    sweep.inner.record("BIG", begin, Answer::Refused(wait));
+    sweep.inner.record(
+        "BIG",
+        begin,
+        Answer::Refused {
+            is_ban: false,
+            retry_after: Some(wait),
+        },
+    );
     let until = Instant::now() + wait;
     // An answer that was still under way neither shortens nor hides the pause.
     sweep
@@ -186,6 +193,8 @@ async fn it_runs_only_while_held_and_does_not_ask_twice() {
     tokio::time::sleep(PACE * 2).await;
     assert_eq!(requests.load(Ordering::SeqCst), 0, "nobody holds it");
 
+    let ban = Arc::new(Ban::default());
+    sweep.report_bans(ban.clone());
     let hold = sweep.hold();
     let second = sweep.hold();
     drop(hold);
@@ -196,6 +205,8 @@ async fn it_runs_only_while_held_and_does_not_ask_twice() {
     })
     .await
     .expect("the refusal was not seen");
+    let left = ban.until().unwrap() - Instant::now();
+    assert!(left > Duration::from_secs(20) && left <= Duration::from_secs(30));
     assert_eq!(requests.load(Ordering::SeqCst), 4);
     let amount = |id| {
         sweep
