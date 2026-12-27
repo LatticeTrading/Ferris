@@ -20,17 +20,17 @@
 //! the recorder is off.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tokio::{sync::watch, task::JoinHandle};
 
-use crate::proxy_cache::now_ms;
+use crate::{exchanges::budget::Ban, proxy_cache::now_ms};
 
 mod backup;
 mod block;
@@ -270,6 +270,8 @@ struct Inner {
     jobs: Option<BTreeSet<Job>>,
     running: Vec<Running>,
     timers: Vec<JoinHandle<()>>,
+    /// By exchange.
+    bans: Mutex<HashMap<String, Arc<Ban>>>,
 }
 
 #[derive(Clone)]
@@ -290,6 +292,7 @@ impl Recorder {
             jobs,
             running: Vec::new(),
             timers: Vec::new(),
+            bans: Mutex::default(),
         };
         let mut own_folder = None;
         if let Some(folder) = path {
@@ -381,6 +384,12 @@ impl Recorder {
                 writer: None,
             }),
         }
+    }
+
+    /// What every job that asks `exchange` waits for, and reports to.
+    pub(crate) fn ban(&self, exchange: &str) -> Arc<Ban> {
+        let mut bans = self.inner.bans.lock();
+        bans.entry(exchange.into()).or_default().clone()
     }
 
     fn recorded(&self) -> Result<&Recorded, StoreError> {

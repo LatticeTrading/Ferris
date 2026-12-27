@@ -2,7 +2,7 @@
 //!
 //! Upstream reference: https://api-docs.defillama.com/llms-free.txt
 //! (`GET /protocols` and `GET /protocol/{slug}` on https://api.llama.fi, no key;
-//! what [`chains`] and [`yields`] add stands there).
+//! what [`chains`], [`revenue`] and [`yields`] add stands there).
 //!
 //! The upstream payloads are far too large to hand to a browser: `/protocols`
 //! is about 10 MB and `/protocol/aave-v3` about 31 MB, almost all of it
@@ -39,7 +39,10 @@ use crate::{
 };
 
 mod chains;
+mod revenue;
 mod yields;
+
+pub(crate) use revenue::Revenue;
 
 const DEFAULT_BASE_URL: &str = "https://api.llama.fi";
 const DEFAULT_STABLECOINS_BASE_URL: &str = "https://stablecoins.llama.fi";
@@ -542,6 +545,7 @@ struct Inner {
     protocols: parking_lot::Mutex<HashMap<String, ProtocolEntry>>,
     chains: chains::Slots,
     yields: yields::Slots,
+    hyperliquid_revenue: Arc<Slot<Revenue>>,
 }
 
 /// The root of one API. It is never echoed in an error: on a paid plan it
@@ -588,6 +592,7 @@ impl DefiLlamaService {
                 protocols: parking_lot::Mutex::new(HashMap::new()),
                 chains: chains::Slots::default(),
                 yields: yields::Slots::default(),
+                hyperliquid_revenue: Arc::default(),
             }),
         })
     }

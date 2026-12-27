@@ -17,7 +17,11 @@ use ferris_market_data_backend::{
         variational::VariationalExchange,
     },
     fear_greed::{self, FearGreedService},
-    hyperliquid::{self, budget::Limits},
+    hyperliquid::{
+        self,
+        budget::Limits,
+        network::{self, NetworkConfig, NetworkService},
+    },
     impact,
     market_history::{self, MarketHistory},
     mempool_space::{self, MempoolSpaceService},
@@ -138,6 +142,14 @@ async fn main() -> anyhow::Result<()> {
     })
     .context("failed to start the series")?;
 
+    let network = NetworkService::new(
+        NetworkConfig::new(&config.hyperliquid_base_url),
+        hyperliquid::budget().clone(),
+        defillama.clone(),
+    )
+    .context("failed to start Hyperliquid's own figures")?;
+    network::record::start(&recorder, &network);
+
     let app = Router::new()
         .route("/healthz", get(web::health))
         .route("/v1/fetchTrades", post(web::fetch_trades))
@@ -152,6 +164,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(impact::router(registry))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
+        .merge(network::router(network))
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))

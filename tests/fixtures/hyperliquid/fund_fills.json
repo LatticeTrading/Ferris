@@ -1,0 +1,53 @@
+[
+ {
+  "coin": "@107",
+  "px": "69.135",
+  "sz": "81.82",
+  "side": "B",
+  "time": 1798362799631,
+  "startPosition": "50571770.5847392306",
+  "dir": "Buy",
+  "closedPnl": "0.0",
+  "hash": "0xd6cc0ac60a3b2562d845044bdf99e40202ff00aba53e44347a94b618c93eff4d",
+  "oid": 643727706244,
+  "crossed": false,
+  "fee": "0.0",
+  "tid": 1086543867727865,
+  "feeToken": "HYPE",
+  "twapId": null
+ },
+ {
+  "coin": "@107",
+  "px": "69.19",
+  "sz": "144.52",
+  "side": "B",
+  "time": 1798364014959,
+  "startPosition": "50571852.4047392309",
+  "dir": "Buy",
+  "closedPnl": "0.0",
+  "hash": "0xbade92f71435a94ebc58044bdfdce50203da00dcaf38c8205ea73e49d3398339",
+  "oid": 643734138378,
+  "crossed": false,
+  "fee": "0.0",
+  "tid": 133172546755726,
+  "feeToken": "HYPE",
+  "twapId": null
+ },
+ {
+  "coin": "@107",
+  "px": "69.077",
+  "sz": "144.76",
+  "side": "B",
+  "time": 1798364226996,
+  "startPosition": "50571996.9247392267",
+  "dir": "Buy",
+  "closedPnl": "0.0",
+  "hash": "0x4bd8c2ded186a28a4d52044bdfe8580202f800c46c89c15cefa16e31908a7c74",
+  "oid": 643735331614,
+  "crossed": false,
+  "fee": "0.0",
+  "tid": 896913256715486,
+  "feeToken": "HYPE",
+  "twapId": null
+ }
+]
