@@ -1,6 +1,6 @@
-//! `GET /v1/recorder`, `GET /v1/recorder/markets` and `GET /v1/market-totals`,
-//! answered from what the
-//! last round left in memory.
+//! `GET /v1/recorder`, `GET /v1/recorder/markets`, `GET /v1/recorder/unusual`
+//! and `GET /v1/market-totals`, answered from what the last round left in
+//! memory.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -21,13 +21,14 @@ use super::{
     block::six_digits,
     figures::{MarketFigures, WINDOWS},
     read::Total,
+    unusual::{LISTED_FROM, NEEDED_HOURS},
     Funding, Group, Recorder, StoreError, MINUTE,
 };
 use crate::proxy_cache::{self, now_ms};
 
 const SOURCE: &str = "ferris";
 const STALE_AFTER: i64 = 3 * MINUTE;
-/// Both are worked out once a minute.
+/// All are worked out once a minute.
 const CLIENT_CACHE_CONTROL: &str = "public, max-age=30";
 
 const COLUMNS: [&str; 21] = [
@@ -271,6 +272,73 @@ async fn get_markets(
     ))
 }
 
+const UNUSUAL_LIMIT: usize = 200;
+const MAX_UNUSUAL_LIMIT: usize = 500;
+const MAX_TIMES: f64 = 100.0;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnusualQuery {
+    min_times: Option<f64>,
+    limit: Option<usize>,
+}
+
+async fn get_unusual(
+    State(routes): State<Arc<Routes>>,
+    query: Result<Query<UnusualQuery>, QueryRejection>,
+) -> Result<Response, RouteError> {
+    let figures = routes.recorder.figures().await?;
+    let Query(query) = query.map_err(|error| RouteError::Validation(error.body_text()))?;
+    let min_times = query.min_times.unwrap_or(LISTED_FROM);
+    if !(LISTED_FROM..=MAX_TIMES).contains(&min_times) {
+        return Err(RouteError::Validation(format!(
+            "`minTimes` must be {LISTED_FROM} to {MAX_TIMES}"
+        )));
+    }
+    let limit = query.limit.unwrap_or(UNUSUAL_LIMIT);
+    if !(1..=MAX_UNUSUAL_LIMIT).contains(&limit) {
+        return Err(RouteError::Validation(format!(
+            "`limit` must be 1 to {MAX_UNUSUAL_LIMIT}"
+        )));
+    }
+    let unusual = &figures.unusual;
+    let rows: Vec<_> = unusual
+        .rows
+        .iter()
+        .take_while(|row| row.times >= min_times)
+        .take(limit)
+        .map(|row| {
+            let identity = &row.market.identity;
+            json!({
+                "exchange": identity.exchange,
+                "marketId": identity.market_id,
+                "symbol": identity.symbol,
+                "coin": row.market.coin,
+                "measure": row.measure,
+                "value": six_digits(row.value),
+                "usual": six_digits(row.usual),
+                "usualLarge": six_digits(row.usual_large),
+                "times": six_digits(row.times),
+                "since": row.since,
+                "oiUsd": six_digits(row.oi_usd),
+            })
+        })
+        .collect();
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
+    Ok(cached(
+        json!({
+            "source": SOURCE,
+            "recordedAt": figures.recorded_at,
+            "stale": stale,
+            "historyDays": unusual.history_days,
+            "neededDays": NEEDED_HOURS / 24,
+            "learning": unusual.learning,
+            "rows": rows,
+        }),
+        stale,
+    ))
+}
+
 const TOTALS_LIMIT: usize = 500;
 const MAX_TOTALS_LIMIT: usize = 2_000;
 const MAX_MARKET_IDS: usize = 100;
@@ -444,6 +512,7 @@ pub fn router(recorder: Recorder, exchanges: impl IntoIterator<Item = String>) -
     Router::new()
         .route("/v1/recorder", get(get_recorder))
         .route("/v1/recorder/markets", get(get_markets))
+        .route("/v1/recorder/unusual", get(get_unusual))
         .route("/v1/market-totals", get(get_totals))
         .with_state(Arc::new(Routes {
             recorder,

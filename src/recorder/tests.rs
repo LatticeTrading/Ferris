@@ -19,7 +19,8 @@ use super::{
     live::Live,
     log,
     read::{instant, value, In, Of, Point, Span},
-    store::{open_read_only, StoreError, DATABASE},
+    store::{open_read_only, transact, StoreError, DATABASE},
+    unusual::Scanner,
     writer::{quick_check, Writer},
     *,
 };
@@ -1509,4 +1510,224 @@ fn no_totals_are_kept_of_the_time_before_the_first_round() {
     assert_eq!(count(&bench), 2);
     drop(bench);
     assert_eq!(count(&writer(&folder, minute(661))), 0);
+}
+
+/// What is unusual, without its times: market, measure, value and usual large
+/// move to a tenth.
+fn unusual(figures: &Figures) -> Vec<(String, Measure, String, String)> {
+    let rows = figures.unusual.rows.iter();
+    rows.map(|row| {
+        let tenth = |value: f64| format!("{value:.1}");
+        let id = row.market.identity.native_id.clone();
+        (id, row.measure, tenth(row.value), tenth(row.usual_large))
+    })
+    .collect()
+}
+
+/// A market with all that is measured, at its usual.
+fn calm(base: &str, at: i64) -> RoundRow {
+    let mut calm = row("bybit", base, 10.0, at);
+    calm.open_interest = coins(1e6, at);
+    calm.funding = Some(Reading {
+        value: 10.95,
+        received_at: at,
+    });
+    calm.volume = Some(Amount {
+        coins: None,
+        dollars: Some(5e7),
+        received_at: at,
+    });
+    calm
+}
+
+/// Thirty days of full hours. `lively` moves by a quarter every hour, `small`
+/// has little open and `new` was listed three days ago.
+fn record_thirty_days(bench: &mut Bench<Writer>) -> i64 {
+    let end = MONDAY + 30 * DAY + 12 * HOUR;
+    for hour in (MONDAY..=end).step_by(HOUR as usize) {
+        let mut lively = calm("lively", hour);
+        if hour_of(hour) % 2 == 0 {
+            lively.open_interest = coins(1.25e6, hour);
+        }
+        let mut small = calm("small", hour);
+        small.open_interest = coins(5e4, hour);
+        let mut rows = vec![calm("flat", hour), calm("jump", hour), lively, small];
+        if hour >= end - 3 * DAY {
+            rows.push(calm("new", hour));
+        }
+        bench.record(hour, rows);
+        if hour % DAY == HOUR || hour == end {
+            bench.engine.tick(hour + 50_000);
+        }
+    }
+    end
+}
+
+#[test]
+fn after_thirty_flat_days_only_the_market_that_jumps_is_unusual() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let end = record_thirty_days(&mut bench);
+    let figures = bench.figures();
+    assert_eq!(unusual(&figures), []);
+    // Three days are not enough, and what is small is not looked at.
+    assert_eq!(
+        (figures.unusual.learning, figures.unusual.history_days),
+        (1, 30)
+    );
+
+    let hour = |bench: &mut Bench<Writer>, minutes: i64, jumped: f64| {
+        let at = end + minutes * MINUTE;
+        let mut rows = ["flat", "jump", "lively", "small", "new"].map(|base| calm(base, at));
+        for (row, coins_now) in rows.iter_mut().zip([1e6, jumped, 1.25e6, 9e4, 2e6]) {
+            row.open_interest = coins(coins_now, at);
+        }
+        bench.record(at, rows.to_vec());
+        bench.engine.tick(at + 50_000);
+        bench.figures()
+    };
+    let jump = |value: &str| {
+        let (value, large) = (value.to_string(), "1.0".to_string());
+        (
+            "bybit:jump".to_string(),
+            Measure::OpenInterest,
+            value,
+            large,
+        )
+    };
+    // 1.8% in the hour is not twice the least usual large move yet.
+    assert_eq!(unusual(&hour(&mut bench, 60, 1.018e6)), []);
+    let figures = hour(&mut bench, 61, 1.184e6);
+    assert_eq!(unusual(&figures), [jump("18.4")]);
+    let row = &figures.unusual.rows[0];
+    close(Some(row.times), 18.4);
+    assert_eq!((row.usual, row.since), (0.0, end + 61 * MINUTE));
+    assert_eq!(row.oi_usd, 1.184e7);
+
+    // Under twice it is not listed, and it goes on until under 1.5 times.
+    assert_eq!(unusual(&hour(&mut bench, 62, 1.016e6)), []);
+    let figures = hour(&mut bench, 63, 1.03e6);
+    assert_eq!(unusual(&figures), [jump("3.0")]);
+    assert_eq!(figures.unusual.rows[0].since, end + 61 * MINUTE);
+
+    // A start finds in the log when it began.
+    drop(bench);
+    let mut bench = writer(&folder, end + 63 * MINUTE);
+    bench.engine.tick(end + 63 * MINUTE + 55_000);
+    assert_eq!(bench.figures().unusual, figures.unusual);
+    let mut reader = follower(&folder, end + 63 * MINUTE);
+    reader.engine.tick(end + 63 * MINUTE + 55_000);
+    assert_eq!(reader.figures().unusual, figures.unusual);
+
+    assert_eq!(unusual(&hour(&mut bench, 64, 1.014e6)), []);
+    let figures = hour(&mut bench, 65, 1.04e6);
+    assert_eq!(figures.unusual.rows[0].since, end + 65 * MINUTE);
+}
+
+#[test]
+fn price_funding_and_volume_are_held_against_their_own_thirty_days() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let end = record_thirty_days(&mut bench);
+    let at = end + HOUR;
+    let mut jump = calm("jump", at);
+    jump.mark = Some(Reading {
+        value: 9.8,
+        received_at: at,
+    });
+    jump.funding = Some(Reading {
+        value: -39.05,
+        received_at: at,
+    });
+    jump.volume = Some(Amount {
+        coins: None,
+        dollars: Some(2e8),
+        received_at: at,
+    });
+    // Out of the coin's own price nothing comes: its coins stay the same.
+    bench.record(at, vec![calm("flat", at), jump]);
+    bench.engine.tick(at + 50_000);
+    let figures = bench.figures();
+    let row = |measure, value: &str, large: &str| {
+        (
+            "bybit:jump".to_string(),
+            measure,
+            value.into(),
+            large.into(),
+        )
+    };
+    assert_eq!(
+        unusual(&figures),
+        [
+            row(Measure::Volume, "300.0", "25.0"),
+            row(Measure::Funding, "-39.0", "5.0"),
+            row(Measure::Price, "-2.0", "0.5"),
+        ]
+    );
+    let rows = &figures.unusual.rows;
+    assert_eq!((rows[0].times, rows[0].usual), (12.0, 0.0));
+    close(Some(rows[1].times), 10.0);
+    close(Some(rows[1].usual), 10.95);
+}
+
+/// 5,285 markets with thirty days of every value.
+#[test]
+#[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+fn a_round_of_every_market_is_scanned_in_under_50_ms() {
+    const MARKETS: usize = 5_285;
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let now = MONDAY + 30 * DAY;
+    let rows = |at: i64| -> Vec<RoundRow> {
+        let of = |n: usize| {
+            let mut market = calm(&format!("M{n}"), at);
+            // One in ten has moved at this hour.
+            let moved = if at == now && n.is_multiple_of(10) {
+                1.2
+            } else {
+                1.0
+            };
+            market.open_interest = coins(1e6 * moved, at);
+            market
+        };
+        (0..MARKETS).map(of).collect()
+    };
+    bench.record(now - HOUR, rows(now - HOUR));
+    bench.record(now, rows(now));
+    let hourly = |hour: i64, field: u8| -> Vec<u8> {
+        let value = |id: usize| {
+            let noise = ((id as i64 * 7_919 + hour * 104_729) % 1_000) as f32 / 1e6;
+            [1e6, 10.0, 10.0, 10.95, 5e7][field as usize] * (1.0 + noise)
+        };
+        let values = (0..=MARKETS).flat_map(|id| value(id).to_le_bytes());
+        values.collect()
+    };
+    transact(bench.engine.database(), |db| {
+        for hour in hour_of(now) - 720..=hour_of(now) {
+            for field in 0..5u8 {
+                let row = (hour, field, hourly(hour, field));
+                db.execute("INSERT INTO hourly VALUES (?1, ?2, ?3)", row)?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    bench.engine.tick(now + 50_000);
+    let markets = bench.figures().markets.clone();
+    let volume = instant(&bench.live, &bench.conn, Field::Volume, now).unwrap();
+    let mut scanner = Scanner::default();
+    let mut round = |at: i64| {
+        let start = std::time::Instant::now();
+        let found = scanner.round(&bench.live, &bench.conn, at, &markets, &volume);
+        (found.unwrap(), start.elapsed())
+    };
+    let (_, first) = round(now);
+    let (found, next) = round(now + MINUTE);
+    let (_, hourly) = round(now + HOUR);
+    println!("after a start {first:?}, each minute {next:?}, each hour {hourly:?}");
+    assert_eq!(
+        (found.rows.len(), found.learning),
+        (MARKETS.div_ceil(10), 0)
+    );
+    assert!(next < std::time::Duration::from_millis(50), "{next:?}");
 }

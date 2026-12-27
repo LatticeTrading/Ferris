@@ -53,7 +53,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; the markets added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Hyperliquid's outcome markets, the Fed's next decision among them: `GET /v1/outcomes`, `GET /v1/outcomes/{id}/history`; see [Outcome markets](#outcome-markets)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
@@ -2127,6 +2127,32 @@ No parameters. Worked out once a minute.
 - `fundingApr` is percent a year. Changes are percent: of coins for open interest, of the mark price for `price…`. The 7-day change compares with the nearest full hour.
 - `readyAt` is when the recording covers a window.
 - `bids1pctUsd` and `asks1pctUsd` rest within 1% of mid: the median of up to 24 hourly books, `null` under $5M of open interest. `depthComplete: false` means at least this much.
+
+#### `GET /v1/recorder/unusual`
+
+What is far from a market's own last 30 days now. Worked out once a minute.
+
+| Parameter | Meaning |
+|---|---|
+| `minTimes` | Only what is at least this many times the usual large move away, 2 to 100. Default 2. |
+| `limit` | 1 to 500 rows, the furthest first. Default 200. |
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
+  "historyDays": 9, "neededDays": 7, "learning": 212,
+  "rows": [
+    {"exchange": "bybit", "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"WETUSDT\"]", "symbol": "WET/USDT", "coin": "WET",
+     "measure": "openInterest1h", "value": 18.4, "usual": 0.1, "usualLarge": 2.1, "times": 8.71429,
+     "since": 1798338600000, "oiUsd": 6400000}
+  ]
+}
+```
+
+- `measure` is `openInterest1h` (percent in an hour, of coins), `price1h` (percent in an hour, of the mark price), `funding` (percent a year) or `volume24h` (percent above its median). Exchanges publish volume over a rolling day only, so a burst shows after hours.
+- `usual` is the median of the last 720 full hours, `usualLarge` how far from it 95 of 100 of them stay: at least 1%, 0.5%, 5 points a year and 25%. `times` is |`value` − `usual`| ÷ `usualLarge`.
+- `since` stands until the measure falls under 1.5 times, or has had no value for an hour. A restart finds it again in the recorded minutes.
+- Only markets with over $1M of open interest are looked at. A measure counts once 168 hours of it are known, those from the exchange's own past included, so open interest can be there days before price. `learning` counts the markets that have no such measure yet, `historyDays` is the most any market has of one, at most 30.
 
 #### `GET /v1/us-close`
 
