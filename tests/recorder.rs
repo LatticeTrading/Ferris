@@ -325,6 +325,94 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
 }
 
 #[tokio::test]
+async fn what_is_unusual_is_listed_the_furthest_first() {
+    let folder = Folder::new("unusual");
+    let slot = now() / MINUTE * MINUTE;
+    let recorder = Recorder::start(folder.config()).await;
+    let base = serve(&recorder).await;
+    let markets = ["WET", "BTC", "SOL"].map(|base| market_id("bybit", base));
+    for (base, coins) in [("WET", 1.184e6), ("BTC", 1.05e6), ("SOL", 1e6)] {
+        let row = row("bybit", base, 10.0, coins, slot);
+        recorder.record(round(slot, row)).await.unwrap();
+    }
+    // Without a past nothing is known to be normal.
+    let (status, body) = get(&base, "/v1/recorder/unusual").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["historyDays"], &body["neededDays"], &body["rows"]),
+        (&json!(0), &json!(7), &json!([]))
+    );
+
+    for market_id in &markets {
+        let hour_ago = Fill {
+            market_id: market_id.clone(),
+            field: Field::OpenInterest,
+            unit: Some(Unit::Coins),
+            points: vec![(slot - HOUR, 1e6)],
+        };
+        recorder.fill(hour_ago).await.unwrap();
+    }
+    // Nine flat days of the first two.
+    let ids = [&markets[0], &markets[1]].map(|id| recorder.market(id).unwrap().id as usize);
+    let store = recorder.store(true).unwrap();
+    store
+        .write(move |db| {
+            let mut values = vec![f32::NAN; 4];
+            ids.into_iter().for_each(|id| values[id] = 1e6);
+            let data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let hour = slot / HOUR;
+            for hour in hour - 217..hour {
+                let row = (hour, Field::OpenInterest as u8, &data);
+                db.execute("INSERT OR REPLACE INTO hourly VALUES (?1, ?2, ?3)", row)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    recorder.stop().await;
+
+    let recorder = Recorder::start(folder.config()).await;
+    let base = serve(&recorder).await;
+    let (status, body) = get(&base, "/v1/recorder/unusual").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "source": "ferris", "recordedAt": slot, "stale": false,
+            "historyDays": 9, "neededDays": 7, "learning": 1,
+            "rows": [
+                {"exchange": "bybit", "marketId": markets[0], "symbol": "WET/USDT", "coin": "WET",
+                 "measure": "openInterest1h", "value": 18.4, "usual": 0.0, "usualLarge": 1.0,
+                 "times": 18.4, "since": slot, "oiUsd": 11_840_000.0},
+                {"exchange": "bybit", "marketId": markets[1], "symbol": "BTC/USDT", "coin": "BTC",
+                 "measure": "openInterest1h", "value": 5.0, "usual": 0.0, "usualLarge": 1.0,
+                 "times": 5.0, "since": slot, "oiUsd": 10_500_000.0},
+            ],
+        })
+    );
+    for query in ["?minTimes=10", "?limit=1", "?minTimes=2&limit=1"] {
+        let (_, body) = get(&base, &format!("/v1/recorder/unusual{query}")).await;
+        let rows = body["rows"].as_array().unwrap();
+        assert_eq!((rows.len(), &rows[0]["coin"]), (1, &json!("WET")));
+    }
+    for query in [
+        "?minTimes=1.9",
+        "?minTimes=101",
+        "?minTimes=NaN",
+        "?limit=0",
+        "?limit=501",
+        "?exchange=bybit",
+    ] {
+        let (status, body) = get(&base, &format!("/v1/recorder/unusual{query}")).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::BAD_REQUEST, &json!("VALIDATION_ERROR"))
+        );
+    }
+    recorder.stop().await;
+}
+
+#[tokio::test]
 async fn one_job_writes_here_while_the_rounds_come_from_production() {
     let production = Folder::new("production");
     let here = Folder::new("here");
@@ -446,6 +534,7 @@ async fn the_server_runs_with_the_recorder_off_on_and_impossible() {
         for path in [
             "/v1/recorder",
             "/v1/recorder/markets?exchange=bybit",
+            "/v1/recorder/unusual",
             "/v1/market-totals",
         ] {
             let (status, body) = get(&server.base, path).await;

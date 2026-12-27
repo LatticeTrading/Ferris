@@ -16,7 +16,7 @@ use super::{
 };
 
 /// An instant is answered with the last value at most this old.
-const MAX_AGE_MINUTES: i64 = 10;
+pub(super) const MAX_AGE_MINUTES: i64 = 10;
 
 /// A stretch of the past, and how fine it is wanted.
 #[derive(Debug, Clone, Copy)]
@@ -455,8 +455,31 @@ pub(super) fn read_hour(
     Ok(true)
 }
 
+/// The hourly values of every market as stored: those of id 0 first, oldest
+/// first, then those of id 1. NaN where there is none.
+pub(super) fn read_hours(
+    conn: &Connection,
+    field: Field,
+    hours: std::ops::RangeInclusive<i64>,
+    ids: usize,
+) -> rusqlite::Result<Vec<f32>> {
+    let length = hours.clone().count();
+    let mut values = vec![f32::NAN; length * ids];
+    let mut of_hour = vec![f32::NAN; ids];
+    for (place, hour) in hours.enumerate() {
+        of_hour.fill(f32::NAN);
+        if read_hour(conn, field, hour, &mut of_hour)? {
+            let places = values.iter_mut().skip(place).step_by(length);
+            for (value, found) in places.zip(&of_hour) {
+                *value = *found;
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// One market's stored values, the last of each bucket.
-fn thinned(
+pub(super) fn thinned(
     live: &RwLock<Live>,
     conn: &Connection,
     market: &Market,

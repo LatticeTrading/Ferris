@@ -48,6 +48,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 mod totals;
+mod unusual;
 mod writer;
 
 pub(crate) use block::six_digits;
@@ -57,6 +58,7 @@ pub use routes::router;
 pub(crate) use routes::RouteError;
 pub use store::{Keep, Store, StoreError};
 pub use totals::{Funding, Group, MarketTotals};
+pub use unusual::{Deviation, Measure, Unusual};
 
 use follower::Follower;
 use live::Live;
