@@ -2157,6 +2157,7 @@ Query: `from`, `to` (ms; default 14 days back to 120 ahead, at most five years a
 - `at` is when it happens, `publishedAt` when the source said so, `seenAt` when Ferris first had it. `seenAt` is `null` for what a source already held at its first read.
 - With `precision` `day`, `at` is 00:00 UTC of the date, which is all that is known.
 - `values` keeps what was read when a release came out. `revised` says that the source has another figure today, or that Ferris first read it days after the release.
+- `odds` are of the Fed's next decision, shares of one from the mids of Hyperliquid's outcome market on it. They are `null` for later ones, without a price on each result, and once they are older than 10 minutes.
 - `coversFrom` and `coversUntil` are the first and last date of a source with a calendar.
 - A source that fails is `stale` and keeps its last events. A future date that leaves its calendar is removed.
 - Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `503 EVENTS_OFF`, and `503 UPSTREAM_REQUEST_FAILED` until the first source has answered.

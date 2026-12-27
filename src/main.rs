@@ -165,7 +165,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's outcome markets")?;
 
-    let events = Events::from_env(&recorder, registry.clone())
+    let events = Events::from_env(&recorder, registry.clone(), &outcomes)
         .await
         .context("failed to start the events")?;
 

@@ -7,6 +7,8 @@
 //! are answered from memory. With a recorder ([`crate::recorder`]) the events
 //! outlive a restart; without one the sources fill the list again.
 //!
+//! The Fed's next decision has the [`odds`] a prediction market trades at.
+//!
 //! # To hand in events from another module
 //!
 //! Who watches an exchange's status, or its deposits, polls by itself and tells
@@ -36,11 +38,13 @@ use tokio::task::JoinHandle;
 
 use crate::{
     exchanges::registry::ExchangeRegistry,
+    hyperliquid::{info::InfoError, outcomes::OutcomesService},
     proxy_cache::now_ms,
     recorder::{Recorder, Store, StoreError},
     sources as switched,
 };
 
+mod odds;
 pub mod record;
 mod routes;
 pub mod sources;
@@ -71,11 +75,14 @@ pub struct Readers {
     pub readers: Vec<Box<dyn Reader>>,
     /// Fills the releases of the CPI and of the jobs report.
     pub figures: Option<Figures>,
+    /// Has a market on the Fed's next decision.
+    pub outcomes: Option<OutcomesService>,
 }
 
 struct Inner {
     on: bool,
     board: Mutex<Board>,
+    odds: Mutex<Option<odds::Market>>,
     store: Option<Store>,
     /// Held while a change goes into memory and the database, so that both
     /// have the changes in one order.
@@ -96,12 +103,14 @@ impl Events {
     pub async fn from_env(
         recorder: &Recorder,
         registry: Arc<ExchangeRegistry>,
+        outcomes: &OutcomesService,
     ) -> Result<Self, SourceError> {
         let on = std::env::var("EVENTS").unwrap_or_default();
         let readers = match on.trim() {
             "1" => Some(Readers {
                 readers: sources::all()?,
                 figures: Some(Figures::from_env()?),
+                outcomes: Some(outcomes.clone()),
             }),
             "" | "0" => None,
             other => {
@@ -138,7 +147,11 @@ impl Events {
                 Err(error) => tracing::error!(%error, "the events of earlier runs are not read"),
             }
         }
-        let Readers { readers, figures } = readers.unwrap_or_default();
+        let Readers {
+            readers,
+            figures,
+            outcomes,
+        } = readers.unwrap_or_default();
         let is_off = |source: &Source| switched::is_off(source.id);
         let readers = readers.into_iter().filter(|r| !is_off(&r.source()));
         let readers: Vec<_> = readers.collect();
@@ -149,6 +162,7 @@ impl Events {
             inner: Arc::new(Inner {
                 on,
                 board: Mutex::new(board),
+                odds: Mutex::default(),
                 store: store.filter(Store::writes),
                 turn: tokio::sync::Mutex::default(),
                 jobs: Mutex::default(),
@@ -162,6 +176,9 @@ impl Events {
             .collect();
         if let Some(figures) = figures.filter(|_| !switched::is_off("bls")) {
             jobs.push(tokio::spawn(events.clone().follow_figures(figures)));
+        }
+        if let Some(outcomes) = outcomes {
+            jobs.push(tokio::spawn(events.clone().follow_odds(outcomes)));
         }
         *events.inner.jobs.lock() = jobs;
         events
@@ -224,6 +241,18 @@ impl Events {
             };
             self.hand_in(source, read).await;
             tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn follow_odds(self, outcomes: OutcomesService) {
+        loop {
+            match odds::read(&outcomes).await {
+                Ok(market) => *self.inner.odds.lock() = market,
+                Err(InfoError::SourceOff) => return,
+                // The last ones are shown until they are too old.
+                Err(error) => tracing::warn!(%error, "no odds of the Fed's decision"),
+            }
+            tokio::time::sleep(odds::EVERY).await;
         }
     }
 
