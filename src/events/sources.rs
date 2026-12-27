@@ -115,7 +115,7 @@ pub enum SourceError {
 
 /// Says how to reach the operator where that is set. American offices ask for
 /// it, and the BLS refuses some addresses without it.
-fn client(name: &str) -> Result<reqwest::Client, SourceError> {
+pub(crate) fn client(name: &str) -> Result<reqwest::Client, SourceError> {
     let agent = match contact() {
         Some(contact) => {
             format!("ferris-market-data-backend/{name} (https://latticeterminal.com; {contact})")
@@ -151,7 +151,7 @@ fn endpoint(base: &str, path: &[&str]) -> Result<Url, SourceError> {
     Ok(url)
 }
 
-async fn fetch<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, SourceError> {
+pub(crate) async fn fetch<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, SourceError> {
     let body = fetch_text(request).await?;
     serde_json::from_str(&body).map_err(|error| SourceError::Data(error.to_string()))
 }

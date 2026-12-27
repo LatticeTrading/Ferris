@@ -18,6 +18,7 @@ use ferris_market_data_backend::{
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
     events::{self, Events},
+    exchange_status::{self, ExchangeStatus},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
         phoenix::PhoenixExchange,
@@ -199,6 +200,9 @@ async fn main() -> anyhow::Result<()> {
     let events = Events::from_env(&recorder, registry.clone(), &outcomes)
         .await
         .context("failed to start the events")?;
+    let exchange_status = ExchangeStatus::start(&events, &recorder, registry.clone())
+        .await
+        .context("failed to start the exchanges' status")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -230,6 +234,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(series::router(series))
         .merge(census::router(census.clone()))
         .merge(events::router(events.clone()))
+        .merge(exchange_status::router(exchange_status.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(
             recorder.clone(),
@@ -282,6 +287,7 @@ async fn main() -> anyhow::Result<()> {
     past.stop().await;
     settlements.stop().await;
     rounds.stop().await;
+    exchange_status.stop();
     events.stop().await;
     recorder.stop().await;
     state

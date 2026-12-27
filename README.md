@@ -2364,6 +2364,8 @@ What is dated: US economic releases, the Fed's meetings, networks' upgrades, vot
 | Lighter, Bybit, KuCoin | notices of maintenance, listings, delistings and leverage, without campaigns | 60 s, 2 min, 2 min |
 | Press releases of the Fed and, with `FERRIS_CONTACT_EMAIL`, the SEC | title, time and link | 60 s, 5 min |
 | Forkcast, Snapshot | Ethereum's upgrades; votes on 21 protocols | 6 h, 10 min |
+| The status pages of ten exchanges | when one stops, works in part, or works again; see [exchange status](#get-v1exchange-status) | 60 s |
+| KuCoin, Bitfinex, Apex, Nado | coins that can no longer be moved, or can again | 5 min |
 | Ethereum, through PublicNode | mints and burns of USDC and USDT from $50M an hour | 60 s |
 
 #### `GET /v1/events`
@@ -2395,6 +2397,32 @@ Query: `from`, `to` (ms; default 14 days back to 120 ahead, at most five years a
 - `coversFrom` and `coversUntil` are the first and last date of a source with a calendar.
 - A source that fails is `stale` and keeps its last events. A future date that leaves its calendar is removed.
 - Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `503 EVENTS_OFF`, and `503 UPSTREAM_REQUEST_FAILED` until the first source has answered.
+
+#### `GET /v1/exchange-status`
+
+Whether each exchange Ferris serves says that it is trading, and which coins cannot be moved to or from it. Read on timers with `EVENTS=1`, answered from memory. No parameters.
+
+```json
+{
+  "timestamp": 1798345000000,
+  "exchanges": [
+    { "exchange": "kucoin", "state": "normal", "reported": true, "message": null,
+      "since": 1798300000000, "checkedAt": 1798344970000, "lastDataAt": 1798344900000,
+      "transfers": { "fetchedAt": 1798344800000, "stale": false,
+        "halted": [{ "asset": "USDT", "network": "TON", "deposit": true, "withdraw": false }] } },
+    { "exchange": "aster", "state": "unknown", "reported": false, "message": null,
+      "since": null, "checkedAt": null, "lastDataAt": 1798344900000, "transfers": null }
+  ]
+}
+```
+
+- `state` is `normal`, `limited` (cancel only, or a part of it fails), `maintenance` (it does not trade, planned or not) or `unknown`. `reported` is false for Aster, Extended and Phoenix, which publish no status of the whole exchange.
+- A change counts after two reads in a row that say so, the second 15 seconds after the first. A failed request says nothing about the exchange: after two of them the state is `unknown`, and there is no event.
+- `since` is when Ferris saw the state begin, `null` if it was so at the first read. With `RECORDER_PATH` it outlives a restart. `checkedAt` is when the exchange last answered, `lastDataAt` the last recorded value (`null` without a recorder).
+- `message` is in the exchange's words where it has some. It can stand beside `normal`: Variational announces work during which everything goes on.
+- `halted` has a row for each coin and network where deposits or withdrawals do not work, only for coins with an active market there. `asset` is the exchange's own name. Bitfinex names its transfer method instead of a network, and Nado runs on Ink alone. `transfers` is `null` for exchanges that do not publish this without a key, and until the first read.
+- Changes are events of the kinds `status` and `transfer`. Coins that change together on one network are one event.
+- Errors: `400 VALIDATION_ERROR`, `503 EVENTS_OFF`.
 
 ### Health
 
@@ -2491,7 +2519,7 @@ Defaults:
 - `WIKIMEDIA_BASE_URL` (default: `https://wikimedia.org/api/rest_v1`; daily views of coins' Wikipedia articles)
 - `HACKER_NEWS_BASE_URL` (default: `https://hn.algolia.com/api/v1`; stories a week about BTC and ETH)
 - `ETHBEAT_BASE_URL` (default: `https://api.ethbeat.org/v1`; value secured by layer 2s and their transactions in `/v1/series`)
-- `EVENTS` (default: unset; `1` reads the sources of [events](#events))
+- `EVENTS` (default: unset; `1` reads the sources of [events](#events) and the [status of exchanges](#get-v1exchange-status))
 - `NOTICES_OFF` (default: empty; exchanges whose notices are left out of the events, by id and separated by commas, such as `bybit,kucoin`)
 - `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL`, `SEC_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`, `https://www.sec.gov`)
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
