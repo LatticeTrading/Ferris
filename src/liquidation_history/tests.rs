@@ -529,7 +529,7 @@ async fn bitfinexs_past_and_news_meet_without_a_double_or_missing_position() {
     });
     back.await.unwrap();
     let mut steps = 0;
-    while spans(&store, &[bitfinex::SOURCE]).await[0].since > start - count * 100_000 {
+    while spans(&store, &[bitfinex::SOURCE]).await[0].since > 1_564_272_000_000 {
         reader.step(&markets, &mut news).await.unwrap();
         steps += 1;
         assert!(steps < 100);

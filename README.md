@@ -638,7 +638,7 @@ curl -X POST http://127.0.0.1:8787/v1/fetchImpact -H 'content-type: application/
 
 Snapshot endpoint for exchange symbols/market metadata, acquired from stock CCXT. Display symbols use `BASE/QUOTE` without a settlement suffix; base/quote naming follows CCXT, except Extended preserves its native collateral display name. Symbols are not unique market identities and must not be normalized into IDs.
 
-Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. It is the venue's own filing, not a judgement: Binance `underlyingType` (futures only), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`. Hyperliquid's own perpetuals are `crypto`, its builder markets are filed by `perpCategories`, and its spot tokens are `null`. Every other exchange is `null`.
+Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. The venue's own filing goes first: Binance `underlyingType` (not on spot, and on options only for commodities), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`, Aster `underlyingSubType`, TxFlow `marketTags`. Hyperliquid's own perpetuals are `crypto`, and its builder markets are filed by `perpCategories`. Where a venue is silent, a market of a coin listed in `src/data/coins.json` is `crypto`. Everything else stays `null`, and so do nine tickers that are both a coin and a stock (`BB`, `C`, `CAT`, `CVX`, `FORM`, `ON`, `PURR`, `QNT`, `STX`).
 
 Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
 
@@ -737,7 +737,7 @@ Default statistics enumerate active USDⓈ-M perpetuals. Explicit `category: "in
 
 **Open interest of options requires selected `marketIds`** (up to 100 inputs). An all-market request for options containing `openInterest` returns HTTP 400 / `VALIDATION_ERROR`; a WS command returns the corresponding error frame. Overlapping HTTP/WS selections share one per-market stock `fetchOpenInterest` observation and polling deadline. Inactive selections do not issue an OI call.
 
-Stock `fetchTickers`, `fetchFundingRates`, and `fetchFundingIntervals` supply last/volume and perpetual funding/mark/index. Options use `fetchMarkPrices` for mark and stock implicit `eapiPublicGetIndex`, shared once per catalog underlying, for index. Ticker `exercisePrice` becomes a settlement estimate near expiry and is not used as index. Funding retains its raw decimal string, `currentUnclassified` kind, `decimalFraction` unit, and positive native `nextFundingTime`. The funding-interval endpoint reports exceptions; a market without qualified interval metadata keeps null intervals/equivalents, not an assumed eight hours. Last-settled funding and funding history are unsupported.
+Stock `fetchTickers`, `fetchFundingRates`, and `fetchFundingIntervals` supply last/volume and perpetual funding/mark/index. Options use `fetchMarkPrices` for mark and stock implicit `eapiPublicGetIndex`, shared once per catalog underlying, for index. Ticker `exercisePrice` becomes a settlement estimate near expiry and is not used as index. Funding retains its raw decimal string, `currentUnclassified` kind, `decimalFraction` unit, and positive native `nextFundingTime`. The interval of a USD-M market comes from the funding-interval endpoint, which lists every perpetual; one it leaves out keeps null intervals/equivalents. COIN-M lists only contracts whose interval was changed, so a perpetual missing there settles every eight hours. If the list cannot be read, intervals and equivalents are null. Last-settled funding and funding history are unsupported.
 
 Bulk acquisition polls every 30 seconds; each observation expires after 90 seconds. Catalog metadata is shared with the other CCXT endpoints. `BINANCE_BASE_URL` defaults to `https://fapi.binance.com`; a custom gateway must serve every requested product's stock path. See the [numeric unit table](#numeric-statistics-units) before interpreting derivative amounts.
 
@@ -1622,9 +1622,25 @@ Ferris can keep the past of every perpetual and dated future: open interest, mar
 | both | Rounds, totals and markets come from `RECORDER_READ`. The jobs named in `RECORDER_JOBS` write their own tables to `RECORDER_PATH`. |
 | `RECORDER_JOBS=<names>` | The jobs that may run, comma-separated (default: all): `rounds`, `past`, `funding`, `ratios`, `books`, `closes`, `liquidations`, `apps`, `network`. An unknown name stops the start. |
 
+Each exchange has its place in the first 40 seconds of every minute. Its round takes what a viewer's statistics poll brought in the 45 seconds before, or else asks the exchange itself, as one poll does; it never counts as a viewer. Lighter and Hyperliquid send their values over a socket that stays open, so they cost no requests. Open interest on Binance and Aster comes from the sweep described under `/v1/fetchMarketStats`, which then runs all the time: 60 seconds apart for Binance's 80 largest markets, 5 minutes for the others. Binance COIN-M is asked every 5 minutes. A value is stored once, in the minute of the first round after it was received, so a figure that has not been read again leaves its minute empty. An exchange that refuses a request for its rate is asked half as often for an hour. A failed round leaves only that exchange's minute empty.
+
 The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
 
 A day's file also holds what other modules keep of that day and cannot fetch again: the liquidations, their markets and the times they were read. Rows that are added to a day after its file was written, such as Bitfinex's past, are not in it; they are fetched again.
+
+**The exchanges' own past** (job `past`). Seven exchanges publish the open interest of the time before. A background task per exchange fetches it once, after that whatever the rounds missed for more than 10 minutes, a time the server was down included. It goes back from now, the most traded markets first, and writes only into minutes that have no value: on 5-minute marks, or on full hours where the exchange has nothing finer. A restart goes on where it stopped. What it fetched shows in `openInterestSince`.
+
+| Exchange | How far, how fine | Also | Requests a minute |
+|---|---|---|---|
+| Binance USD-M | 30 days, 5 min | mark price (value ÷ amount) | 40 |
+| Bybit | 30 days at 5 min, a year at 1 h | – | 300 |
+| KuCoin | 7 days, 5 min | – | 300 |
+| Extended | since July 2025, 1 h | – | 120 |
+| Phoenix | since November 2025, 1 h | mark and index price | 60 |
+| Nado | since 17 November 2025, 5 min | index price | 60, for 4 markets each |
+| Bitfinex | 30 days, 5 min | mark price | 20 |
+
+Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
@@ -1729,7 +1745,7 @@ What the job `liquidations` stored, read from the database for each request. Que
 - `more` says that `limit` cut older rows. To page back, ask with `until` = the time of the oldest row plus 1 and drop the rows you have.
 - `recordedSince` is where the record begins, `null` before it does. On Bitfinex and Nado it moves back while their past is fetched: about 2 hours for Nado, longer for Bitfinex, at 3 requests a minute.
 - `partial` says that some of the time asked for, after `recordedSince`, was not read: the server or the connection was down. Nothing is known of it. `stale` is true while nothing is being read, and `fetchedAt` is when it last was.
-- Other exchanges answer `501 UNSUPPORTED_FEATURE`; a `marketId` of another exchange `400 BAD_SYMBOL`.
+- Other exchanges answer `501 UNSUPPORTED_FEATURE`; a `marketId` of another exchange `400 BAD_SYMBOL`; one the operator switched off `503 SOURCE_OFF`.
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 
@@ -1813,6 +1829,7 @@ Defaults:
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
+- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. So far the recorder skips an exchange named here)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)

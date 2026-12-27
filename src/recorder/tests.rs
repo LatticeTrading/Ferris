@@ -153,6 +153,7 @@ fn row(exchange: &str, base: &str, mark: f64, received_at: i64) -> RoundRow {
             base: base.into(),
             quote: "USDT".into(),
             settle: Some("USDT".into()),
+            asset_class: None,
         },
         oi_sides: Sides::One,
         open_interest: None,
@@ -1049,4 +1050,24 @@ fn a_modules_tables_are_in_the_day_files_and_come_back() {
         .database()
         .execute("INSERT INTO settled VALUES (3, 'a', ?1, 0)", [MONDAY]);
     assert!(again.is_err(), "the key came back too");
+}
+
+#[test]
+fn a_ticker_of_two_assets_keeps_its_key_while_the_class_is_missing() {
+    use crate::models::AssetClass;
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let classes = [
+        (None, "CVX@bybit"),
+        (Some(AssetClass::Stock), "CVX.stock"),
+        (None, "CVX.stock"),
+        (Some(AssetClass::Crypto), "CVX"),
+        (None, "CVX"),
+    ];
+    for (minutes, (class, coin)) in (0..).zip(classes) {
+        let mut cvx = row("bybit", "CVX", 1.0, minute(minutes));
+        cvx.identity.asset_class = class;
+        bench.record(minute(minutes), vec![cvx]);
+        assert_eq!(bench.coin("bybit:CVX"), coin, "minute {minutes}");
+    }
 }

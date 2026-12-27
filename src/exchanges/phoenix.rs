@@ -209,9 +209,13 @@ struct PhoenixBook {
     asks: Vec<(f64, f64)>,
 }
 
+pub(crate) fn api_url() -> String {
+    std::env::var("PHOENIX_API_URL").unwrap_or_else(|_| API.into())
+}
+
 impl PhoenixExchange {
     pub fn new() -> Result<Self, ExchangeError> {
-        let api = std::env::var("PHOENIX_API_URL").unwrap_or_else(|_| API.into());
+        let api = api_url();
         let ws = std::env::var("PHOENIX_WS_URL").unwrap_or_else(|_| WS.into());
         Self::with_urls(api, ws)
     }
@@ -1383,7 +1387,7 @@ fn market_to_unified(m: &PhoenixMarket) -> Result<UnifiedMarket, ExchangeError> 
         market_type: UnifiedMarketType::Perp,
         expiry: None,
         fees: Some(Fees::of_fractions(Some(m.taker_fee), Some(m.maker_fee))),
-        asset_class: None,
+        asset_class: crate::coins::class_of("phoenix", &m.symbol, &m.symbol),
         active: active(&m.market_status),
         min_order_size: Some(min_order_size),
         tick_size: Some(tick_size),

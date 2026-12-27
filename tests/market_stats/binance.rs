@@ -176,16 +176,18 @@ fn funding_intervals() -> Value {
 async fn handler(State(mock): State<BinanceMock>, request: Request<axum::body::Body>) -> Response {
     let path = request.uri().path().to_string();
     let (index, reply) = match path.as_str() {
-        "/fapi/v1/exchangeInfo" => (0, mock.exchange_info.read().await.clone()),
-        "/fapi/v1/ticker/24hr" => {
+        "/fapi/v1/exchangeInfo" | "/dapi/v1/exchangeInfo" => {
+            (0, mock.exchange_info.read().await.clone())
+        }
+        "/fapi/v1/ticker/24hr" | "/dapi/v1/ticker/24hr" => {
             assert_no_symbol_filter(&request);
             (1, mock.tickers.read().await.clone())
         }
-        "/fapi/v1/premiumIndex" => {
+        "/fapi/v1/premiumIndex" | "/dapi/v1/premiumIndex" => {
             assert_no_symbol_filter(&request);
             (2, mock.premium.read().await.clone())
         }
-        "/fapi/v1/fundingInfo" => {
+        "/fapi/v1/fundingInfo" | "/dapi/v1/fundingInfo" => {
             assert_no_symbol_filter(&request);
             (3, mock.funding.read().await.clone())
         }
@@ -472,6 +474,83 @@ async fn binance_linear_source_identity_volumes_and_variable_intervals() {
     assert!(mock.interest_symbols().await.is_empty());
     assert_eq!(mock.calls()[4], 0);
     assert!(snapshot.source_failures.is_empty());
+
+    upstream_stop.send(()).unwrap();
+    upstream_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn coin_margined_perpetuals_settle_every_eight_hours_unless_listed_otherwise() {
+    let (mock, upstream, upstream_stop, upstream_task) = server().await;
+    let contract = |symbol: &str, base: &str| {
+        let mut contract = instrument(symbol, base, "USD", base, "TRADING");
+        contract["contractSize"] = json!(100);
+        contract["contractStatus"] = json!("TRADING");
+        contract
+    };
+    let mut dated = contract("BTCUSD_270326", "BTC");
+    dated["contractType"] = json!("CURRENT_QUARTER");
+    dated["deliveryDate"] = json!(4_000_000_000_000u64);
+    let perps = [
+        contract("BTCUSD_PERP", "BTC"),
+        contract("ETHUSD_PERP", "ETH"),
+    ];
+    let symbols = json!({"symbols": [perps[0], perps[1], dated]});
+    mock.set_exchange_info(StatusCode::OK, symbols).await;
+    let close = 1700000000123;
+    let rows = json!([
+        ticker("BTCUSD_PERP", "49000", "10", "0", close),
+        ticker("ETHUSD_PERP", "1700", "10", "0", close),
+        ticker("BTCUSD_270326", "49500", "10", "0", close),
+    ]);
+    mock.set_tickers(StatusCode::OK, rows).await;
+    let next = 1_700_028_800_000u64;
+    let rows = json!([
+        premium("BTCUSD_PERP", "0.0001", "49000", "49001", next),
+        premium("ETHUSD_PERP", "0.0001", "1700", "1701", next),
+        premium("BTCUSD_270326", "", "49500", "49001", 0),
+    ]);
+    *mock.premium.write().await = reply(StatusCode::OK, rows);
+    let four_hours = json!([{"symbol": "ETHUSD_PERP", "fundingIntervalHours": 4}]);
+    *mock.funding.write().await = reply(StatusCode::OK, four_hours);
+
+    let inverse = || FetchMarketStatsParams {
+        params: json!({"category": "inverse"}),
+        ..all_params()
+    };
+    let funding = |rows: &Value, kind: &str, symbol: &str| {
+        let id = json!(["binance", kind, null, null, symbol]).to_string();
+        row(rows, &id)["fields"]["funding"].clone()
+    };
+    let source = super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
+    let snapshot = source.fetch_market_stats(inverse()).await.unwrap();
+    let rows = serde_json::to_value(&snapshot.rows).unwrap();
+    let btc = funding(&rows, "perp", "BTCUSD_PERP");
+    assert_eq!(btc["value"]["paymentIntervalMs"], 28_800_000u64);
+    assert_eq!(
+        btc["value"]["equivalents"]["annualizedPercent"],
+        "10.950000"
+    );
+    let eth = funding(&rows, "perp", "ETHUSD_PERP");
+    assert_eq!(eth["value"]["paymentIntervalMs"], 14_400_000u64);
+    let dated = funding(&rows, "future", "BTCUSD_270326");
+    assert_eq!(dated["state"], "notApplicable");
+
+    // As it is today: nothing was changed.
+    *mock.funding.write().await = reply(StatusCode::OK, json!([]));
+    let snapshot = source.fetch_market_stats(inverse()).await.unwrap();
+    let rows = serde_json::to_value(&snapshot.rows).unwrap();
+    let eth = funding(&rows, "perp", "ETHUSD_PERP");
+    assert_eq!(eth["value"]["paymentIntervalMs"], 28_800_000u64);
+
+    // A list that could not be read says nothing about any contract.
+    *mock.funding.write().await = reply(StatusCode::BAD_GATEWAY, json!({}));
+    let snapshot = source.fetch_market_stats(inverse()).await.unwrap();
+    let rows = serde_json::to_value(&snapshot.rows).unwrap();
+    let btc = funding(&rows, "perp", "BTCUSD_PERP");
+    assert_eq!(btc["value"]["rate"], "0.0001");
+    assert_eq!(btc["value"]["paymentIntervalMs"], Value::Null);
+    assert_eq!(btc["value"]["equivalents"], Value::Null);
 
     upstream_stop.send(()).unwrap();
     upstream_task.await.unwrap();

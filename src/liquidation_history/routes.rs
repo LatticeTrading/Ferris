@@ -16,6 +16,7 @@ use super::{
 use crate::{
     proxy_cache::now_ms,
     recorder::{Job, Recorder, RouteError, DAY, MINUTE},
+    sources::is_off,
 };
 
 const DEFAULT_LIMIT: usize = 1_000;
@@ -187,6 +188,9 @@ async fn get_liquidations(
     let source = source.ok_or_else(|| {
         RouteError::Unsupported(format!("the liquidations of {exchange} are not recorded"))
     })?;
+    if is_off(source.id) {
+        return Err(RouteError::SourceOff(exchange));
+    }
     if let Some(market_id) = &query.market_id {
         let id: Option<Vec<Option<String>>> = serde_json::from_str(market_id).ok();
         let of = id.as_ref().and_then(|id| id.first()?.as_deref());

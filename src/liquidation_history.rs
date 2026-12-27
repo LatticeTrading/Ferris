@@ -22,6 +22,7 @@ use crate::{
     exchanges::ccxt::CcxtService,
     realtime::RealtimeService,
     recorder::{Job, Recorder, StoreError},
+    sources::is_off,
 };
 
 mod binance;
@@ -56,10 +57,18 @@ pub fn start(recorder: &Recorder, ccxt: &CcxtService, realtime: &RealtimeService
             return;
         }
         let sink = store::Sink::start(store.clone());
-        tokio::spawn(binance::run(realtime, sink.clone()));
-        tokio::spawn(bybit::run(ccxt.clone(), sink, bybit::URL.into()));
-        tokio::spawn(bitfinex::run(ccxt.clone(), store.clone(), bitfinex));
-        tokio::spawn(nado::run(ccxt, store, nado));
+        if !is_off("binance") {
+            tokio::spawn(binance::run(realtime, sink.clone()));
+        }
+        if !is_off("bybit") {
+            tokio::spawn(bybit::run(ccxt.clone(), sink, bybit::URL.into()));
+        }
+        if !is_off("bitfinex") {
+            tokio::spawn(bitfinex::run(ccxt.clone(), store.clone(), bitfinex));
+        }
+        if !is_off("nado") {
+            tokio::spawn(nado::run(ccxt, store, nado));
+        }
     });
 }
 

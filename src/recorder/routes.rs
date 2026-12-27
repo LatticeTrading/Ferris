@@ -60,6 +60,8 @@ pub(crate) enum RouteError {
     /// Neither the exchange nor the recorder will ever have it.
     #[error("{0}")]
     Unsupported(String),
+    #[error("{0} is switched off on this server")]
+    SourceOff(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -71,6 +73,7 @@ impl IntoResponse for RouteError {
             Self::InvalidExchange(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EXCHANGE"),
             Self::BadSymbol(_) => (StatusCode::BAD_REQUEST, "BAD_SYMBOL"),
             Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE"),
+            Self::SourceOff(_) => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::Store(StoreError::Off | StoreError::Stopped) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "RECORDER_OFF")
             }

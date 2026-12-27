@@ -257,15 +257,21 @@ pub(super) fn page(
     let answer = answer.as_array().ok_or("an answer that is no list")?;
     let mut positions: BTreeMap<i64, Vec<Entry>> = BTreeMap::new();
     let mut oldest = None;
+    let mut newest = 0;
     // The newest comes first, also within a millisecond.
     for row in answer.iter().rev() {
         let (id, entry) = entry(row).ok_or_else(|| format!("an unknown kind of row: {row}"))?;
         oldest.get_or_insert(entry.time);
+        newest = entry.time;
         positions.entry(id).or_default().push(entry);
     }
-    // What is new has a start, and a page far from full reaches back to it.
-    let is_whole = walk.until > i64::MIN && answer.len() < PAGE / 2;
+    // A page far from full reaches back to the start of what is new. In the
+    // past it is the last one if it has nothing older than is known.
+    let is_last = walk.until > i64::MIN || oldest.is_some_and(|oldest| oldest >= walk.positions);
+    let is_whole = is_last && answer.len() < PAGE / 2;
+    // More may have begun at the oldest time, unless there is no other.
     let reached = oldest.filter(|_| !is_whole);
+    let reached = reached.map(|oldest| oldest - i64::from(oldest == newest));
     let mut found = Vec::new();
     for (id, entries) in positions {
         let Some(first) = entries.iter().find(|entry| !entry.is_trade) else {
@@ -287,9 +293,6 @@ pub(super) fn page(
         }));
     }
     let next = reached.map(|reached| {
-        let newest = walk
-            .rows
-            .min(entry(&answer[0]).map_or(walk.rows, |(_, e)| e.time));
         Walk {
             positions: reached,
             // Never so far that the same page comes again.

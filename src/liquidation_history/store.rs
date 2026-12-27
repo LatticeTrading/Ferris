@@ -269,11 +269,13 @@ struct Pending {
     markets: Vec<Names>,
     /// Finished and open stretches by source and start.
     spans: BTreeMap<(&'static str, i64), i64>,
+    /// Whether a stretch began or ended.
+    changed: bool,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.markets.is_empty()
+        self.rows.is_empty() && self.markets.is_empty() && !self.changed
     }
 }
 
@@ -291,11 +293,17 @@ async fn write_events(store: Store, mut events: mpsc::UnboundedReceiver<Event>) 
                 Some(Event::Markets(markets)) => { pending.markets.extend(markets); continue; }
                 Some(Event::Up(source)) => {
                     let now = now_ms() as i64;
-                    let since = *open.entry(source).or_insert(now);
+                    let since = *open.entry(source).or_insert_with(|| {
+                        pending.changed = true;
+                        now
+                    });
                     pending.spans.insert((source, since), now);
                     continue;
                 }
-                Some(Event::Down(source)) => { open.remove(source); continue; }
+                Some(Event::Down(source)) => {
+                    pending.changed |= open.remove(source).is_some();
+                    continue;
+                }
                 None => true,
             },
             _ = tick.tick() => false,
