@@ -369,6 +369,39 @@ fn number(value: &Value) -> f64 {
 }
 
 #[tokio::test]
+async fn a_tradifi_perpetual_with_a_delivery_date_has_the_statistics_of_a_perpetual() {
+    let (mock, upstream, upstream_stop, upstream_task) = server().await;
+    let next = 1_700_028_800_000u64;
+    {
+        let mut info = mock.exchange_info.write().await;
+        let mut flex = instrument("FLEXUSDT", "FLEX", "USDT", "USDT", "TRADING");
+        flex["contractType"] = json!("TRADIFI_PERPETUAL");
+        flex["underlyingType"] = json!("EQUITY");
+        flex["deliveryDate"] = json!(4_000_000_000_000u64);
+        info.body["symbols"].as_array_mut().unwrap().push(flex);
+        let mut tickers = mock.tickers.write().await;
+        let row = ticker("FLEXUSDT", "60.5", "10", "605", 1700000000126);
+        tickers.body.as_array_mut().unwrap().push(row);
+        let mut premium_index = mock.premium.write().await;
+        let row = premium("FLEXUSDT", "0.0002", "60.4", "60.3", next);
+        premium_index.body.as_array_mut().unwrap().push(row);
+    }
+    let source = super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
+    let snapshot = source.fetch_market_stats(all_params()).await.unwrap();
+    let rows = serde_json::to_value(&snapshot.rows).unwrap();
+    let flex = row(&rows, &id("FLEXUSDT")).as_object().unwrap();
+    assert_eq!(flex["type"], "perp");
+    assert_eq!(flex["assetClass"], "stock");
+    assert_eq!(flex.get("expiry"), Some(&Value::Null));
+    assert_eq!(flex["fields"]["funding"]["value"]["rate"], "0.0002");
+    assert_eq!(flex["fields"]["lastPrice"]["value"]["amount"], "60.5");
+    let future = json!(["binance", "future", null, null, "FUTUSDT"]).to_string();
+    assert_eq!(row(&rows, &future)["expiry"], 4_000_000_000_000u64);
+    let _ = upstream_stop.send(());
+    upstream_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn binance_linear_source_identity_volumes_and_variable_intervals() {
     let (mock, upstream, upstream_stop, upstream_task) = server().await;
     let source = super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);

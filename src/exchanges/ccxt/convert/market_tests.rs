@@ -153,6 +153,97 @@ fn existing_alias_sets_and_native_metadata_are_unchanged() {
 }
 
 #[test]
+fn venues_say_what_a_market_is_priced_on() {
+    use crate::models::AssetClass::*;
+    let classes = |venue, info: JsonValue| {
+        let mut raw = fixture(venue);
+        let given = info.as_object().unwrap().clone();
+        raw["info"].as_object_mut().unwrap().extend(given);
+        let (entry, _) = convert_market(venue, &market(raw), TICK_SIZE).unwrap();
+        entry.market.asset_class
+    };
+    for (venue, key, cases) in [
+        (
+            Venue::Binance,
+            "underlyingType",
+            vec![
+                (json!("COIN"), Some(Crypto)),
+                (json!("EQUITY"), Some(Stock)),
+                (json!("KR_EQUITY"), Some(Stock)),
+                (json!("COMMODITY"), Some(Commodity)),
+                (json!("INDEX"), Some(Index)),
+                (json!("FX"), Some(Fx)),
+                (json!("PREMARKET"), Some(PreIpo)),
+                (json!("ART"), None),
+                (json!(null), None),
+            ],
+        ),
+        (
+            Venue::Bybit,
+            "symbolType",
+            vec![
+                (json!(""), Some(Crypto)),
+                (json!("innovation"), Some(Crypto)),
+                (json!("stock"), Some(Stock)),
+                (json!("ETF"), Some(Stock)),
+                (json!("xstocks"), Some(Stock)),
+                (json!("commodity"), Some(Commodity)),
+                (json!("forex"), Some(Fx)),
+                (json!("art"), None),
+                (json!(null), None),
+            ],
+        ),
+        (
+            Venue::Kucoin,
+            "assetClass",
+            vec![
+                (json!("CRYPTO"), Some(Crypto)),
+                (json!("STOCK"), Some(Stock)),
+                (json!("METAL"), Some(Commodity)),
+                (json!("COMMODITY"), Some(Commodity)),
+                (json!(null), None),
+            ],
+        ),
+    ] {
+        for (value, expected) in cases {
+            assert_eq!(classes(venue, json!({ key: value })), expected, "{value}");
+        }
+    }
+    for (category, sub, name, description, expected) in [
+        ("Crypto", "Commodity", "PAXG", "PAX Gold", Some(Crypto)),
+        ("Crypto", "Pre-market", "PREDICT", "Predict", Some(Crypto)),
+        ("L2", "L2", "MATIC", "Polygon", Some(Crypto)),
+        ("RWA", "Equity", "TSLA_24_5", "Tesla", Some(Stock)),
+        ("RWA", "Commodity", "XAU", "Gold", Some(Commodity)),
+        ("RWA", "FX", "EUR", "Euro", Some(Fx)),
+        ("RWA", "Pre-market", "OPENAI", "OpenAI", Some(PreIpo)),
+        ("RWA", "ETF/Index", "JP225", "Nikkei 225", Some(Index)),
+        ("RWA", "ETF/Index", "SPX500m", "S&P 500", Some(Index)),
+        (
+            "RWA",
+            "ETF/Index",
+            "EWY_24_5",
+            "MSCI South Korea ETF",
+            Some(Stock),
+        ),
+        ("RWA", "ETF/Index", "KORU_24_5", "Direxion Bull 3X", None),
+        ("RWA", "TradFi", "PLACE_JPY", "PLACE_JPY", None),
+    ] {
+        let info = json!({"category": category, "subCategory": sub, "assetName": name,
+            "description": description});
+        assert_eq!(classes(Venue::Extended, info), expected, "{name}");
+    }
+    // The others do not say, whatever their metadata happens to hold.
+    for venue in [Venue::Aster, Venue::Lighter, Venue::Apex, Venue::Nado] {
+        assert_eq!(
+            classes(venue, json!({"underlyingType": "COIN"})),
+            None,
+            "{venue:?}"
+        );
+    }
+}
+
+#[test]
 fn native_settlement_metadata_does_not_rename_unified_display_assets() {
     for (venue, key) in [
         (Venue::Binance, "marginAsset"),

@@ -1,6 +1,8 @@
 //! Binance provider configuration and catalog identity policy.
 
-use ccxt::types::Market;
+use std::sync::Arc;
+
+use ccxt::{exchange::Exchange, types::Market, value::get_value_k, Value};
 use serde_json::{json, Value as JsonValue};
 
 use crate::{
@@ -13,7 +15,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -92,6 +94,69 @@ pub(in crate::exchanges::ccxt) fn identity(
         parts.settlement_asset_id = parts.settle.clone();
     }
     Ok(())
+}
+
+/// `underlyingType`, which only the futures metadata carries. Stocks are filed
+/// by their market: `EQUITY`, `HK_EQUITY`, `KR_EQUITY` and so on.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    match json_string(info, "underlyingType")?.as_str() {
+        "COIN" => Some(AssetClass::Crypto),
+        "INDEX" => Some(AssetClass::Index),
+        "COMMODITY" => Some(AssetClass::Commodity),
+        "FX" => Some(AssetClass::Fx),
+        "PREMARKET" => Some(AssetClass::PreIpo),
+        kind if kind == "EQUITY" || kind.ends_with("_EQUITY") => Some(AssetClass::Stock),
+        _ => None,
+    }
+}
+
+/// Stock knows a perpetual by the type `PERPETUAL` or by the delivery date of
+/// contracts without one, so a `TRADIFI_PERPETUAL` that got a date because it
+/// will be delisted turns into a dated future, with another symbol. Make such
+/// markets perpetuals again, for every later call too. False if there are none.
+pub(in crate::exchanges::ccxt) fn retype_perpetuals(exchange: &mut Exchange) -> bool {
+    let dated: Vec<_> = exchange
+        .markets
+        .as_map()
+        .into_iter()
+        .flatten()
+        .filter(|(_, market)| {
+            get_value_k(market, "future").as_bool() == Some(true)
+                && get_value_k(&get_value_k(market, "info"), "contractType")
+                    .as_str()
+                    .is_some_and(|kind| kind.ends_with("PERPETUAL"))
+        })
+        .map(|(symbol, market)| (symbol.clone(), market.clone()))
+        .collect();
+    let Value::Dict(markets) = &mut exchange.markets else {
+        return false;
+    };
+    let any = !dated.is_empty();
+    for (dated_symbol, mut market) in dated {
+        // `FLEX/USDT:USDT-261229` is `FLEX/USDT:USDT`.
+        let symbol = dated_symbol
+            .rsplit_once('-')
+            .map_or(dated_symbol.as_str(), |(symbol, _)| symbol);
+        for (key, value) in [
+            ("symbol", Value::from(symbol)),
+            ("type", Value::from("swap")),
+            ("swap", Value::Bool(true)),
+            ("future", Value::Bool(false)),
+            ("expiry", Value::Null),
+            ("expiryDatetime", Value::Null),
+        ] {
+            ccxt::set_value(&mut market, &Value::from(key), value);
+        }
+        let markets = Arc::make_mut(markets);
+        markets.shift_remove(&dated_symbol);
+        markets.insert(symbol.to_string(), market.clone());
+        let id = get_value_k(&market, "id");
+        ccxt::set_value(&mut exchange.markets_by_id, &id, Value::from(vec![market]));
+    }
+    any
 }
 
 pub(in crate::exchanges::ccxt) fn aliases(

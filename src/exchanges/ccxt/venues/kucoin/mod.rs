@@ -16,7 +16,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -113,6 +113,19 @@ pub(in crate::exchanges::ccxt) fn identity(
         }
     }
     Ok(())
+}
+
+/// `assetClass`, which only contracts carry.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    match json_string(info, "assetClass")?.as_str() {
+        "CRYPTO" => Some(AssetClass::Crypto),
+        "STOCK" => Some(AssetClass::Stock),
+        "COMMODITY" | "METAL" => Some(AssetClass::Commodity),
+        _ => None,
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn aliases(

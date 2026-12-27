@@ -421,6 +421,8 @@ fn source_rows(receipt: u64) -> Vec<MarketStatsRow> {
                     base: native.into(),
                     quote: "USDC".into(),
                     market_type: UnifiedMarketType::Perp,
+                    expiry: None,
+                    asset_class: None,
                     active: true,
                     min_order_size: Some(0.001),
                     tick_size: Some(0.01),

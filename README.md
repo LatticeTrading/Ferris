@@ -46,6 +46,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -104,7 +105,7 @@ Book display depth uses top-level `limit`, then `params.levels`, `depth`, `limit
 - Lighter retains `set_timestamp_to_end`/`setTimestampToEnd`. Hyperliquid books retain `nSigFigs` and `mantissa`. Binance linear and Bybit contract books expose `rpi: true`; Bybit RPI is capped at 1,000.
 - Unknown/unavailable options return 501 / `UNSUPPORTED_FEATURE`; invalid symbols or conflicting selectors return 400 / `BAD_SYMBOL`. Catalog errors retain the nested `{error:{code,message}}` envelope; ordinary snapshot errors remain flat `{code,message}`.
 - CCXT catalogs are loaded at start (venues side by side, each within its rate limit, without delaying start-up; one that fails is asked again after a growing pause of 5 seconds to 5 minutes) and shared per acquisition profile by every request. A copy older than 30 seconds is still served at once while one reload runs behind it. After a failed reload the copy is kept (statistics then report `enumerationComplete: false` and the failure in `sourceFailures`) and further reloads wait out the same growing pause. A copy older than one hour is no longer served: requests then wait for the venue and get its error if it is down. A symbol that is unknown to a copy at least 30 seconds old waits for one reload before it is rejected (at most one such extra reload per reuse period), so new listings are found on first request. Nothing reloads without a request, so an idle venue costs no upstream calls. The `timestamp` of a `fetchMarkets` response is when its rows were received from the venue, not when the request was answered; only Variational reports the answer's time, over its own 30-second cache.
-- Hyperliquid loads one catalog for every product: `spotMeta`, both context lists, `perpDexs` and one request per deployer DEX, at the default `info` weight against a 1,200-per-minute IP budget. Without statistics viewers it is reloaded after five minutes (`HYPERLIQUID_CATALOG_TTL_MS`). Its statistics are values of that same load, so while they are watched the poll keeps the catalog fresh and no request is made twice.
+- Hyperliquid loads one catalog for every product: `spotMeta`, both context lists, `perpDexs` and one request per deployer DEX, at the default `info` weight against a 1,200-per-minute IP budget. Without statistics viewers it is reloaded after five minutes (`HYPERLIQUID_CATALOG_TTL_MS`). Its statistics are values of that same load, so while they are watched the poll keeps the catalog fresh and no request is made twice. The classes of builder markets (`perpCategories`, one more request) are read at most once per `HYPERLIQUID_CATALOG_TTL_MS`; if that fails, the catalog loads all the same with the classes known before, or `null`.
 - Trades, candles and books of one CCXT exchange are fetched side by side, at most 16 calls of each kind at a time, within one stock CCXT rate limit. Catalog loads and statistics polls share another, so no request waits for the cost of those, or for a call of another kind that the exchange leaves unanswered. Hyperliquid snapshots and all Lighter, KuCoin and Nado requests are spaced wider than stock CCXT spaces them, to keep the exchange's total within its budget. After an upstream rate refusal the exchange gets one call at a time until it answers one otherwise, or leaves one unanswered for the whole request timeout. A failed call does not reload the exchange's metadata.
 - Equal CCXT `fetchTrades`, `fetchOHLCV`, and `fetchOrderBook` requests that are pending at the same time share one upstream call, and every caller receives its result or its error. If the connection to the exchange is lost before a complete answer and at least two callers are still waiting, the call is made once more before the error is returned; timeouts are not retried, and of the exchange's own answers only a Bybit rate-limit refusal is (next item). Equal means the same exchange, `symbol` spelling, `limit`, `since`, `timeframe`, and `params`, where only the key order inside `params` is ignored. This is not a cache: once the answer is delivered, the next request makes its own call. A queued request whose callers have all disconnected is not sent upstream.
 - When Bybit refuses a `fetchTrades`, `fetchOHLCV`, or `fetchOrderBook` call for its rate (`retCode` 10006, or HTTP 429 without a JSON body), the call is made again after a pause of half a second, at most four times, only while a caller is still waiting, and not once the request is eight seconds old. That adds at most two seconds plus the time of the repeated calls, and more only if several are refused at once, which then also wait for each other's pauses; if the last one is refused too, its error is returned as `UPSTREAM_REQUEST_FAILED`. No other Bybit trades, candles or book request is sent during a pause, not even one that was waiting for the rate limit already, and the refused one then goes first. Statistics polls, metadata loads and other exchanges are neither delayed nor retried.
@@ -599,6 +600,10 @@ Response body (CCXT-like `OrderBook`):
 
 Snapshot endpoint for exchange symbols/market metadata, acquired from stock CCXT. Display symbols use `BASE/QUOTE` without a settlement suffix; base/quote naming follows CCXT, except Extended preserves its native collateral display name. Symbols are not unique market identities and must not be normalized into IDs.
 
+Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. It is the venue's own filing, not a judgement: Binance `underlyingType` (futures only), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`. Hyperliquid's own perpetuals are `crypto`, its builder markets are filed by `perpCategories`, and its spot tokens are `null`. Every other exchange is `null`.
+
+Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
+
 Every retained catalog row includes `marketId`, `exchangeMarketId`, `category`, `dex`, `contractType`, `settle`, and `settlementAssetId`. Opaque IDs preserve native market/product identity; do not derive them from display symbols. Hyperliquid primary perps have `dex: ""`, and spot IDs use metadata `@index`. Binance/Aster IDs preserve native symbols with null category/DEX, for example `["binance","perp",null,null,"BTCUSDT"]`; native `marginAsset` supplies contract settlement. Bybit IDs carry product category and native contract settlement. Extended uses native `BTC-USD` and USD collateral identity; `info.isRfq`/`info.isOffHours` retain execution metadata when present. Lighter IDs use numeric native IDs as strings. Statistics still accept only their existing supported products/scopes; catalog identity alone is not a statistics capability.
 
 
@@ -626,6 +631,8 @@ Response body:
       "base": "ADA",
       "quote": "USDT",
       "type": "perp",
+      "assetClass": "crypto",
+      "expiry": null,
       "active": true,
       "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"ADAUSDT\"]",
       "exchangeMarketId": "ADAUSDT",
@@ -1562,6 +1569,78 @@ curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### Recorder
+
+Ferris can keep the past of every perpetual and dated future: open interest, mark price, index price, funding and 24h volume, one value a minute, in one SQLite file. It is off unless a setting names a folder; `GET /v1/recorder…` then answers `503 RECORDER_OFF`. Neither route asks an exchange for anything.
+
+| Setting | Effect |
+|---|---|
+| `RECORDER_PATH=<folder>` | Records into this folder, which is made if it is missing. One process at a time: a second one logs an error and runs with the recorder off, and so does one that cannot write there. |
+| `RECORDER_READ=<folder>` | Follows the recorder of another process on this machine. Writes nothing there, takes no lock and records no rounds. |
+| both | Rounds, totals and markets come from `RECORDER_READ`. The jobs named in `RECORDER_JOBS` write their own tables to `RECORDER_PATH`. |
+| `RECORDER_JOBS=<names>` | The jobs that may run, comma-separated (default: all): `rounds`, `past`, `funding`, `ratios`, `books`, `closes`, `liquidations`, `apps`, `network`. An unknown name stops the start. |
+
+The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
+
+To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
+
+```bash
+RECORDER_PATH=/var/lib/latticeterminal/recorder ferris-market-data-backend --restore /path/to/backup
+```
+
+Values are stored to six significant digits as the exchange gave them, in coins or in dollars, and converted when they are read. Open interest counts one side. A missing value is never filled in: an exchange that updates a figure every 5 minutes has one value every 5 minutes. Markets of one coin share a key (`1000PEPE` and `kPEPE` are both `PEPE`), unless the price of one, per coin and in dollars, was more than 10% from the median for an hour: it then has a key of its own, such as `PRL@lighterxyz`, and the log says so. Markets quoted in test currencies are left out.
+
+#### `GET /v1/recorder`
+
+No parameters. Worked out once a minute.
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
+  "since": 1798329600000, "intervalMs": 60000, "coins": 1156,
+  "databaseBytes": 41230336, "lastBackupAt": 1798330260000,
+  "exchanges": [
+    {"exchange": "binance", "markets": 867, "since": 1798329600000, "lastAt": 1798340820000,
+     "minutes24h": 186, "openInterestSince": 1795737600000, "error": null}
+  ]
+}
+```
+
+- `recordedAt` is the last round, `null` before the first. `stale` is true once it is 3 minutes old.
+- `markets` and `coins` count those with a value in the last 24 hours, `minutes24h` how many of the last 1,440 minutes have one.
+- `openInterestSince` is earlier than `since` where the exchange's own past was fetched.
+- `error` says why the exchange's last round failed. A server that follows with `RECORDER_READ` does not know, and says `null`.
+
+#### `GET /v1/recorder/markets`
+
+| Parameter | Meaning |
+|---|---|
+| `exchange` | Exchange ids, comma-separated. Absent: all. |
+| `minOiUsd` | Only markets with at least this much open interest, in dollars. Default 0: also those without any. |
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false,
+  "readyAt": {"1h": 1798333200000, "4h": 1798344000000, "24h": 1798416000000, "7d": 1798934400000},
+  "columns": ["exchange", "marketId", "symbol", "coin", "coinUnits", "oiCoins", "oiUsd", "priceUsd",
+    "volume24hUsd", "fundingApr", "oi1h", "oi4h", "oi24h", "oi7d",
+    "price1h", "price4h", "price24h", "price7d", "bids1pctUsd", "asks1pctUsd", "depthComplete"],
+  "rows": [
+    ["bybit", "[\"bybit\",\"perp\",\"linear\",null,\"1000PEPEUSDT\"]", "1000PEPE/USDT", "PEPE", 1000,
+     4100000000000, 15424200, 0.000003762, 61200000, 10.95, 1.21, null, null, null,
+     -0.35, null, null, null, 402000, 388000, true]
+  ]
+}
+```
+
+- A row per market with a value in the last 10 minutes. Older values are `null`, never repeated.
+- `oiCoins` counts coins (PEPE, not 1000PEPE). `priceUsd` is the market's own mark price per coin; amounts in dollars use the coin's median price over its markets in USD, USDT, USDC and USDT0.
+- `fundingApr` is percent a year. Changes are percent: of coins for open interest, of the mark price for `price…`. The 7-day change compares with the nearest full hour.
+- `readyAt` is when the recording covers a window.
+- `bids1pctUsd` and `asks1pctUsd` rest within 1% of mid: the median of up to 24 hourly books, `null` under $5M of open interest. `depthComplete: false` means at least this much.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
+
 ### Health
 
 `GET /healthz`
@@ -1638,6 +1717,7 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
+- `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)

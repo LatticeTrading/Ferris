@@ -7,6 +7,7 @@ use ferris_market_data_backend::{
         ccxt::{CatalogScope, CcxtService, Venue},
         traits::ExchangeError,
     },
+    models::UnifiedMarketType,
 };
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -109,6 +110,55 @@ fn load(
 > {
     let service = service.clone();
     tokio::spawn(async move { service.catalog(Venue::Binance, CatalogScope::Default).await })
+}
+
+#[tokio::test]
+async fn a_perpetual_about_to_be_delisted_stays_a_perpetual() {
+    let mut source = Source::start().await;
+    let service = CcxtService::start(&source.config).unwrap();
+    let mut listed = metadata("FLEX");
+    listed["symbols"][0]["contractType"] = json!("TRADIFI_PERPETUAL");
+    listed["symbols"][0]["deliveryDate"] = json!(4_133_404_800_000u64);
+    let mut delisting = listed.clone();
+    delisting["symbols"][0]["deliveryDate"] = json!(1_798_558_200_000u64);
+    let mut quarter = metadata("BTC");
+    quarter["symbols"][0]["contractType"] = json!("CURRENT_QUARTER");
+    quarter["symbols"][0]["deliveryDate"] = json!(1_798_617_600_000u64);
+    quarter["symbols"][0]["symbol"] = json!("BTCUSDT_261230");
+    delisting["symbols"]
+        .as_array_mut()
+        .unwrap()
+        .push(quarter["symbols"][0].clone());
+
+    let loading = load(&service);
+    let reply = source.request().await;
+    reply.send((StatusCode::OK, Json(listed))).unwrap();
+    let mut catalog = loading.await.unwrap().unwrap();
+    let before = catalog.catalog.resolve("FLEXUSDT", &json!({})).unwrap();
+    let before = before.market.clone();
+    // The second reload starts from markets that were corrected already.
+    for _ in 0..2 {
+        let (refresh, previous) = (service.clone(), Arc::clone(&catalog));
+        let loading = tokio::spawn(async move { refresh.refresh_catalog(&previous).await });
+        let reply = source.request().await;
+        reply
+            .send((StatusCode::OK, Json(delisting.clone())))
+            .unwrap();
+        catalog = loading.await.unwrap().unwrap();
+        for symbol in ["FLEXUSDT", "FLEX/USDT:USDT", "FLEX"] {
+            let perp = json!({"type": "perp"});
+            let entry = catalog.catalog.resolve(symbol, &perp).unwrap();
+            assert_eq!(entry.market, before, "{symbol}");
+            assert_eq!(entry.ccxt_symbol, "FLEX/USDT:USDT");
+            assert_eq!(entry.raw["type"], "swap");
+        }
+        let entry = catalog.catalog.resolve("BTCUSDT_261230", &json!({}));
+        let market = &entry.unwrap().market;
+        assert_eq!(market.market_type, UnifiedMarketType::Future);
+        assert_eq!(market.expiry, Some(1_798_617_600_000));
+        assert_eq!(catalog.catalog.entries().len(), 2);
+    }
+    service.shutdown().await.unwrap();
 }
 
 #[tokio::test]

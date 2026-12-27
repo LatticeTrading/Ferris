@@ -1,3 +1,4 @@
+pub mod coins;
 pub mod config;
 pub mod defillama;
 pub mod errors;
@@ -10,4 +11,5 @@ pub mod models;
 pub mod orderbook;
 mod proxy_cache;
 pub mod realtime;
+pub mod recorder;
 pub mod web;

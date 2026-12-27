@@ -127,7 +127,21 @@ impl Provider {
     ) -> ccxt::Result<Vec<Market>> {
         // Stock's fallible inherent method preserves acquisition errors rather
         // than presenting a failed load as an empty metadata snapshot.
-        dispatch!(self, exchange => exchange.try_load_markets(reload).await)
+        let markets = dispatch!(self, exchange => exchange.try_load_markets(reload).await)?;
+        if let Self::Binance(loaded) = &*self {
+            // The typed wrapper gives no way to change the markets it holds.
+            let mut exchange = Clone::clone(&loaded.exchange);
+            if super::super::venues::binance::retype_perpetuals(&mut exchange) {
+                exchange.internals.throttle = loaded.internals.throttle.clone();
+                exchange.internals.http_client = loaded.internals.http_client.clone();
+                let core = exchanges::binance::BinanceCore { exchange };
+                let retyped = ccxt::Binance::from_core(core);
+                let markets = retyped.markets();
+                *self = Self::Binance(retyped);
+                return Ok(markets);
+            }
+        }
+        Ok(markets)
     }
 
     pub(in crate::exchanges::ccxt) fn precision_mode(&self) -> Result<i64, ExchangeError> {
