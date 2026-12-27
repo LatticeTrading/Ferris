@@ -355,8 +355,6 @@ impl Stats<'_> {
                 min_order_size: None,
                 tick_size: None,
                 contract_size: Some(1.0),
-                asset_class: None,
-                expiry: None,
                 info: UnifiedMarketInfo::default(),
                 identity: Some(MarketIdentity {
                     market_id: format!("[\"{}\",\"{}\"]", self.exchange, self.native_id),
