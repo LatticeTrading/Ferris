@@ -159,7 +159,9 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
     TradingMetadata {
         // Stock has one old rate for every market.
         fees: if !market.contract {
-            Fees::default()
+            // <https://docs.asterdex.com/trading/spot/spot-fee-structure>, read
+            // on 2026-12-27.
+            Fees::bps(4.0, 0.5)
         } else if GROUP_B.contains(&market.id.as_str()) {
             Fees::bps(10.0, 0.0)
         } else if real_world {

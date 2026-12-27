@@ -1,7 +1,8 @@
 //! DefiLlama proxy coverage over a loopback fixture of `GET /protocols` and
 //! `GET /protocol/{slug}`. Payload shapes follow the live API as observed on
 //! 2026-11-21, including the per-token series the proxy must drop. The replies
-//! behind the chains are recorded, cut to a few rows (`fixtures/defillama`).
+//! behind the chains and the yields are recorded, cut to a few rows
+//! (`fixtures/defillama`); one pool there is invented, and says so.
 
 use std::{
     sync::{
@@ -194,16 +195,20 @@ impl Harness {
             .merge(replay("/overview/dexs", "overview_dexs"))
             .merge(replay("/overview/fees", "overview_fees"))
             .merge(replay("/stable/stablecoins", "stablecoins"))
+            .merge(replay("/yields/pools", "pools"))
+            .merge(replay("/yields/lendBorrow", "lend_borrow"))
             .with_state(upstream.clone());
         let (upstream_base, upstream_task) = serve(mock).await;
 
         let service = DefiLlamaService::new(DefiLlamaConfig {
             stablecoins_base_url: format!("{upstream_base}/stable"),
+            yields_base_url: format!("{upstream_base}/yields"),
             base_url: upstream_base,
             off: false,
             protocols_ttl: ttl,
             protocol_ttl: ttl,
             chains_ttl: ttl,
+            yields_ttl: ttl,
             failure_backoff: ttl,
             requests_per_minute,
             request_timeout: Duration::from_secs(2),
@@ -627,6 +632,8 @@ async fn invalid_queries_are_rejected_before_any_upstream_call() {
         "/v1/defillama/chains?limit=0",
         "/v1/defillama/chains?limit=501",
         "/v1/defillama/chains?chain=Solana",
+        "/v1/defillama/yields?asset=DOGE",
+        "/v1/defillama/yields?coin=ETH",
     ] {
         assert_eq!(
             harness.error_code(path, StatusCode::BAD_REQUEST).await,
@@ -784,7 +791,7 @@ async fn a_source_that_is_off_is_not_asked() {
     })
     .unwrap();
     let (base, task) = serve(defillama::router(service)).await;
-    for route in ["protocols", "protocol/aave", "chains"] {
+    for route in ["protocols", "protocol/aave", "chains", "yields"] {
         let response = reqwest::get(format!("{base}/v1/defillama/{route}"))
             .await
             .unwrap();
@@ -825,6 +832,149 @@ async fn live_chains_match_defillamas_own_page() {
         assert!((ours / theirs - 1.0).abs() < 1e-6, "{ours} vs {theirs}");
     }
     assert_eq!(body["failed"], json!([]));
+    task.abort();
+}
+
+/// Project, symbol and pool of each rate, which name it in the fixture.
+fn rates(body: &Value) -> Vec<[&str; 3]> {
+    let rows = body["yields"].as_array().unwrap().iter();
+    rows.map(|row| ["project", "symbol", "poolMeta"].map(|name| row[name].as_str().unwrap_or("")))
+        .collect()
+}
+
+fn rate<'a>(body: &'a Value, id: &str) -> &'a Value {
+    let mut rows = body["yields"].as_array().unwrap().iter();
+    rows.find(|row| row["id"] == id).unwrap()
+}
+
+const AAVE_USDC: &str = "aa70268e-4b52-42bf-a116-608b370f9501";
+const FLUID_USDC: &str = "4438dabc-7f0c-430b-8136-2722711ae663";
+const FLUID_ETH_FOR_USDC: &str = "cbb9fc26-2b9e-436a-95d0-c75e2c0f5869";
+const AAVE_V4_CBBTC: &str = "8ffd620d-343f-4d62-8801-cb3ab1b38a1d";
+
+#[tokio::test]
+async fn yields_are_the_listed_pools_with_what_borrowing_costs() {
+    let harness = Harness::start(CACHED, 60).await;
+    let (body, headers) = harness.get("/v1/defillama/yields", StatusCode::OK).await;
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=300");
+    assert_eq!(body["sourceUrl"], "https://defillama.com/yields");
+    assert_eq!(
+        (&body["stale"], &body["failed"]),
+        (&json!(false), &json!([]))
+    );
+
+    // The highest rate first. Not there: the smaller of two BUIDL pools, Aave's
+    // Umbrella, a market below the size, a pool of two coins, a token lent as
+    // collateral, and Morpho's isolated markets.
+    assert_eq!(
+        rates(&body),
+        [
+            ["maple", "USDC", "Syrup USDC"],
+            ["jito-liquid-staking", "JITOSOL", ""],
+            ["fluid-lending", "USDC", ""],
+            ["jupiter-lend", "USDC", "Earn"],
+            ["aave-v3", "USDT0", ""],
+            ["morpho-blue", "STEAKUSDC", ""],
+            ["blackrock-buidl", "BUIDL", "Institutional"],
+            ["sky-lending", "SUSDS", ""],
+            ["aave-v3", "USDC", ""],
+            ["fluid-lending", "ETH", ""],
+            ["lido", "STETH", ""],
+            ["kinetiq-khype", "KHYPE", ""],
+            ["aave-v3", "WETH", "Prime Instance"],
+            ["aave-v3", "WETH", ""],
+            ["kamino-lend", "CBBTC", "SOL/BTC Market"],
+            ["aave-v4", "CBBTC", "Core"],
+        ]
+    );
+
+    let mut lido = rate(&body, "747c1d2a-c668-4682-b9f9-296708a3dd90").clone();
+    let apr = lido["apr"].take().as_f64().unwrap();
+    assert!((apr - 2.24564).abs() < 1e-4, "{apr}");
+    assert_eq!(
+        lido,
+        json!({
+            "id": "747c1d2a-c668-4682-b9f9-296708a3dd90", "asset": "ETH", "kind": "staking",
+            "project": "lido", "chain": "Ethereum", "symbol": "STETH", "poolMeta": null,
+            "apy": 2.27104, "apyReward": null, "apr": null, "apyMean30d": 2.78729,
+            "borrowApy": null, "borrowApr": null, "sizeUsd": 15269227683.0
+        })
+    );
+
+    // What is supplied to a market, not the 352M nobody has borrowed.
+    let aave = rate(&body, AAVE_USDC);
+    assert_eq!(
+        (&aave["kind"], &aave["asset"]),
+        (&json!("lending"), &json!("USD"))
+    );
+    assert_eq!(aave["sizeUsd"], 2721624488.0);
+    assert_eq!(aave["borrowApy"], 4.57996);
+    let borrow_apr = aave["borrowApr"].as_f64().unwrap();
+    assert!((borrow_apr - 4.47819).abs() < 1e-4, "{borrow_apr}");
+    // Not in /lendBorrow: Fluid gives its deposits, Aave v4 only what is left.
+    assert_eq!(rate(&body, FLUID_USDC)["sizeUsd"], 130613970.0);
+    assert_eq!(rate(&body, AAVE_V4_CBBTC)["sizeUsd"], Value::Null);
+    // The cost of borrowing dollars against ETH is none of borrowing ETH.
+    let fluid = rate(&body, FLUID_ETH_FOR_USDC);
+    assert_eq!(
+        (&fluid["asset"], &fluid["borrowApy"]),
+        (&json!("ETH"), &Value::Null)
+    );
+
+    let bitcoin = harness.body("/v1/defillama/yields?asset=btc").await;
+    assert_eq!(
+        rates(&bitcoin),
+        [
+            ["kamino-lend", "CBBTC", "SOL/BTC Market"],
+            ["aave-v4", "CBBTC", "Core"]
+        ]
+    );
+    let mut calls = harness.upstream.calls();
+    calls.sort();
+    assert_eq!(calls, ["/yields/lendBorrow", "/yields/pools"]);
+}
+
+#[tokio::test]
+async fn yields_are_served_without_the_borrow_rates() {
+    let harness = Harness::start(CACHED, 60).await;
+    *harness.upstream.broken_path.lock().unwrap() = Some("/yields/lendBorrow");
+    let body = harness.body("/v1/defillama/yields").await;
+    assert_eq!(body["failed"], json!(["borrow"]));
+    let aave = rate(&body, AAVE_USDC);
+    assert_eq!(aave["apy"], 3.58941);
+    assert_eq!(aave["borrowApy"], Value::Null);
+    // What is left to borrow does not pass for the size.
+    assert_eq!(aave["sizeUsd"], Value::Null);
+    assert_eq!(rate(&body, FLUID_USDC)["sizeUsd"], 130613970.0);
+}
+
+/// Two requests to the real API.
+#[tokio::test]
+#[ignore = "calls the public DefiLlama API; run with: cargo test --test defillama live_yields -- --ignored --nocapture"]
+async fn live_yields_list_lido_and_every_kind() {
+    let service = DefiLlamaService::new(DefiLlamaConfig::default()).unwrap();
+    let (base, task) = serve(defillama::router(service)).await;
+    let get = |query: &'static str| {
+        let url = format!("{base}/v1/defillama/yields{query}");
+        async move {
+            let response = reqwest::get(url).await.unwrap();
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let ether = get("?asset=ETH").await;
+    let lido = rate(&ether, "747c1d2a-c668-4682-b9f9-296708a3dd90");
+    println!("{lido}");
+    let apy = lido["apy"].as_f64().unwrap();
+    assert!((1.0..5.0).contains(&apy), "{apy}");
+
+    let all = get("").await;
+    assert_eq!(all["failed"], json!([]));
+    let rows = all["yields"].as_array().unwrap();
+    let count = |name: &str, value: &str| rows.iter().filter(|row| row[name] == value).count();
+    let kinds = ["staking", "lending", "savings", "vault"].map(|kind| count("kind", kind));
+    let assets = ["ETH", "BTC", "SOL", "HYPE", "USD"].map(|asset| count("asset", asset));
+    println!("{} rows, kinds {kinds:?}, assets {assets:?}", rows.len());
+    assert!(kinds.iter().chain(&assets).all(|count| *count > 0));
     task.abort();
 }
 
