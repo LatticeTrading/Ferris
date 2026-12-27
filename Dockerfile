@@ -2,11 +2,21 @@ FROM rust:1.98.1-slim-bookworm AS builder
 
 WORKDIR /app
 
+# Dependencies take most of a build, ccxt above all. Built against an empty
+# program, their layer is reused until a manifest or vendor/ changes. Images are
+# built on the production host: three jobs leave one of its four cores free.
 COPY Cargo.toml Cargo.lock ./
-COPY src ./src
 COPY vendor ./vendor
+RUN mkdir src \
+    && echo 'fn main() {}' > src/main.rs \
+    && touch src/lib.rs \
+    && cargo build --locked --release --bin ferris-market-data-backend -j 3 \
+    && cargo clean --locked --release -p ferris-market-data-backend \
+    && rm -r src
 
-RUN cargo build --locked --release --bin ferris-market-data-backend -j 1
+COPY src ./src
+
+RUN cargo build --locked --release --bin ferris-market-data-backend -j 3
 
 FROM debian:bookworm-slim
 
