@@ -11,11 +11,11 @@ use serde::Serialize;
 
 use super::record::Record;
 use crate::hyperliquid::{
-    info::{For, InfoError},
+    info::InfoError,
     outcomes::{Kind, Market as Question, OutcomesService},
 };
 
-/// Costs about 10 of the address's 1,200 weight a minute.
+/// Costs about 14 of the address's 1,200 weight a minute.
 pub(super) const EVERY: Duration = Duration::from_secs(120);
 /// As Hyperliquid names it. It may have markets on other central banks too.
 const FED: &str = "Federal Open Market Committee";
@@ -73,9 +73,10 @@ impl Market {
     }
 }
 
-/// The markets on the Fed's decisions.
+/// The markets on the Fed's decisions. They are read as if a viewer asked:
+/// viewers of `/v1/outcomes` share the answer, and would share a refusal.
 pub(super) async fn read(outcomes: &OutcomesService) -> Result<Vec<Market>, InfoError> {
-    let markets = outcomes.markets(For::Job("fedOdds")).await?;
+    let markets = outcomes.markets().await?;
     let questions = markets.data.list.iter();
     let priced = questions.filter_map(|question| Market::new(question, markets.fetched_at));
     Ok(priced.collect())
