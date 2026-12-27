@@ -630,7 +630,7 @@ fn market_from_listing(listing: &Listing) -> Result<UnifiedMarket, ExchangeError
         expiry: None,
         // It charges none: what an order costs is in the quote.
         fees: Some(Fees::bps(0.0, 0.0)),
-        asset_class: crate::coins::class_of("variational", ticker, base),
+        asset_class: crate::coins::class_of("variational", ticker, base, UnifiedMarketType::Perp),
         active: true,
         min_order_size: None,
         tick_size: None,
