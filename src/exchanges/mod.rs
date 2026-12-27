@@ -1,3 +1,4 @@
+pub mod budget;
 mod catalog_cache;
 pub mod ccxt;
 pub mod open_interest;
