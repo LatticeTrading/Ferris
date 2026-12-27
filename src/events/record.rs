@@ -7,6 +7,8 @@ use serde::Serialize;
 pub enum Kind {
     Upgrade,
     Vote,
+    /// An issuer made or destroyed a large amount.
+    Stablecoin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -48,4 +50,7 @@ pub struct Record {
     /// Coins, by the names of [`crate::coins`].
     pub assets: Vec<String>,
     pub url: Option<String>,
+    /// Only of [`Kind::Stablecoin`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_usd: Option<f64>,
 }

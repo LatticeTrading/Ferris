@@ -141,5 +141,6 @@ fn record(proposal: Proposal) -> Option<Record> {
         published_at: Some(proposal.created * 1000),
         assets: vec![coin.to_string()],
         url: Some(format!("{SITE}/#/s:{space}/proposal/{}", proposal.id)),
+        amount_usd: None,
     })
 }

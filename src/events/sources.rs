@@ -2,6 +2,7 @@
 
 pub mod forkcast;
 pub mod snapshot;
+pub mod stablecoins;
 
 use std::time::Duration;
 
