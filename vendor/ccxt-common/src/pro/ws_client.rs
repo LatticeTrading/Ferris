@@ -21,6 +21,7 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use futures::{SinkExt, StreamExt};
@@ -794,10 +795,15 @@ pub async fn ensure_client_with_headers(
         let _ = write.close().await;
     });
 
+    // Set by every inbound frame, cleared with every keep-alive Ping.
+    let heard = Arc::new(AtomicBool::new(true));
+
     // Reader task: decode frames → incoming queue.
     let st = state.clone();
+    let hears = heard.clone();
     tokio::spawn(async move {
         while let Some(frame) = read.next().await {
+            hears.store(true, Ordering::Relaxed);
             match frame {
                 Ok(Message::Text(t)) => st.push_incoming(parse_text(&t)),
                 Ok(Message::Binary(b)) => st.push_incoming(if decompress_binary { parse_binary(&b) } else { parse_raw_binary(&b) }),
@@ -814,15 +820,22 @@ pub async fn ensure_client_with_headers(
         });
     });
 
-    // Keep-alive: an unsolicited Ping every 30s; the peer's Pong updates
-    // last_pong. (Full miss-count RequestTimeout handling is a later refinement.)
+    // Keep-alive: a Ping every 15s. When nothing at all came since the previous
+    // one, not even its Pong, the peer is gone without having closed: close the
+    // client, as the reader does when the socket ends. Sleeping between Pings
+    // leaves each the whole period; an interval would catch up after a pause.
     let st2 = state.clone();
     tokio::spawn(async move {
-        let mut iv = tokio::time::interval(std::time::Duration::from_secs(30));
-        iv.tick().await; // first tick fires immediately; skip it
         loop {
-            iv.tick().await;
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             if st2.is_closed() {
+                break;
+            }
+            if !heard.swap(false, Ordering::Relaxed) {
+                st2.with_mut(|c| {
+                    c.connected = false;
+                    c.closed = true;
+                });
                 break;
             }
             if !st2.send_ping() {

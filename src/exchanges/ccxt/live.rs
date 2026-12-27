@@ -94,9 +94,9 @@ const BOOK_SILENCE: Duration = Duration::from_secs(75);
 /// replacement that did not help doubles the limit up to this one.
 const MAX_BOOK_SILENCE: Duration = Duration::from_secs(600);
 
-/// Venues whose dead peer only shows as missing data: stock has no application
-/// ping for them (see `Protocol::HEARTBEAT` for the others) and its client
-/// keeps the protocol-level Pong to itself.
+/// Venues without an application ping in stock (see `Protocol::HEARTBEAT` for
+/// the others). The client's own Ping finds a peer that is gone; this finds one
+/// that still answers it but no longer sends the book.
 fn silence_is_death(venue: Venue) -> bool {
     matches!(venue, Venue::Binance | Venue::Aster | Venue::Extended)
 }
