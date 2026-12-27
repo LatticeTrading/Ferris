@@ -2505,7 +2505,7 @@ Who holds which positions on an exchange that lets anybody ask. Ferris reads the
 
 | Setting | Effect |
 |---|---|
-| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to `<file>.tmp` first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours (Lighter's: 48) are dropped. A file that cannot be read is logged, and the census starts empty. Only one process per IP address should do this. |
+| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to a file beside it first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours (Lighter's: 48) are dropped. A file that cannot be read, also one of another version, is logged and renamed to `<file>.unreadable-<time>`, of which the newest two stay, and the census starts empty. Only one process per IP address should do this. |
 | `CENSUS_READ=<file>` | Reads the file of another process on this machine whenever it changes, within 10 seconds, and asks nobody. `503 CENSUS_OFF` until it could be read once. |
 | `CENSUS_LIGHTER_DAYS` (default 90, 1 to 365) | Days of Lighter's trades to begin with. Asking for more days than were read reads all of them again. |
 | `SOLANA_RPC_URL=<address>` | Where Jupiter's positions are read, by default the public `https://api.mainnet-beta.solana.com`. It has to answer `getProgramAccounts`. |

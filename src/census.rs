@@ -254,6 +254,9 @@ struct Inner {
     budget: Budget,
     stop: watch::Sender<bool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Held while the file is written. A save goes on when its task is ended,
+    /// and the next one has to come after it.
+    saving: Mutex<()>,
 }
 
 fn now() -> i64 {
@@ -262,7 +265,7 @@ fn now() -> i64 {
 
 impl Census {
     /// `venues` are asked only if the census runs here. Nothing here stops the
-    /// server: a file that cannot be read is logged and replaced, one that
+    /// server: a file that cannot be read is logged and set aside, one that
     /// cannot be written is logged.
     pub async fn start(config: CensusConfig, venues: Vec<Arc<dyn Venue>>, budget: Budget) -> Self {
         let venues = match config.path {
@@ -289,6 +292,7 @@ impl Census {
                 budget,
                 stop: watch::channel(false).0,
                 tasks: Mutex::default(),
+                saving: Mutex::default(),
             }),
         };
         let mut tasks = Vec::new();
@@ -351,7 +355,16 @@ fn restored(path: &Path, venues: &[Arc<dyn Venue>], now: i64) -> State {
         Ok(state) => state,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::new(),
         Err(error) => {
-            tracing::error!(path = %path.display(), %error, "the census starts empty: its file cannot be read");
+            match state::set_aside(path, now) {
+                Ok(kept) => tracing::error!(
+                    path = %path.display(), %error, kept = %kept.display(),
+                    "the census starts empty: its file cannot be read and is kept under another name"
+                ),
+                Err(refused) => tracing::error!(
+                    path = %path.display(), %error, %refused,
+                    "the census starts empty: its file cannot be read nor renamed"
+                ),
+            }
             State::new()
         }
     };
@@ -405,6 +418,7 @@ impl Inner {
 
     async fn save(self: Arc<Self>) {
         let saving = tokio::task::spawn_blocking(move || {
+            let _saving = self.saving.lock();
             let (Some(path), Some(mut state)) = (&self.path, self.state.read().clone()) else {
                 return;
             };

@@ -262,14 +262,44 @@ async fn a_restart_drops_what_was_not_confirmed_for_a_day() {
 }
 
 #[tokio::test]
-async fn a_torn_file_is_replaced() {
+async fn an_unreadable_file_is_kept_under_another_name() {
     let file = File::new("torn");
     let feed = |census: &Handle| feed_two(census, now());
     run(&file, made_up(feed)).await.stop().await;
     let whole = std::fs::read(&file.0).unwrap();
-    std::fs::write(&file.0, &whole[..whole.len() / 2]).unwrap();
+    let folder = file.0.parent().unwrap();
+    let aside = || {
+        let files = std::fs::read_dir(folder).unwrap();
+        let paths = files.map(|file| file.unwrap().path());
+        let mut aside: Vec<_> = paths.filter(|path| *path != file.0).collect();
+        aside.sort();
+        aside
+    };
+    // Set aside long ago; the newest two of all stay.
+    for time in [100, 200] {
+        std::fs::write(folder.join(format!("census.json.unreadable-{time}")), "").unwrap();
+    }
+    // What a later version wrote: this one is no better than a torn file.
+    let mut later: Value = serde_json::from_slice(&whole).unwrap();
+    later["version"] = json!(99);
+    let later = later.to_string().into_bytes();
+    std::fs::write(&file.0, &later).unwrap();
+    run(&file, made_up(|_| {})).await.stop().await;
+    let kept = aside();
+    assert_eq!(kept.len(), 2);
+    assert!(kept
+        .iter()
+        .any(|path| std::fs::read(path).unwrap() == later));
 
+    let torn = &whole[..whole.len() / 2];
+    std::fs::write(&file.0, torn).unwrap();
     let census = run(&file, made_up(|_| {})).await;
+    let kept: Vec<_> = aside()
+        .iter()
+        .map(|it| std::fs::read(it).unwrap())
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.contains(&later) && kept.contains(&torn.to_vec()));
     let (status, overview) = get(&census, "/v1/census").await;
     let venue = &overview["venues"][0];
     assert_eq!((status, &venue["wallets"]), (200, &json!(0)));
@@ -277,6 +307,34 @@ async fn a_torn_file_is_replaced() {
     assert_eq!(venue["fetchedAt"], Value::Null);
     census.stop().await;
     assert!(State::read(&file.0).is_ok());
+}
+
+/// `stop` ends the task of a save, not the save.
+#[tokio::test]
+async fn a_save_waits_for_the_one_before_it() {
+    let file = File::new("saves");
+    let census = run(&file, made_up(|census| feed_two(census, now()))).await;
+    // An earlier one that is still writing.
+    let (inner, (release, released)) = (census.inner.clone(), std::sync::mpsc::channel::<()>());
+    let (hold, held) = tokio::sync::oneshot::channel();
+    let earlier = std::thread::spawn(move || {
+        let _saving = inner.saving.lock();
+        hold.send(()).unwrap();
+        let _ = released.recv();
+    });
+    held.await.unwrap();
+    let mut save = Box::pin(census.inner.clone().save());
+    let waits = tokio::time::timeout(Duration::from_millis(100), &mut save).await;
+    assert!(waits.is_err() && !file.0.exists());
+    // The later one writes what is known by then.
+    census.set_part("late", json!(1));
+    drop(release);
+    save.await;
+    earlier.join().unwrap();
+    assert_eq!(State::read(&file.0).unwrap().parts["late"], json!(1));
+    census.stop().await;
+    let files = std::fs::read_dir(file.0.parent().unwrap()).unwrap();
+    assert_eq!(files.count(), 1, "nothing unfinished is left");
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{self, BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -520,14 +520,59 @@ impl State {
         Ok(state)
     }
 
-    /// The file is either the old one or the new one, never a part of one.
+    /// The file is either the old one or the new one, never a part of one. No
+    /// two writes share the unfinished one: a process does one at a time.
     pub fn write(&self, path: &Path) -> io::Result<()> {
-        let mut unfinished = path.as_os_str().to_owned();
-        unfinished.push(".tmp");
-        let mut file = BufWriter::new(std::fs::File::create(&unfinished)?);
+        let unfinished = beside(path, &format!(".{}.tmp", std::process::id()));
+        let written = self.write_whole(&unfinished);
+        let written = written.and_then(|()| std::fs::rename(&unfinished, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&unfinished);
+        }
+        written
+    }
+
+    fn write_whole(&self, path: &Path) -> io::Result<()> {
+        let mut file = BufWriter::new(std::fs::File::create(path)?);
         serde_json::to_writer(&mut file, self)?;
         file.flush()?;
-        file.get_ref().sync_all()?;
-        std::fs::rename(&unfinished, path)
+        file.get_ref().sync_all()
     }
+}
+
+/// `path` with something after its name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+const UNREADABLE: &str = ".unreadable-";
+/// Of the files set aside, the newest that stay.
+const KEPT_UNREADABLE: usize = 2;
+
+/// Gives a file that cannot be read another name, so that the next write does
+/// not replace it: another version of the program may still read it.
+pub(super) fn set_aside(path: &Path, now: i64) -> io::Result<PathBuf> {
+    let mut names = (now..).map(|time| beside(path, &format!("{UNREADABLE}{time}")));
+    let kept = names.find(|name| !name.exists()).expect("a free name");
+    std::fs::rename(path, &kept)?;
+    let name = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
+    let prefix = name(path).map(|name| name + UNREADABLE);
+    let folder = path.parent().filter(|it| !it.as_os_str().is_empty());
+    let files = std::fs::read_dir(folder.unwrap_or(Path::new(".")))?.flatten();
+    let mut all: Vec<(i64, PathBuf)> = files
+        .filter_map(|file| {
+            let file = file.path();
+            let time = name(&file)?.strip_prefix(prefix.as_ref()?)?.parse();
+            Some((time.ok()?, file))
+        })
+        .collect();
+    all.sort();
+    for (_, old) in all.iter().rev().skip(KEPT_UNREADABLE) {
+        if let Err(error) = std::fs::remove_file(old) {
+            tracing::warn!(path = %old.display(), %error, "an old census file stays");
+        }
+    }
+    Ok(kept)
 }
