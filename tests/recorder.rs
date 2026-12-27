@@ -254,6 +254,63 @@ async fn rounds_reach_the_routes_and_the_read_functions() {
     )
     .await;
     assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+    let (status, body) = get(&base, "/v1/market-totals").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["by"], &body["silent"]),
+        (&json!("exchange"), &json!([]))
+    );
+    let total = &body["total"];
+    assert_eq!(
+        (&total["exchanges"], &total["keys"]),
+        (&json!(3), &json!(3))
+    );
+    let shares: Vec<_> = body["rows"].as_array().unwrap().iter().collect();
+    let shares = shares.iter().map(|row| row["oiShare"].as_f64().unwrap());
+    assert!((shares.sum::<f64>() - 100.0).abs() < 0.001);
+    let (_, body) = get(&base, "/v1/market-totals?by=coin&limit=1").await;
+    let rows = body["rows"].as_array().unwrap();
+    assert_eq!((rows.len(), &rows[0]["key"]), (1, &json!("BTC")));
+    assert_eq!(rows[0]["oiUsd"], 50_286_000.0);
+    assert_eq!(
+        rows[0]["largest"],
+        json!({"exchange": "binance", "marketId": btc})
+    );
+    assert_eq!(
+        (&rows[0]["fundingApr"], &rows[0]["fundingLow"]),
+        (&Value::Null, &Value::Null)
+    );
+    // Another market's spelling finds the coin; what nobody recorded does not.
+    let pepe = market_id("bybit", "1000PEPE");
+    let ids = json!([pepe, "[\"unknown\"]"]).to_string();
+    let url = reqwest::Url::parse_with_params(
+        &format!("{base}/v1/market-totals"),
+        [("by", "coin"), ("limit", "1"), ("marketIds", &ids)],
+    );
+    let body: Value = reqwest::get(url.unwrap())
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(body["rows"][0]["key"], "PEPE");
+    assert_eq!(body["rows"][0]["marketIds"], json!([pepe]));
+    for query in [
+        "?limit=0",
+        "?limit=2001",
+        "?by=market",
+        "?unknown=1",
+        "?marketIds=[]",
+        "?by=coin&marketIds=BTC",
+    ] {
+        let (status, body) = get(&base, &format!("/v1/market-totals{query}")).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::BAD_REQUEST, &json!("VALIDATION_ERROR"))
+        );
+    }
+
     for (query, expected, code) in [
         ("?exchange=nowhere", 422, "INVALID_EXCHANGE"),
         ("?minOiUsd=-1", 400, "VALIDATION_ERROR"),
@@ -386,7 +443,11 @@ async fn the_server_runs_with_the_recorder_off_on_and_impossible() {
     ];
     for settings in off {
         let server = Server::start(settings).await;
-        for path in ["/v1/recorder", "/v1/recorder/markets?exchange=bybit"] {
+        for path in [
+            "/v1/recorder",
+            "/v1/recorder/markets?exchange=bybit",
+            "/v1/market-totals",
+        ] {
             let (status, body) = get(&server.base, path).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{settings:?}");
             assert_eq!(body["code"], "RECORDER_OFF");

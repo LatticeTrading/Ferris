@@ -33,12 +33,36 @@ use crate::impact::{self, Impact, ImpactError};
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, FetchMarketStatsParams, FetchMarketsParams,
     FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, MarketCatalog,
-    MarketStatsCapabilities, Timeframes,
+    MarketStatsCapabilities, Timeframes, UnifiedMarketType,
 };
+use crate::orderbook::BookPolicy;
 use async_trait::async_trait;
 use rest::{SnapshotRequest, SnapshotResponse};
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+impl CcxtService {
+    /// The catalog that lists the market of a Ferris market id.
+    pub(crate) async fn catalog_of(
+        &self,
+        venue: Venue,
+        product: UnifiedMarketType,
+        category: Option<&str>,
+    ) -> Result<Arc<CatalogSnapshot>, ExchangeError> {
+        let scope = catalog::catalog_scope(
+            venue,
+            &serde_json::json!({"type": product, "category": category}),
+        )?;
+        self.catalog(venue, scope).await
+    }
+}
+
+impl CatalogMarket {
+    /// What the exchange's amounts of this market count.
+    pub(crate) fn amounts(&self, venue: Venue) -> BookPolicy {
+        book::policy(venue, self, 0)
+    }
+}
 
 pub struct CcxtExchange {
     venue: Venue,

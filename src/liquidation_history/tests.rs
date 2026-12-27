@@ -25,7 +25,7 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    binance, bitfinex, bybit, client, nado, router,
+    binance, bitfinex, buckets, bybit, client, nado, router,
     store::{self, covered, newest, Covered, Found, Query, Sink},
 };
 use crate::{
@@ -33,7 +33,7 @@ use crate::{
     models::Liquidation,
     proxy_cache::now_ms,
     realtime::{LiquidationBatch, Publication, RealtimeReceiver, RealtimeUpdate},
-    recorder::{self, Recorder, RecorderConfig, Store, DAY, HOUR, MINUTE},
+    recorder::{self, read::Span, Recorder, RecorderConfig, Store, DAY, HOUR, MINUTE},
 };
 
 struct Folder(PathBuf);
@@ -772,4 +772,145 @@ async fn liquidations_come_back_from_the_daily_backup() {
     assert_eq!(rows[0].names.symbol.as_deref(), Some("HYPE/USDT"));
     assert_eq!(spans(&store, &["bybit/linear/0"]).await.len(), 1);
     restored.stop().await;
+}
+
+#[tokio::test]
+async fn a_bucket_is_zero_only_where_somebody_was_reading() {
+    let folder = Folder::new();
+    let (recorder, store) = database(&folder).await;
+    let day = now().div_euclid(DAY) * DAY - 2 * DAY;
+    let at = move |hours: i64| day + hours * HOUR;
+    let long = Liquidation {
+        side: Some("sell".into()),
+        ..liquidation("bybit", "HYPE", at(1) + 5, 3.0)
+    };
+    let rows = [
+        long,
+        liquidation("bybit", "HYPE", at(2) - 1, 1.0),
+        // Three hours later the connection was gone for the end of the hour.
+        liquidation("bybit", "HYPE", at(4) + 10, 2.0),
+    ];
+    let market_id = rows[0].market_id.clone().unwrap();
+    let source = bybit::source_of(&market_id).unwrap();
+    let write = store.write(move |db| {
+        store::save(db, &store::rows(&rows))?;
+        db.execute("UPDATE liquidation_market SET since = ?1", [at(0) + 1])?;
+        let first = Covered {
+            since: at(0) - 5 * HOUR,
+            until: at(4) + 30 * MINUTE,
+        };
+        store::cover(db, source, first)?;
+        let second = Covered {
+            since: at(6),
+            until: at(7) + 30 * MINUTE,
+        };
+        store::cover(db, source, second)
+    });
+    write.await.unwrap();
+    let ask = async |step, from, until| {
+        let span = Span { from, until, step };
+        let found = buckets(&recorder, "bybit", &market_id, None, span).await;
+        found.unwrap()
+    };
+    let found = ask(HOUR, at(-3), at(8)).await;
+    assert_eq!(found.since, Some(at(0) + 1));
+    assert!(found.partial && found.stale);
+    let values: Vec<_> = found
+        .buckets
+        .iter()
+        .map(|b| ((b.time - day) / HOUR, b.long, b.short, b.total, b.count))
+        .collect();
+    let zero = Some(0.0);
+    let gap = |hour| (hour, None, None, None, None);
+    assert_eq!(
+        values,
+        [
+            // The socket was there, and the market from its second millisecond.
+            (0, zero, zero, zero, Some(0)),
+            (1, Some(6.0), Some(2.0), Some(8.0), Some(2)),
+            (2, zero, zero, zero, Some(0)),
+            (3, zero, zero, zero, Some(0)),
+            // What was seen before the gap.
+            (4, zero, Some(4.0), Some(4.0), Some(1)),
+            gap(5),
+            (6, zero, zero, zero, Some(0)),
+            gap(7),
+        ]
+    );
+    let found = ask(HOUR, at(1), at(4)).await;
+    assert!(!found.partial);
+    let found = ask(DAY, at(-24), at(24)).await;
+    assert_eq!(
+        (found.buckets.len(), found.buckets[0].total),
+        (1, Some(12.0))
+    );
+
+    // Nobody asked for another market.
+    let other = market_id.replace("HYPE", "DOGE");
+    let span = Span {
+        from: at(0),
+        until: at(8),
+        step: HOUR,
+    };
+    let found = buckets(&recorder, "bybit", &other, Some(1), span).await;
+    let found = found.unwrap();
+    assert_eq!((found.since, found.buckets.len()), (None, 0));
+    recorder.stop().await;
+}
+
+#[tokio::test]
+async fn nados_hours_are_not_shown_as_five_minutes() {
+    let folder = Folder::new();
+    let (recorder, store) = database(&folder).await;
+    let end = now().div_euclid(HOUR) * HOUR;
+    let begun = end - 3 * HOUR;
+    let market_id = "[\"nado\",\"perp\",null,null,\"2\"]";
+    let row = move |time: i64, key: i64, value: f64| store::Row {
+        market: store::Names {
+            exchange: "nado".into(),
+            native_id: "2".into(),
+            market_id: Some(market_id.into()),
+            ..store::Names::default()
+        },
+        time,
+        key,
+        side: None,
+        price: None,
+        amount: None,
+        notional: Some(value),
+    };
+    let write = store.write(move |db| {
+        store::save(
+            db,
+            &[
+                row(begun - 1_000, HOUR, 100.0),
+                row(begun + 5 * MINUTE - 1_000, nado::FINE, 7.0),
+            ],
+        )?;
+        let until = end;
+        let all = Covered {
+            since: begun - DAY,
+            until,
+        };
+        store::cover(db, nado::SOURCE, all)?;
+        let since = begun;
+        store::cover(db, nado::FINE_SOURCE, Covered { since, until })
+    });
+    write.await.unwrap();
+    let ask = async |step| {
+        let span = Span {
+            from: begun - HOUR,
+            until: end,
+            step,
+        };
+        let found = buckets(&recorder, "nado", market_id, None, span).await;
+        found.unwrap().buckets
+    };
+    let hours: Vec<_> = ask(HOUR).await.iter().map(|b| b.total).collect();
+    assert_eq!(hours, [Some(100.0), Some(7.0), Some(0.0), Some(0.0)]);
+    let fine = ask(5 * MINUTE).await;
+    assert_eq!((fine.len(), fine[0].time), (36, begun));
+    assert_eq!((fine[0].total, fine[1].total), (Some(7.0), Some(0.0)));
+    assert!(fine[0].long.is_none() && fine[0].count.is_none());
+    recorder.stop().await;
 }

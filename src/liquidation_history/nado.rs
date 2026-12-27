@@ -24,7 +24,7 @@ use crate::{
 pub(super) const SOURCE: &str = "nado";
 /// The part that is known to five minutes.
 pub(super) const FINE_SOURCE: &str = "nado/5m";
-const FINE: i64 = 5 * MINUTE;
+pub(super) const FINE: i64 = 5 * MINUTE;
 /// The archive refuses requests that come faster.
 const PACE: Duration = Duration::from_secs(12);
 const SNAPSHOTS: i64 = 20;
@@ -33,7 +33,7 @@ const SETTLED_AFTER: i64 = 30_000;
 /// After a longer break the hours in between are enough.
 const LONGEST_FINE_GAP: i64 = 12 * HOUR;
 /// 2025-11-17, 18:00: an hour after the first snapshot.
-const BEGINNING: i64 = 1_763_402_400_000;
+pub(super) const BEGINNING: i64 = 1_763_402_400_000;
 
 pub(super) async fn run(ccxt: CcxtService, store: Store, base: String) {
     let reader = match client() {

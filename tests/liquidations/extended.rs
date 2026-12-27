@@ -570,7 +570,7 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
                 .unwrap()
         })
         .sum();
-    assert_eq!(budgeted, 128);
+    assert_eq!(budgeted, 131);
 
     // --- The last viewer leaving closes the upstream stream. ---------------
     drop(first);

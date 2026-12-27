@@ -27,7 +27,7 @@ const TOLERANCE: i64 = 5 * MINUTE;
 
 /// What is stored of an exchange.
 pub(super) struct Source {
-    id: &'static str,
+    pub id: &'static str,
     url: &'static str,
     /// All have to be read for the exchange to be.
     sources: &'static [&'static str],
@@ -35,12 +35,24 @@ pub(super) struct Source {
     /// Whether the rows have the exchange's own ids.
     has_ids: bool,
     /// Whether it leaves some out itself.
-    undercounts: bool,
+    pub undercounts: bool,
     /// Read without a break, it is never further behind than this.
-    stale_after: i64,
+    pub stale_after: i64,
 }
 
-const SOURCES: [Source; 4] = [
+impl Source {
+    /// Those that matter to a market: one of Bybit's is on one socket.
+    pub fn sources_of(&self, market_id: Option<&str>) -> Vec<&'static str> {
+        let socket = market_id.and_then(bybit::source_of);
+        socket.map_or(self.sources.to_vec(), |socket| vec![socket])
+    }
+}
+
+pub(super) fn source(exchange: &str) -> Option<&'static Source> {
+    SOURCES.iter().find(|source| source.id == exchange)
+}
+
+static SOURCES: [Source; 4] = [
     Source {
         id: "binance",
         url: "https://www.binance.com",
@@ -184,8 +196,7 @@ async fn get_liquidations(
     if !routes.exchanges.contains(&exchange) {
         return Err(RouteError::InvalidExchange(exchange));
     }
-    let source = SOURCES.iter().find(|source| source.id == exchange);
-    let source = source.ok_or_else(|| {
+    let source = source(&exchange).ok_or_else(|| {
         RouteError::Unsupported(format!("the liquidations of {exchange} are not recorded"))
     })?;
     if is_off(source.id) {
@@ -219,9 +230,7 @@ async fn get_liquidations(
             "`limit` must be 1 to {MAX_LIMIT}"
         )));
     }
-    // A market of Bybit's is on one socket: the others do not matter to it.
-    let socket = query.market_id.as_deref().and_then(bybit::source_of);
-    let sources = socket.map_or(source.sources.to_vec(), |socket| vec![socket]);
+    let sources = source.sources_of(query.market_id.as_deref());
     let wanted = store::Query {
         exchange,
         market_id: query.market_id,

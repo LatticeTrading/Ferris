@@ -14,14 +14,14 @@ use tokio::sync::watch;
 
 use super::{
     backup, block, day_of,
-    figures::{figures, totals, Figures, Instant},
+    figures::{figures, Figures, Instant},
     hour_of,
     live::{stored_block, Live},
     log::{self, Log, Record, Row},
     market::{described, save, Market, Markets, Unit},
     read::{read_hour, stored_instant},
     store::{durably, open_read_only, open_writable, transact, StoreError, DATABASE},
-    Engine, Field, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
+    totals, Engine, Field, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
 };
 
 /// A day is packed this long after it ended, when its last rounds are in.
@@ -393,7 +393,7 @@ impl Writer {
             if !lists.is_empty() {
                 let instant = Instant::read(&self.live, &self.conn, at)?;
                 let live = self.live.read();
-                let totals = totals(at, &instant.markets(&live.markets));
+                let totals = totals::hourly(at, &instant.markets(&live.markets));
                 transact(&mut self.conn, |db| {
                     for (field, values) in &lists {
                         store_hour(db, hour, *field, values)?;

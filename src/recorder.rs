@@ -47,6 +47,7 @@ mod routes;
 pub mod store;
 #[cfg(test)]
 mod tests;
+mod totals;
 mod writer;
 
 pub(crate) use block::six_digits;
@@ -55,6 +56,7 @@ pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use routes::router;
 pub(crate) use routes::RouteError;
 pub use store::{Keep, Store, StoreError};
+pub use totals::{Funding, Group, MarketTotals};
 
 use follower::Follower;
 use live::Live;

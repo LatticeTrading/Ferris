@@ -39,7 +39,7 @@ const BEFORE: i64 = DAY;
 /// positions that began just before that.
 const OVERLAP: i64 = 10 * MINUTE;
 /// 2019-07-28, when it begins.
-const BEGINNING: i64 = 1_564_272_000_000;
+pub(super) const BEGINNING: i64 = 1_564_272_000_000;
 
 pub(super) async fn run(ccxt: CcxtService, store: Store, base: String) {
     let reader = match client() {
