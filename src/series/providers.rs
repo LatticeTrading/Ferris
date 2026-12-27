@@ -4,6 +4,7 @@
 use super::{Deps, Provider, SeriesError};
 
 mod cftc;
+mod coingecko;
 mod coinmetrics;
 mod defillama;
 mod derived;
@@ -24,6 +25,7 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
     Ok(vec![
         Box::new(fear_greed::FearGreed::new(deps)),
         Box::new(defillama::DefiLlama::new(deps)),
+        Box::new(coingecko::CoinGecko::new(deps)?),
         Box::new(wikimedia::Wikimedia::new(deps)?),
         Box::new(hacker_news::HackerNews::new(deps)?),
         Box::new(ethbeat::Ethbeat::new(deps)?),

@@ -134,6 +134,12 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     let mut setup = Setup::new();
     setup.defillama.base_url = upstream.base.clone();
     let harness = setup.start().await;
+    // Beside the overviews a search looks for, which are not here.
+    let asked = || {
+        let calls = upstream.calls().into_iter();
+        let calls = calls.filter(|path| path.starts_with("/protocol"));
+        calls.collect::<Vec<_>>()
+    };
 
     // There are thousands: only a search finds them, by name, slug and token.
     let listed = harness.ids("?limit=1000").await;
@@ -142,9 +148,14 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     let tvl = |ids: Vec<String>| -> Vec<String> {
         ids.into_iter().filter(|id| id.ends_with(".tvl")).collect()
     };
-    let aave = ["protocol.aave-v3.tvl", "protocol.aave-v2.tvl"];
+    // All of Aave first, then its products.
+    let aave = [
+        "protocol.aave.tvl",
+        "protocol.aave-v3.tvl",
+        "protocol.aave-v2.tvl",
+    ];
     assert_eq!(tvl(harness.ids("?search=aave").await), aave);
-    assert_eq!(tvl(harness.ids("?search=V3%20aave").await), aave[..1]);
+    assert_eq!(tvl(harness.ids("?search=V3%20aave").await), aave[1..2]);
     assert_eq!(
         tvl(harness.ids("?search=pump").await),
         ["protocol.pump.fun.tvl"]
@@ -152,7 +163,7 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     // One without a value has no such series.
     assert!(tvl(harness.ids("?search=perps").await).is_empty());
     assert_eq!(harness.ids("?search=aave&limit=1").await.len(), 1);
-    assert_eq!(upstream.calls(), ["/protocols"]);
+    assert_eq!(asked(), ["/protocols"]);
 
     let body = harness.body("/v1/series/Protocol.Aave.TVL").await;
     let own = harness.body("/v1/defillama/protocol/aave").await;
@@ -169,7 +180,7 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     );
     assert_eq!(body["sourceUrl"], "https://defillama.com/protocol/aave");
     assert_eq!(body["parts"][0], json!({"name": "Ethereum", "value": 12e9}));
-    assert_eq!(upstream.calls(), ["/protocols", "/protocol/aave"]);
+    assert_eq!(asked(), ["/protocols", "/protocol/aave"]);
 
     for unknown in [
         "protocol.nobody.tvl",
@@ -183,7 +194,7 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
             (StatusCode::NOT_FOUND, &json!("SERIES_NOT_FOUND"))
         );
     }
-    assert_eq!(upstream.calls().len(), 2);
+    assert_eq!(asked().len(), 2);
 }
 
 #[tokio::test]
