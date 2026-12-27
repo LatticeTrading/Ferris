@@ -217,10 +217,6 @@ struct UpstreamPegged {
     usd: Option<f64>,
 }
 
-fn empty(what: &str) -> DefiLlamaError {
-    DefiLlamaError::UpstreamData(format!("no usable row in {what}"))
-}
-
 fn project_chains(rows: Vec<UpstreamChain>) -> Result<Vec<Chain>, DefiLlamaError> {
     let mut chains: Vec<Chain> = rows
         .into_iter()
@@ -327,54 +323,34 @@ struct Parts {
 }
 
 impl DefiLlamaService {
-    async fn chain_part<U, T>(
-        &self,
-        slot: &Arc<Slot<T>>,
-        name: &'static str,
-        (host, path, query): (Host, &'static [&'static str], &'static [(&str, &str)]),
-        project: fn(U) -> Result<T, DefiLlamaError>,
-    ) -> Result<Snapshot<T>, DefiLlamaError>
-    where
-        U: DeserializeOwned + 'static,
-        T: Send + Sync + 'static,
-    {
-        let inner = &self.inner;
-        let policy = self.policy(inner.config.chains_ttl);
-        proxy_cache::read(slot, &inner.downloads, policy, name, || {
-            let service = self.clone();
-            async move {
-                let (status, body) = service.get(host, path, query).await?;
-                ensure_success(status)?;
-                parse(body, project).await?
-            }
-        })
-        .await
-    }
-
     async fn chains(&self) -> Result<Parts, DefiLlamaError> {
         self.ensure_on()?;
-        let slots = &self.inner.chains;
+        let (slots, ttl) = (&self.inner.chains, self.inner.config.chains_ttl);
         let (chains, dexs, fees, stablecoins) = tokio::join!(
-            self.chain_part(
+            self.part(
                 &slots.chains,
+                ttl,
                 "chains",
                 (Host::Api, &["v2", "chains"], &[]),
                 project_chains,
             ),
-            self.chain_part(
+            self.part(
                 &slots.dexs,
+                ttl,
                 "chains: DEX volume",
                 (Host::Api, &["overview", "dexs"], &NO_CHARTS),
                 project_dexs,
             ),
-            self.chain_part(
+            self.part(
                 &slots.fees,
+                ttl,
                 "chains: fees",
                 (Host::Api, &["overview", "fees"], &NO_CHARTS),
                 project_fees,
             ),
-            self.chain_part(
+            self.part(
                 &slots.stablecoins,
+                ttl,
                 "chains: stablecoins",
                 (
                     Host::Stablecoins,
