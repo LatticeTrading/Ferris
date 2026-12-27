@@ -56,6 +56,23 @@ fn only_a_missing_answer_is_a_connection_error() {
     ));
 }
 
+#[test]
+fn a_refusal_keeps_how_long_to_wait() {
+    let text = |kind: &str, headers| {
+        let mut error = ccxt::ExchangeError::new(kind, "binance 418 I'm a teapot");
+        provider::keep_retry_after(&mut error, &ccxt::Value::from_json(&headers));
+        error.message
+    };
+    let headers = json!({"retry-after": "300"});
+    for kind in ["DDoSProtection", "RateLimitExceeded"] {
+        let message = text(kind, headers.clone());
+        assert_eq!(message, "binance 418 I'm a teapot; retry after 300s");
+        assert_eq!(text(kind, json!({})), "binance 418 I'm a teapot");
+    }
+    // The header of an earlier answer.
+    assert_eq!(text("NetworkError", headers), "binance 418 I'm a teapot");
+}
+
 async fn trade_owner_delivers_new_rows(venue: Venue) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());

@@ -111,5 +111,6 @@ fn record(upgrade: Upgrade) -> Option<Record> {
         published_at: None,
         assets: vec!["ETH".to_string()],
         url: Some(format!("{SITE}{}", upgrade.url.unwrap_or_default())),
+        amount_usd: None,
     })
 }

@@ -19,6 +19,7 @@ mod proxy_cache;
 pub mod realtime;
 pub mod recorder;
 pub mod sectors;
+pub mod series;
 pub mod sources;
 pub mod us_close;
 pub mod web;

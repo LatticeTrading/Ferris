@@ -2,7 +2,7 @@
 //!
 //! Upstream reference: https://api-docs.defillama.com/llms-free.txt
 //! (`GET /protocols` and `GET /protocol/{slug}` on https://api.llama.fi, no key;
-//! what [`chains`] and [`yields`] add stands there).
+//! what [`chains`], [`revenue`] and [`yields`] add stands there).
 //!
 //! The upstream payloads are far too large to hand to a browser: `/protocols`
 //! is about 10 MB and `/protocol/aave-v3` about 31 MB, almost all of it
@@ -39,7 +39,10 @@ use crate::{
 };
 
 mod chains;
+mod revenue;
 mod yields;
+
+pub(crate) use revenue::Revenue;
 
 const DEFAULT_BASE_URL: &str = "https://api.llama.fi";
 const DEFAULT_STABLECOINS_BASE_URL: &str = "https://stablecoins.llama.fi";
@@ -245,18 +248,18 @@ pub struct ProtocolSummary {
     pub listed_at: Option<u64>,
 }
 
-struct ProtocolIndex {
+pub(crate) struct ProtocolIndex {
     /// Sorted by TVL, largest first, protocols without TVL last.
-    rows: Vec<ProtocolSummary>,
+    pub rows: Vec<ProtocolSummary>,
     /// Every slug `/protocol/{slug}` accepts: listed protocols and their parents.
-    slugs: HashSet<String>,
+    pub slugs: HashSet<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ProtocolInfo {
+pub(crate) struct ProtocolInfo {
     slug: String,
-    name: String,
+    pub name: String,
     symbol: Option<String>,
     category: Option<String>,
     chains: Vec<String>,
@@ -276,11 +279,11 @@ struct ProtocolInfo {
 /// `[timestampMs, usd]`, the layout the OHLCV endpoints use for candles.
 type TvlPoint = (u64, f64);
 
-struct ProtocolTvl {
-    info: ProtocolInfo,
-    chain_tvls: BTreeMap<String, f64>,
+pub(crate) struct ProtocolTvl {
+    pub info: ProtocolInfo,
+    pub chain_tvls: BTreeMap<String, f64>,
     extra_tvls: BTreeMap<String, f64>,
-    history: Vec<TvlPoint>,
+    pub history: Vec<TvlPoint>,
     chain_history: BTreeMap<String, Vec<TvlPoint>>,
 }
 
@@ -540,6 +543,7 @@ struct Inner {
     protocols: parking_lot::Mutex<HashMap<String, ProtocolEntry>>,
     chains: chains::Slots,
     yields: yields::Slots,
+    hyperliquid_revenue: Arc<Slot<Revenue>>,
 }
 
 /// The root of one API. It is never echoed in an error: on a paid plan it
@@ -586,6 +590,7 @@ impl DefiLlamaService {
                 protocols: parking_lot::Mutex::new(HashMap::new()),
                 chains: chains::Slots::default(),
                 yields: yields::Slots::default(),
+                hyperliquid_revenue: Arc::default(),
             }),
         })
     }
@@ -606,7 +611,7 @@ impl DefiLlamaService {
         }
     }
 
-    async fn index(&self) -> Result<Snapshot<ProtocolIndex>, DefiLlamaError> {
+    pub(crate) async fn index(&self) -> Result<Snapshot<ProtocolIndex>, DefiLlamaError> {
         self.ensure_on()?;
         let inner = &self.inner;
         let policy = self.policy(inner.config.protocols_ttl);
@@ -621,7 +626,10 @@ impl DefiLlamaService {
         .await
     }
 
-    async fn protocol(&self, raw_slug: &str) -> Result<Snapshot<ProtocolTvl>, DefiLlamaError> {
+    pub(crate) async fn protocol(
+        &self,
+        raw_slug: &str,
+    ) -> Result<Snapshot<ProtocolTvl>, DefiLlamaError> {
         let slug = raw_slug.trim().to_lowercase();
         if slug.is_empty() {
             return Err(DefiLlamaError::Validation("protocol slug is empty".into()));
