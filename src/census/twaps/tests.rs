@@ -318,6 +318,40 @@ fn a_restart_goes_on_from_the_file() {
     assert_eq!(late.saved(NOW).watching_since, Some(NOW + 30 * MINUTE));
 }
 
+#[test]
+fn what_was_filled_is_not_said_while_slices_may_be_missing() {
+    let said = |book: &Book| {
+        let twap = &book.saved(NOW).twaps[0];
+        // Whoever follows the file is told the same.
+        let file = serde_json::to_string(twap).unwrap();
+        let read: book::Twap = serde_json::from_str(&file).unwrap();
+        let size = |twap: &book::Twap| twap.filled().map(|it| it.size);
+        assert_eq!(size(twap), size(&read));
+        size(twap)
+    };
+    let ask = Request::Main(wallet());
+    let running =
+        |at, size| Answer::Running(vec![order(7, "BTC", 50.0).filled_at(at, (size, size))]);
+    let mut book = noticed("BTC");
+    book.next(NOW, any);
+    book.answered(ask, running(NOW, 20.0), NOW);
+    book.watching(Some(NOW));
+    assert_eq!(said(&book), None, "a connection began");
+    book.answered(ask, running(NOW + 1, 20.0), NOW + 1);
+    assert_eq!(said(&book), Some(20.0));
+
+    // An interruption, and a slice that comes after it.
+    book.watching(None);
+    book.watching(Some(NOW + MINUTE));
+    book.trades(&[slice("BTC", NOW + MINUTE, 9, 1.0, 100.0)], NOW + MINUTE);
+    assert_eq!(said(&book), None);
+    book.answered(ask, running(NOW + MINUTE + 5, 24.0), NOW + MINUTE + 5);
+    assert_eq!(said(&book), Some(24.0));
+
+    let restarted = Book::new(book.saved(NOW + MINUTE), NOW + 2 * MINUTE);
+    assert_eq!(said(&restarted), None);
+}
+
 async fn serve(twaps: Twaps) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

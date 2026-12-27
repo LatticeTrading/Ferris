@@ -10,8 +10,9 @@
 //! **How often.** 115 readings a minute, 230 of the address's 1,200 weight. The
 //! 600 largest holders come round every 10 minutes, the next 1,600 every 40,
 //! everybody else with what is left, at least 14 a minute. A wallet that traded
-//! $100,000 or more since its last reading goes first, but these take no more
-//! than a quarter, or a few market makers would take everything.
+//! $100,000 or more since its last reading goes before these, but such take no
+//! more than a quarter. First of all come the wallets with a position whose
+//! liquidation price the mark has passed: it may be gone.
 //!
 //! Marks and open interest are the values of [`Contexts`]. The markets of
 //! builder exchanges are left out: each costs another request per wallet.
@@ -58,6 +59,9 @@ const TIERS: [(usize, i64); 2] = [(600, 10 * MINUTE), (1_600, 40 * MINUTE)];
 const IDLE_EVERY: i64 = 10 * MINUTE;
 /// Nobody at all.
 const LEAST_PAUSE: i64 = MINUTE;
+/// One that was read because a liquidation price was passed, and has such a
+/// position still.
+const PASSED_PAUSE: i64 = 10 * MINUTE;
 /// Traded since the last reading, dollars.
 const TRADED: f64 = 100_000.0;
 /// Traded in a UTC day, dollars.
@@ -134,6 +138,7 @@ impl HyperliquidWallets {
                 Ok(()) = marks.changed() => {
                     if let Some(newest) = marks.borrow_and_update().as_ref() {
                         feed_markets(&census, newest);
+                        wallets.passed(&census.passed());
                     }
                 }
                 _ = read.tick() => {
@@ -400,6 +405,10 @@ struct Wallet {
     failures: u32,
     /// Dollars since the last reading.
     traded: f64,
+    /// The mark has passed a liquidation price since the last reading.
+    is_passed: bool,
+    /// It had when that reading was made.
+    was_passed: bool,
     /// Place in the list it came from: the first pass goes by it.
     place: usize,
 }
@@ -424,6 +433,8 @@ struct Wallets {
 /// Why a wallet is read.
 #[derive(Clone, Copy)]
 enum Reason {
+    /// May have been liquidated.
+    Passed,
     /// Never read.
     New,
     /// Traded much since.
@@ -442,8 +453,19 @@ impl Wallet {
             return None;
         }
         match reason {
+            Reason::Passed => {
+                let is_again = self.was_passed && age < PASSED_PAUSE;
+                (self.is_passed && !is_again).then(|| self.open.unwrap_or_default())
+            }
             Reason::New => self.open.is_none().then(|| -(self.place as f64)),
-            Reason::Traded => (self.open.is_some() && self.traded >= TRADED).then_some(self.traded),
+            // What it traded over what it held: a market maker turns that over
+            // all the time, others trade as much when they are gone. Beyond all
+            // of it nothing more can be told, and who waits longest is first.
+            Reason::Traded => {
+                let open = self.open.filter(|_| self.traded >= TRADED)?;
+                let waited = age as f64 / DAY as f64;
+                Some((self.traded / open).min(1.0) + waited.min(1.0) / 100.0)
+            }
             Reason::Due => {
                 let late = age as f64 / self.every? as f64;
                 (late >= 1.0).then_some(late)
@@ -559,7 +581,7 @@ impl Wallets {
     /// The wallet to read now. [`Self::settle`] or [`Self::not_read`] has to
     /// follow.
     fn next(&mut self, now: i64) -> Option<Address> {
-        use Reason::{Due, Idle, New, Traded};
+        use Reason::{Due, Idle, New, Passed, Traded};
         // Of eight readings two follow trades, one goes to those without a
         // tier, and five to the tiers. Whoever has nobody leaves his to the others.
         let order = match self.turn % 8 {
@@ -568,7 +590,7 @@ impl Wallets {
             2 => [New, Idle, Due, Traded],
             _ => [Due, Traded, New, Idle],
         };
-        let address = order.into_iter().find_map(|reason| {
+        let address = [Passed].into_iter().chain(order).find_map(|reason| {
             let waiting = self
                 .known
                 .iter()
@@ -579,6 +601,19 @@ impl Wallets {
         self.turn += 1;
         self.known.get_mut(&address)?.is_reading = true;
         Some(address)
+    }
+
+    /// `keys` are all with a position whose liquidation price was passed.
+    fn passed(&mut self, keys: &[String]) {
+        for wallet in self.known.values_mut() {
+            wallet.is_passed = false;
+        }
+        for key in keys {
+            let address = key.parse().ok();
+            if let Some(wallet) = address.and_then(|address| self.known.get_mut(&address)) {
+                wallet.is_passed = true;
+            }
+        }
     }
 
     fn reading(&self) -> usize {
@@ -602,6 +637,7 @@ impl Wallets {
             wallet.open = open;
             wallet.failures = 0;
             wallet.traded = 0.0;
+            wallet.was_passed = std::mem::take(&mut wallet.is_passed);
         } else {
             wallet.failures += 1;
         }
