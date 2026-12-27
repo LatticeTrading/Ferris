@@ -1,0 +1,126 @@
+# Strategy (mstr) and BitMine (bmnr): what they hold, owe and have issued, by the
+# date it is of. Coins and shares are counted, money is in millions of dollars.
+# An empty cell: unchanged, or not known yet.
+#
+# Made on 2026-12-27 from the filings linked. To go on: add a row for each new
+# date. When a quarterly report is out, set shares, debt and preferred stock right.
+#
+# mstr: shares are class A and B of a report's cover (30 Oct 2025, 13 Feb, 26 Apr,
+#   24 Jul and 25 Oct 2026), and in between those sold less those bought back each
+#   week. Preferred stock is the liquidation preference of the balance sheet, and in
+#   between $100 for each share sold or bought back. Debt is the principal of the
+#   convertible notes; $1.5 billion of it were bought back in the second half of May
+#   2026. Cash is the USD Reserve and the USD Cash.
+# bmnr: shares are those of a report's cover or a proxy statement. Not given before
+#   July 2026, when their number grew by a fifth between two reports. Preferred
+#   stock is $100 for each share. Stakes in other companies are left out.
+company,date,btc,eth,shares,debt,preferred,cash,filing
+mstr,2025-11-30,650000,,295567735,8213.7,7868.1,1440,https://www.sec.gov/Archives/edgar/data/1050446/000119312525303157/d69948d8k.htm
+mstr,2025-12-07,660624,,300695419,8213.7,7912.4,,https://www.sec.gov/Archives/edgar/data/1050446/000119312525310607/mstr-20251117.htm
+mstr,2025-12-14,671268,,305485083,8213.7,8032.3,,https://www.sec.gov/Archives/edgar/data/1050446/000119312525318468/mstr-20251117.htm
+mstr,2025-12-21,671268,,310020083,8213.7,8032.3,2190,https://www.sec.gov/Archives/edgar/data/1050446/000119312525327598/mstr-20251117.htm
+mstr,2025-12-28,672497,,310683533,8213.7,8032.3,,https://www.sec.gov/Archives/edgar/data/1050446/000119312525332296/mstr-20251117.htm
+mstr,2026-01-04,673783,,312674444,8213.7,8032.3,2250,https://www.sec.gov/Archives/edgar/data/1050446/000119312526001550/mstr-20260105.htm
+mstr,2026-01-11,687410,,319502139,8213.7,8151.6,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526009811/mstr-20260105.htm
+mstr,2026-01-19,709715,,329901789,8213.7,8450,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526016002/mstr-20260105.htm
+mstr,2026-01-25,712647,,331471559,8213.7,8457,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526021726/mstr-20260105.htm
+mstr,2026-02-01,713502,,332145086,8213.7,8457,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526032731/mstr-20260131.htm
+mstr,2026-02-08,714644,,332761801,8213.7,8457,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526041944/mstr-20260105.htm
+mstr,2026-02-16,717131,,333752708,8213.7,8535.5,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526053105/mstr-20260105.htm
+mstr,2026-02-22,717722,,334050648,8213.7,8535.5,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526062489/mstr-20260223.htm
+mstr,2026-03-01,720737,,335781211,8213.7,8542.7,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526084264/mstr-20260228.htm
+mstr,2026-03-08,738731,,342108752,8213.7,8920.3,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526097598/d122015d8k.htm
+mstr,2026-03-15,761068,,344942420,8213.7,10102.1,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526107263/mstr-20260223.htm
+mstr,2026-03-22,762099,,345451531,8213.7,10102.1,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526118584/mstr-20260223.htm
+mstr,2026-03-29,762099,,345451531,8213.7,10102.1,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526130446/mstr-20260223.htm
+mstr,2026-03-31,,,,,,2207.2,https://www.sec.gov/Archives/edgar/data/1050446/000105044626000031/mstr-20260331.htm
+mstr,2026-04-05,766970,,346627375,8213.7,10335,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526142925/mstr-20260406.htm
+mstr,2026-04-12,780897,,346627375,8213.7,11337.8,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526152015/mstr-20260223.htm
+mstr,2026-04-19,815061,,348792375,8213.7,13517.4,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526162756/mstr-20260223.htm
+mstr,2026-04-26,818334,,350447872,8213.7,13517.4,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526178994/mstr-20260223.htm
+mstr,2026-05-03,818334,,350940082,8213.7,13517.4,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526202611/mstr-20260504.htm
+mstr,2026-05-10,818869,,351171406,8213.7,13517.5,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526215754/mstr-20260504.htm
+mstr,2026-05-17,843738,,351601750,8213.7,15469.5,,https://www.sec.gov/Archives/edgar/data/1050446/000119312526227918/mstr-20260504.htm
+mstr,2026-05-25,843738,,351601750,6713.7,15469.5,871,https://www.sec.gov/Archives/edgar/data/1050446/000119312526237907/mstr-20260526.htm
+mstr,2026-05-31,843706,,352403744,6713.7,15469.5,900,https://www.sec.gov/Archives/edgar/data/1050446/000119312526249768/mstr-20260530.htm
+mstr,2026-06-07,845256,,353813344,6713.7,15469.5,1000,https://www.sec.gov/Archives/edgar/data/1050446/000119312526260709/mstr-20260504.htm
+mstr,2026-06-14,846842,,355545897,6713.7,15469.5,1100,https://www.sec.gov/Archives/edgar/data/1050446/000119312526270311/mstr-20260504.htm
+mstr,2026-06-21,847363,,358260736,6713.7,15469.5,1400,https://www.sec.gov/Archives/edgar/data/1050446/000119312526276717/mstr-20260504.htm
+mstr,2026-06-28,847363,,370929753,6713.7,15469.5,2550,https://www.sec.gov/Archives/edgar/data/1050446/000119312526286871/mstr-20260629.htm
+mstr,2026-07-05,843775,,370929753,6713.7,15462.1,2550,https://www.sec.gov/Archives/edgar/data/1050446/000119312526295586/mstr-20260706.htm
+mstr,2026-07-12,843775,,375748534,6713.7,15462.1,3000,https://www.sec.gov/Archives/edgar/data/1050446/000119312526301483/mstr-20260713.htm
+mstr,2026-07-19,843775,,378480852,6713.7,15462.1,3225,https://www.sec.gov/Archives/edgar/data/1050446/000119312526308369/mstr-20260720.htm
+mstr,2026-07-26,843775,,384225751,6713.7,15433.2,3750,https://www.sec.gov/Archives/edgar/data/1050446/000119312526316917/mstr-20260727.htm
+mstr,2026-08-02,842138,,387237112,6713.7,15341.9,4000,https://www.sec.gov/Archives/edgar/data/1050446/000119312526329565/mstr-20260803.htm
+mstr,2026-08-09,840447,,393822794,6713.7,15226.7,4650,https://www.sec.gov/Archives/edgar/data/1050446/000119312526341297/mstr-20260810.htm
+mstr,2026-08-16,840447,,397281660,6713.7,15087.9,4800,https://www.sec.gov/Archives/edgar/data/1050446/000119312526353240/mstr-20260817.htm
+mstr,2026-08-23,840447,,415542778,6713.7,14944.8,6690,https://www.sec.gov/Archives/edgar/data/1050446/000119312526361845/mstr-20260824.htm
+mstr,2026-08-30,845050,,420074199,6713.7,14789,6710,https://www.sec.gov/Archives/edgar/data/1050446/000119312526375463/mstr-20260831.htm
+mstr,2026-09-07,845050,,420074199,6713.7,14607.9,6540,https://www.sec.gov/Archives/edgar/data/1050446/000119312526384402/mstr-20260831.htm
+mstr,2026-09-13,845050,,420074199,6713.7,14465.9,6400,https://www.sec.gov/Archives/edgar/data/1050446/000119312526389858/mstr-20260914.htm
+mstr,2026-09-20,846000,,420074199,6713.7,14288.8,6090,https://www.sec.gov/Archives/edgar/data/1050446/000119312526396093/mstr-20260914.htm
+mstr,2026-09-27,847666,,421543364,6713.7,14135.3,6020,https://www.sec.gov/Archives/edgar/data/1050446/000119312526403417/mstr-20260914.htm
+mstr,2026-10-04,848000,,421636258,6713.7,14035.8,5713.4,https://www.sec.gov/Archives/edgar/data/1050446/000119312526413164/mstr-20261005.htm
+mstr,2026-10-11,848250,,421761441,6713.7,13842.6,5520.5,https://www.sec.gov/Archives/edgar/data/1050446/000119312526419726/mstr-ex99_1.htm
+mstr,2026-10-18,848517,,421902313,6713.7,13648.7,5277.3,https://www.sec.gov/Archives/edgar/data/1050446/000119312526424688/mstr-20261019.htm
+mstr,2026-10-25,848517,,422354607,6713.7,13441.8,5072.4,https://www.sec.gov/Archives/edgar/data/1050446/000119312526431146/mstr-20261026.htm
+mstr,2026-11-01,849327,,423533159,6713.7,13232.6,4922.7,https://www.sec.gov/Archives/edgar/data/1050446/000119312526442707/mstr-20261102.htm
+mstr,2026-11-08,850364,,425584507,6713.7,13043.9,4916.2,https://www.sec.gov/Archives/edgar/data/1050446/000119312526452693/mstr-20261109.htm
+mstr,2026-11-15,850849,,427671547,6713.7,12815.6,4901.2,https://www.sec.gov/Archives/edgar/data/1050446/000119312526462151/mstr-20261116.htm
+mstr,2026-11-22,851305,,429597223,6713.7,12597.3,4820,https://www.sec.gov/Archives/edgar/data/1050446/000119312526470961/mstr-20261123.htm
+mstr,2026-11-29,852500,,429851367,6713.7,12365.6,4520.6,https://www.sec.gov/Archives/edgar/data/1050446/000119312526480940/mstr-20261130.htm
+mstr,2026-12-06,853000,,434222738,6713.7,12062.3,4513.5,https://www.sec.gov/Archives/edgar/data/1050446/000119312526488929/mstr-20261207.htm
+mstr,2026-12-13,853500,,439771111,6713.7,11728.1,4527.4,https://www.sec.gov/Archives/edgar/data/1050446/000119312526495265/mstr-20261214.htm
+mstr,2026-12-20,855000,,450704573,6713.7,11375.1,4740,https://www.sec.gov/Archives/edgar/data/1050446/000119312526504333/mstr-20261221.htm
+bmnr,2026-01-04,192,4143502,,,,915,https://www.sec.gov/Archives/edgar/data/1829311/000149315226000274/ex99-1.htm
+bmnr,2026-01-11,193,4167768,,,,988,https://www.sec.gov/Archives/edgar/data/1829311/000149315226001237/ex99-1.htm
+bmnr,2026-01-19,193,4203036,,,,979,https://www.sec.gov/Archives/edgar/data/1829311/000149315226002762/ex99-1.htm
+bmnr,2026-01-25,193,4243338,,,,682,https://www.sec.gov/Archives/edgar/data/1829311/000149315226003536/ex99-1.htm
+bmnr,2026-02-01,193,4285125,,,,586,https://www.sec.gov/Archives/edgar/data/1829311/000149315226004658/ex99-1.htm
+bmnr,2026-02-08,193,4325738,,,,595,https://www.sec.gov/Archives/edgar/data/1829311/000149315226005707/ex99-1.htm
+bmnr,2026-02-22,193,4422659,,,,691,https://www.sec.gov/Archives/edgar/data/1829311/000149315226007694/ex99-1.htm
+bmnr,2026-03-01,195,4473587,,,,868,https://www.sec.gov/Archives/edgar/data/1829311/000149315226008462/ex99-1.htm
+bmnr,2026-03-08,195,4534563,,,,1200,https://www.sec.gov/Archives/edgar/data/1829311/000149315226009312/ex99-1.htm
+bmnr,2026-03-15,196,4595562,,,,1200,https://www.sec.gov/Archives/edgar/data/1829311/000149315226010193/ex99-1.htm
+bmnr,2026-03-22,196,4660903,,,,1100,https://www.sec.gov/Archives/edgar/data/1829311/000149315226012078/ex99-1.htm
+bmnr,2026-03-29,197,4732082,,,,961,https://www.sec.gov/Archives/edgar/data/1829311/000149315226013487/ex99-1.htm
+bmnr,2026-04-05,198,4803334,,,,864,https://www.sec.gov/Archives/edgar/data/1829311/000149315226015247/ex99-1.htm
+bmnr,2026-04-12,198,4874858,,,,719,https://www.sec.gov/Archives/edgar/data/1829311/000149315226016296/ex99-1.htm
+bmnr,2026-04-19,199,4976485,,,,1120,https://www.sec.gov/Archives/edgar/data/1829311/000149315226018015/ex99-1.htm
+bmnr,2026-04-26,200,5078386,,,,940,https://www.sec.gov/Archives/edgar/data/1829311/000149315226019080/ex99-1.htm
+bmnr,2026-05-03,200,5180131,,,,700,https://www.sec.gov/Archives/edgar/data/1829311/000149315226021027/ex99-1.htm
+bmnr,2026-05-17,202,5278462,,,,685,https://www.sec.gov/Archives/edgar/data/1829311/000149315226024088/ex99-1.htm
+bmnr,2026-05-25,203,5390404,,,,444,https://www.sec.gov/Archives/edgar/data/1829311/000149315226025174/ex99-1.htm
+bmnr,2026-05-31,203,5416901,,,,446,https://www.sec.gov/Archives/edgar/data/1829311/000149315226026543/ex99-1.htm
+bmnr,2026-06-07,204,5543872,,,,247,https://www.sec.gov/Archives/edgar/data/1829311/000149315226027647/ex99-1.htm
+bmnr,2026-06-14,204,5620754,,,,502,https://www.sec.gov/Archives/edgar/data/1829311/000149315226028622/ex99-1.htm
+bmnr,2026-06-21,205,5672956,,,,601,https://www.sec.gov/Archives/edgar/data/1829311/000149315226029507/ex99-1.htm
+bmnr,2026-06-28,206,5700040,,,,555,https://www.sec.gov/Archives/edgar/data/1829311/000149315226030428/ex99-1.htm
+bmnr,2026-07-05,206,5742237,,,,527,https://www.sec.gov/Archives/edgar/data/1829311/000149315226032090/ex99-1.htm
+bmnr,2026-07-09,,,603226394,0,350,,https://www.sec.gov/Archives/edgar/data/1829311/000162828026048157/bmnr-20260531.htm
+bmnr,2026-07-12,206,5770038,,,,482,https://www.sec.gov/Archives/edgar/data/1829311/000149315226032951/ex99-1.htm
+bmnr,2026-07-19,207,5777468,,,,385,https://www.sec.gov/Archives/edgar/data/1829311/000149315226033855/ex99-1.htm
+bmnr,2026-07-26,208,5787414,,,,268,https://www.sec.gov/Archives/edgar/data/1829311/000149315226034720/ex99-1.htm
+bmnr,2026-08-02,209,5797813,,,,173,https://www.sec.gov/Archives/edgar/data/1829311/000149315226035752/ex99-1.htm
+bmnr,2026-08-09,209,5805238,,,,104,https://www.sec.gov/Archives/edgar/data/1829311/000149315226036757/ex99-1.htm
+bmnr,2026-08-16,210,5815164,,,,78,https://www.sec.gov/Archives/edgar/data/1829311/000149315226038652/ex99-1.htm
+bmnr,2026-08-23,210,5847611,,,,308,https://www.sec.gov/Archives/edgar/data/1829311/000149315226039789/ex99-1.htm
+bmnr,2026-08-30,211,5901112,,,,541,https://www.sec.gov/Archives/edgar/data/1829311/000149315226040741/ex99-1.htm
+bmnr,2026-09-07,211,5929198,,,,593,https://www.sec.gov/Archives/edgar/data/1829311/000149315226041713/ex99-1.htm
+bmnr,2026-09-13,212,5956378,,,,549,https://www.sec.gov/Archives/edgar/data/1829311/000149315226042492/ex99-1.htm
+bmnr,2026-09-20,212,5983940,,,,714,https://www.sec.gov/Archives/edgar/data/1829311/000149315226043486/ex99-1.htm
+bmnr,2026-09-27,213,6001302,,,,672,https://www.sec.gov/Archives/edgar/data/1829311/000149315226044459/ex99-1.htm
+bmnr,2026-10-04,214,6016414,,,,643,https://www.sec.gov/Archives/edgar/data/1829311/000149315226045699/ex99-1.htm
+bmnr,2026-10-11,214,6028946,,,,612,https://www.sec.gov/Archives/edgar/data/1829311/000149315226046744/ex99-1.htm
+bmnr,2026-10-18,215,6041481,,,,582,https://www.sec.gov/Archives/edgar/data/1829311/000149315226047517/ex99-1.htm
+bmnr,2026-10-25,215,6051933,,,,514,https://www.sec.gov/Archives/edgar/data/1829311/000149315226048429/ex99-1.htm
+bmnr,2026-11-01,216,6060506,,,,498,https://www.sec.gov/Archives/edgar/data/1829311/000149315226049572/ex99-1.htm
+bmnr,2026-11-04,,,626451021,,,,https://www.sec.gov/Archives/edgar/data/1829311/000162828026072846/bmnr-20260831.htm
+bmnr,2026-11-08,216,6070092,,,,475,https://www.sec.gov/Archives/edgar/data/1829311/000149315226050647/ex99-1.htm
+bmnr,2026-11-15,216,6077745,,,,448,https://www.sec.gov/Archives/edgar/data/1829311/000149315226052063/ex99-1.htm
+bmnr,2026-11-22,216,6085564,,,,384,https://www.sec.gov/Archives/edgar/data/1829311/000149315226053668/ex99-1.htm
+bmnr,2026-11-29,216,6093204,,,,374,https://www.sec.gov/Archives/edgar/data/1829311/000149315226054588/ex99-1.htm
+bmnr,2026-12-06,216,6101827,,,,359,https://www.sec.gov/Archives/edgar/data/1829311/000149315226055522/ex99-1.htm
+bmnr,2026-12-13,216,6109405,,,,223,https://www.sec.gov/Archives/edgar/data/1829311/000149315226056596/ex99-1.htm
+bmnr,2026-12-14,,,616185868,,349,,https://www.sec.gov/Archives/edgar/data/1829311/000149315226057915/formdef14a.htm
+bmnr,2026-12-20,216,6115953,,,,211,https://www.sec.gov/Archives/edgar/data/1829311/000149315226057580/ex99-1.htm

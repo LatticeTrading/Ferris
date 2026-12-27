@@ -103,6 +103,8 @@ impl Setup {
             "FEDERALRESERVE_BASE_URL",
             "FISCALDATA_BASE_URL",
             "NEWYORKFED_BASE_URL",
+            "SEC_BASE_URL",
+            "SEC_DATA_BASE_URL",
             "TREASURY_BASE_URL",
         ]
         .map(|name| (name.to_string(), NOWHERE.to_string()));
