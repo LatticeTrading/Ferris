@@ -1,0 +1,164 @@
+[
+ {
+  "pool": "aa70268e-4b52-42bf-a116-608b370f9501",
+  "apyBaseBorrow": 4.57996,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 2721624488,
+  "totalBorrowUsd": 2369994113,
+  "debtCeilingUsd": null,
+  "ltv": 0,
+  "borrowable": true,
+  "mintedCoin": null,
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "e880e828-ca59-4ec6-8d4f-27182a4dc23d",
+  "apyBaseBorrow": 1.90018,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 3654837938,
+  "totalBorrowUsd": 2972414179,
+  "debtCeilingUsd": null,
+  "ltv": 0.81,
+  "borrowable": true,
+  "mintedCoin": null,
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "ef8c5c38-6a41-4383-9dc8-6fb31e69a0c9",
+  "apyBaseBorrow": 2.02344,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 29593865,
+  "totalBorrowUsd": 25743368,
+  "debtCeilingUsd": null,
+  "ltv": 0.84,
+  "borrowable": true,
+  "mintedCoin": null,
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "cbb9fc26-2b9e-436a-95d0-c75e2c0f5869",
+  "apyBaseBorrow": 6.16,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 36346686,
+  "totalBorrowUsd": 18774685,
+  "debtCeilingUsd": null,
+  "ltv": 0.87,
+  "borrowable": true,
+  "mintedCoin": "USDC",
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0x0000000000000000000000000000000000000000"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "ec8af777-6c9e-440a-9a3d-355f556baa04",
+  "apyBaseBorrow": 0.17642,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 31278217,
+  "totalBorrowUsd": 484373,
+  "debtCeilingUsd": null,
+  "ltv": 0.79,
+  "borrowable": false,
+  "mintedCoin": null,
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "e338c687-a5d8-4abf-bc04-127990811b0a",
+  "apyBaseBorrow": 4.6237,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 330103687,
+  "totalBorrowUsd": 305260186,
+  "debtCeilingUsd": null,
+  "ltv": 0,
+  "borrowable": true,
+  "mintedCoin": null,
+  "rewardTokens": [
+   "0x461B1d4ae26B4f4CB627c18aD85F223Ef8a0dd18"
+  ],
+  "underlyingTokens": [
+   "0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "1b8b4cdb-0728-42a8-bf13-2c8fea7427ee",
+  "apyBaseBorrow": 5.23976,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 22711963,
+  "totalBorrowUsd": 11901603,
+  "debtCeilingUsd": null,
+  "ltv": 0,
+  "borrowable": true,
+  "mintedCoin": null,
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "7d33d57d-36dc-414b-9538-22a223250468",
+  "apyBaseBorrow": 4.93528,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 1950295294,
+  "totalBorrowUsd": 989908564,
+  "debtCeilingUsd": 125991168,
+  "ltv": 0.86,
+  "borrowable": true,
+  "mintedCoin": "USDC",
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "1da10c92-fd2e-4506-a4d1-8c8fa22ff744",
+  "apyBaseBorrow": 2.43089,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 58463125,
+  "totalBorrowUsd": 296638,
+  "debtCeilingUsd": null,
+  "ltv": 0.65,
+  "borrowable": false,
+  "mintedCoin": null,
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn"
+  ],
+  "borrowFactor": null
+ },
+ {
+  "pool": "invented-isolated-market",
+  "apyBaseBorrow": 4.93528,
+  "apyRewardBorrow": null,
+  "totalSupplyUsd": 1950295294,
+  "totalBorrowUsd": 989908564,
+  "debtCeilingUsd": 125991168,
+  "ltv": 0.86,
+  "borrowable": true,
+  "mintedCoin": "USDC",
+  "rewardTokens": null,
+  "underlyingTokens": [
+   "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+  ],
+  "borrowFactor": null
+ }
+]
