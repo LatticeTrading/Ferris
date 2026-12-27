@@ -4,6 +4,7 @@
 use super::{Deps, Provider, SeriesError};
 
 mod defillama;
+mod ethbeat;
 mod fear_greed;
 
 /// Their order is the order of the app's list.
@@ -11,5 +12,6 @@ pub(super) fn all(deps: &Deps) -> Result<Vec<Box<dyn Provider>>, SeriesError> {
     Ok(vec![
         Box::new(fear_greed::FearGreed::new(deps)),
         Box::new(defillama::DefiLlama::new(deps)),
+        Box::new(ethbeat::Ethbeat::new(deps)?),
     ])
 }
