@@ -222,8 +222,9 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
 }
 
 /// Assets that spot markets are quoted in. Pairs of two of them cost a fifth.
+/// `USDT` is stock's name for USDT0.
 fn is_quote(coin: &str) -> bool {
-    matches!(coin, "USDC" | "USDE" | "USDT0" | "USDH")
+    matches!(coin, "USDC" | "USDE" | "USDT" | "USDH")
 }
 
 /// The base rates, times what the market's deployer takes on top, and a tenth

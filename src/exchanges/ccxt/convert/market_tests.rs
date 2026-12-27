@@ -747,7 +747,7 @@ fn fees_are_the_exchanges_own() {
         (
             "hyperliquid spot between dollars",
             Venue::Hyperliquid,
-            |raw| pair(raw, "USDH", "USDC"),
+            |raw| pair(raw, "USDT", "USDC"),
             Some((1.2, 0.2)),
         ),
         (
