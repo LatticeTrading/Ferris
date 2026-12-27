@@ -58,12 +58,11 @@ mod premium;
 mod settled;
 mod upstream;
 
-pub(crate) use offer::capabilities;
+pub(crate) use offer::{about, capabilities};
 pub use settled::create as create_tables;
 
 use join::{By, Page, Point};
 use market::Market;
-use offer::about;
 use upstream::Upstream;
 
 const DEFAULT_LIMIT: usize = 500;

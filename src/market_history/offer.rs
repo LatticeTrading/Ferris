@@ -113,7 +113,7 @@ impl Offer {
 }
 
 /// An exchange's name and address.
-pub(super) fn about(exchange: &str) -> (&'static str, &'static str) {
+pub(crate) fn about(exchange: &str) -> (&'static str, &'static str) {
     match exchange {
         "binance" => ("Binance", "https://www.binance.com"),
         "bybit" => ("Bybit", "https://www.bybit.com"),
