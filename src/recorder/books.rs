@@ -64,6 +64,8 @@ const PAUSE: i64 = 10 * MINUTE;
 const LATE: i64 = 15;
 /// A minute's books start within this time of it.
 const WITHIN: Duration = Duration::from_secs(45);
+/// Relative, so that a price on the edge of two levels falls into the right one.
+const ROUNDING: f64 = 1e-9;
 /// Longest wait for a place in Hyperliquid's budget.
 const BUDGET_PATIENCE: Duration = Duration::from_secs(60);
 const CATALOG_PATIENCE: Duration = Duration::from_secs(3);
@@ -267,20 +269,28 @@ impl Reader {
         let market = &row.market;
         let mut book = self.fetch(market, None).await?;
         let mut whole = Whole::of(&book, self.levels);
+        let mut widened = Vec::new();
         if self.exchange.id() == "hyperliquid" {
             // 20 levels of a tick each end long before 1%. With fewer digits
             // each is ten times as wide, and begins at the same best price.
             for figures in [4, 3] {
-                if measure(&book, whole, row, at).is_ok_and(|book| book.one_percent.complete) {
+                let read = measure(&book, whole, &widened, row, at);
+                if read.is_ok_and(|book| book.one_percent.complete) {
                     break;
                 }
                 let wider = self.fetch(market, Some(figures)).await?;
                 whole = Whole::of(&wider, self.levels);
+                widened.push(Widened {
+                    bids: book.bids.len(),
+                    asks: book.asks.len(),
+                    figures,
+                });
                 impact::widen(&mut book, &wider)
                     .map_err(|error| ExchangeError::UpstreamData(error.to_string()))?;
             }
         }
-        measure(&book, whole, row, at).map_err(|error| ExchangeError::UpstreamData(error.into()))
+        measure(&book, whole, &widened, row, at)
+            .map_err(|error| ExchangeError::UpstreamData(error.into()))
     }
 
     async fn fetch(
@@ -409,9 +419,55 @@ impl Whole {
     }
 }
 
+/// From these levels on, each stands for all prices that round to its own at
+/// so many significant digits: bids down, asks up.
+#[derive(Debug, Clone, Copy)]
+struct Widened {
+    bids: usize,
+    asks: usize,
+    figures: u8,
+}
+
+/// How far apart prices of so many digits are.
+fn step(price: f64, figures: u8) -> f64 {
+    10_f64.powi(price.log10().floor() as i32 + 1 - i32::from(figures))
+}
+
+/// Dollars between the best price and `edge`, the levels being further from
+/// the first. Of a wide level that `edge` cuts, the part before it counts, as
+/// if its coins lay evenly. `figures` says how wide a level is.
+fn resting(levels: &[(f64, f64)], edge: f64, figures: impl Fn(usize) -> Option<u8>) -> f64 {
+    let is_bid = levels.first().is_some_and(|(best, _)| *best > edge);
+    let inside = |price: f64| if is_bid { price >= edge } else { price <= edge };
+    let mut resting = 0.0;
+    let mut before = None;
+    for (place, &(end, amount)) in levels.iter().enumerate() {
+        if inside(end) {
+            resting += end * amount;
+            before = Some(end);
+            continue;
+        }
+        // It starts where the level before ends, or later if nothing lies in
+        // between.
+        if let Some((figures, before)) = figures(place).zip(before) {
+            let start = if is_bid {
+                before.min(end + step(end * (1.0 + ROUNDING), figures))
+            } else {
+                before.max(end - step(end * (1.0 - ROUNDING), figures))
+            };
+            if inside(start) && start != end {
+                resting += edge * amount * (edge - start) / (end - start);
+            }
+        }
+        break;
+    }
+    resting
+}
+
 fn measure(
     book: &CcxtOrderBook,
     whole: Whole,
+    widened: &[Widened],
     row: &MarketFigures,
     at: i64,
 ) -> Result<Book, &'static str> {
@@ -431,19 +487,19 @@ fn measure(
     let mid = bid + (ask - bid) / 2.0;
     let dollar = quote_usd(row, mid).ok_or("no price of the quote")?;
     let within = |part: f64| {
-        let side = |levels: &[(f64, f64)], whole: bool, inside: &dyn Fn(f64) -> bool| {
-            let near = levels.iter().take_while(|(price, _)| inside(*price));
-            let resting: f64 = near.map(|(price, amount)| price * amount).sum();
-            let reached = levels.last().is_some_and(|(price, _)| !inside(*price));
-            (resting * dollar, whole || reached)
-        };
         let (low, high) = (mid * (1.0 - part), mid * (1.0 + part));
-        let (bids, bids_complete) = side(&book.bids, whole.bids, &|price| price >= low);
-        let (asks, asks_complete) = side(&book.asks, whole.asks, &|price| price <= high);
+        let figures = |place: usize, first: fn(&Widened) -> usize| {
+            let own = widened.iter().rev().find(|wide| first(wide) <= place);
+            own.map(|wide| wide.figures)
+        };
+        let ends_beyond = |levels: &[(f64, f64)], beyond: &dyn Fn(f64) -> bool| {
+            levels.last().is_some_and(|(price, _)| beyond(*price))
+        };
         Resting {
-            bids,
-            asks,
-            complete: bids_complete && asks_complete,
+            bids: resting(&book.bids, low, |place| figures(place, |wide| wide.bids)) * dollar,
+            asks: resting(&book.asks, high, |place| figures(place, |wide| wide.asks)) * dollar,
+            complete: (whole.bids || ends_beyond(&book.bids, &|price| price < low))
+                && (whole.asks || ends_beyond(&book.asks, &|price| price > high)),
         }
     };
     Ok(Book {

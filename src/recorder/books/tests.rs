@@ -55,7 +55,7 @@ fn a_book_gives_dollars_within_each_band_and_says_where_it_ended() {
     let row = figures_row(1, "bybit", "BTC", 1e9);
     let bids = [(99.99, 1.0), (99.95, 2.0), (99.5, 3.0), (98.0, 100.0)];
     let asks = [(100.01, 1.0), (100.05, 2.0), (100.4, 4.0)];
-    let near = |book: &CcxtOrderBook, whole| measure(book, whole, &row, 7).unwrap();
+    let near = |book: &CcxtOrderBook, whole| measure(book, whole, &[], &row, 7).unwrap();
     let read = near(&book(&bids, &asks), Whole::default());
     assert_eq!((read.market_id.as_str(), read.at), ("market 1", 7));
     assert!((read.spread_bps - 2.0).abs() < 1e-9);
@@ -76,23 +76,73 @@ fn a_book_gives_dollars_within_each_band_and_says_where_it_ended() {
 }
 
 #[test]
+fn of_a_wide_level_the_part_inside_the_band_counts() {
+    let row = figures_row(1, "hyperliquid", "BTC", 1e9);
+    let close = |left: f64, right: f64| assert!((left - right).abs() < 1e-3, "{left} {right}");
+    // Mid 25,000: 1% ends at 24,750 and 25,250, 10 basis points at 24,975 and
+    // 25,025. A level of three digits is 100 wide.
+    let bids = [(24_999.0, 1.0), (24_990.0, 1.0), (24_900.0, 9.0)];
+    let asks = [(25_001.0, 1.0), (25_010.0, 1.0), (25_100.0, 9.0)];
+    let more = [(24_700.0, 8.0)];
+    let bids = [&bids[..], &more].concat();
+    let asks = [&asks[..], &[(25_300.0, 8.0)]].concat();
+    let widened = [Widened {
+        bids: 2,
+        asks: 2,
+        figures: 3,
+    }];
+    let read = |widened: &[Widened]| {
+        measure(&book(&bids, &asks), Whole::default(), widened, &row, 0).unwrap()
+    };
+    let wide = read(&widened);
+    // The finer book goes to 24,990: the level's 9 coins lie in the 90 from
+    // there to 24,900, 15 of them in the band.
+    let fine = 24_999.0 + 24_990.0;
+    close(wide.ten_bps.bids, fine + 24_975.0 * 1.5);
+    close(wide.ten_bps.asks, 25_001.0 + 25_010.0 + 25_025.0 * 1.5);
+    // Nothing lies between 24,900 and 24,800: the last one starts there.
+    close(
+        wide.one_percent.bids,
+        fine + 24_900.0 * 9.0 + 24_750.0 * 4.0,
+    );
+    close(
+        wide.one_percent.asks,
+        25_001.0 + 25_010.0 + 25_100.0 * 9.0 + 25_250.0 * 4.0,
+    );
+    assert!(wide.one_percent.complete && wide.ten_bps.complete);
+    // Levels that are prices are inside or not.
+    let fine_only = read(&[]);
+    close(fine_only.ten_bps.bids, fine);
+    close(fine_only.one_percent.bids, fine + 24_900.0 * 9.0);
+
+    // A wide level that ends before the band does leaves it open.
+    let short = book(&bids[..3], &asks[..3]);
+    let short = measure(&short, Whole::default(), &widened, &row, 0).unwrap();
+    assert!(short.ten_bps.complete && !short.one_percent.complete);
+    // At a power of ten the levels below it are ten times as fine.
+    assert_eq!(step(100_000.0 * (1.0 + ROUNDING), 3), 1_000.0);
+    assert_eq!(step(100_000.0 * (1.0 - ROUNDING), 3), 100.0);
+    assert_eq!(step(0.25, 2), 0.01);
+}
+
+#[test]
 fn a_book_in_another_quote_is_worth_what_the_recorder_says() {
     let mut row = figures_row(1, "bitfinex", "ETH", 1e7);
     let market = Arc::make_mut(&mut row.market);
     market.identity.quote = "BTC".into();
     row.price_usd = Some(1_700.0);
     let read = book(&[(0.034, 10.0)], &[(0.034, 10.0)]);
-    let read = measure(&read, Whole::default(), &row, 0).unwrap();
+    let read = measure(&read, Whole::default(), &[], &row, 0).unwrap();
     assert!((read.one_percent.bids - 17_000.0).abs() < 1e-6);
     row.price_usd = None;
     let read = book(&[(0.034, 10.0)], &[(0.034, 10.0)]);
-    assert!(measure(&read, Whole::default(), &row, 0).is_err());
+    assert!(measure(&read, Whole::default(), &[], &row, 0).is_err());
 }
 
 #[test]
 fn books_that_say_nothing_are_refused() {
     let row = figures_row(1, "extended", "BTC", 1e9);
-    let refused = |book: &CcxtOrderBook| measure(book, Whole::default(), &row, 0).is_err();
+    let refused = |book: &CcxtOrderBook| measure(book, Whole::default(), &[], &row, 0).is_err();
     assert!(refused(&book(&[], &[(100.0, 1.0)])));
     assert!(refused(&book(&[(99.0, 0.0)], &[(100.0, 1.0)])));
     assert!(refused(&book(&[(101.0, 1.0)], &[(100.0, 1.0)])));

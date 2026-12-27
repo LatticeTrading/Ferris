@@ -22,6 +22,9 @@ pub(super) const FOLDER: &str = "backup";
 /// rows of its day.
 const TABLES: [&str; 6] = ["market", "backfill", "block", "hourly", "total", "book"];
 
+/// What the modules' tables are, itself copied whole.
+const KEPT: &str = "kept";
+
 /// The last day that was queued for a backup because of a module's table.
 const MARKED: &str = "kept_day";
 
@@ -136,8 +139,10 @@ fn copy_definition(
     db.execute_batch(&format!("CREATE TABLE {to}.{} {definition}", quoted(table)))
 }
 
-/// Copies what a module keeps of `day`.
+/// Copies what a module keeps of `day`, and what `main.kept` says of it.
 fn copy_kept(db: &Transaction, day: i64) -> rusqlite::Result<()> {
+    copy_definition(db, "main", "backup", KEPT)?;
+    db.execute("INSERT INTO backup.kept SELECT * FROM main.kept", [])?;
     let kept: Vec<(String, Option<String>, i64)> = db
         .prepare("SELECT name, time_column, unit FROM main.kept")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
@@ -188,6 +193,20 @@ fn copy_kept(db: &Transaction, day: i64) -> rusqlite::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Those of an attached backup that hold everything there was on its day. None
+/// in a file from before backups said so.
+fn whole_tables(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    if columns(db, "backup", KEPT)?.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut whole: Vec<String> = db
+        .prepare("SELECT name FROM backup.kept WHERE time_column IS NULL")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    whole.push(KEPT.into());
+    Ok(whole)
 }
 
 /// The modules' tables in an attached backup.
@@ -309,16 +328,18 @@ pub(super) fn restore(folder: &Path, backups: &Path) -> Result<usize, StoreError
         )));
     }
     // The newest file knows the tables with all their columns.
-    let (_, newest) = files.last().expect("not empty");
-    attached(&mut conn, newest, |conn| {
+    let (last, newest) = files.last().expect("not empty");
+    // Older files still have the rows of a whole table that were deleted since.
+    let whole = attached(&mut conn, newest, |conn| {
         for table in kept_tables(conn)? {
             copy_definition(conn, "backup", "main", &table)?;
         }
-        Ok(())
+        Ok(whole_tables(conn)?)
     })
     .map_err(|error| StoreError::Invalid(format!("{}: {error}", newest.display())))?;
     for (day, path) in &files {
-        attached(&mut conn, path, |conn| take_day(conn, *day))
+        let passed: &[String] = if day == last { &[] } else { &whole };
+        attached(&mut conn, path, |conn| take_day(conn, *day, passed))
             .map_err(|error| StoreError::Invalid(format!("{}: {error}", path.display())))?;
         let day = date(*day);
         tracing::info!(day, "restored a day");
@@ -327,7 +348,8 @@ pub(super) fn restore(folder: &Path, backups: &Path) -> Result<usize, StoreError
     Ok(files.len())
 }
 
-fn take_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
+/// `passed` are tables a newer file has whole.
+fn take_day(conn: &mut Connection, day: i64, passed: &[String]) -> Result<(), StoreError> {
     let mixed: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM backup.market AS theirs JOIN main.market AS ours
                         ON ours.id = theirs.id AND ours.market_id <> theirs.market_id)
@@ -360,6 +382,9 @@ fn take_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
             }
         }
         for table in kept_tables(db)? {
+            if passed.contains(&table) {
+                continue;
+            }
             copy_definition(db, "backup", "main", &table)?;
             let names = columns(db, "backup", &table)?;
             let names = list(names.iter().map(|column| &column.name));
