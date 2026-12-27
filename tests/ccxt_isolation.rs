@@ -69,6 +69,7 @@ async fn info(State(upstream): State<Arc<Upstream>>, Json(request): Json<Value>)
         "spotMeta" => spot,
         "spotMetaAndAssetCtxs" => json!([spot, [context]]),
         "perpDexs" => json!([null]),
+        "perpCategories" => json!([]),
         "metaAndAssetCtxs" => json!([
             {"collateralToken": 0, "universe": [{"name": "BTC", "szDecimals": 5}]},
             [context]

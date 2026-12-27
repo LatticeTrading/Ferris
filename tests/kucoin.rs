@@ -95,6 +95,8 @@ async fn http(State(mock): State<Mock>, uri: Uri) -> axum::response::Response {
             inverse["settleCurrency"] = json!("XBT");
             inverse["isInverse"] = json!(true);
             inverse["multiplier"] = json!(-1);
+            // A perpetual that is being delisted has a date as well.
+            inverse["expireDate"] = json!(1830211200000u64);
             let mut dated = contract();
             dated["symbol"] = json!("XBTUSDTM-271231");
             dated["expireDate"] = json!(1830211200000u64);
@@ -701,7 +703,13 @@ async fn inverse_and_dated_catalog_identity_and_selectors() {
     let h = Harness::start().await;
     h.mock.expanded_catalog.store(true, Ordering::SeqCst);
     let all = h.post("fetchMarkets", json!({}), StatusCode::OK).await;
-    assert_eq!(all["markets"].as_array().unwrap().len(), 4);
+    let rows = all["markets"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let row = row.as_object().unwrap();
+        let expiry = (row["type"] == "future").then_some(1830211200000u64);
+        assert_eq!(row.get("expiry"), Some(&json!(expiry)));
+    }
     let inverse = h
         .post(
             "fetchMarkets",

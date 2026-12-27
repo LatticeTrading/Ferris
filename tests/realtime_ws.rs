@@ -335,6 +335,7 @@ async fn info_handler(State(upstream): State<Upstream>, Json(request): Json<Valu
     match request["type"].as_str() {
         Some("spotMeta") => Json(spot_metadata()[0].clone()),
         Some("perpDexs") => Json(json!([null])),
+        Some("perpCategories") => Json(json!([])),
         Some("metaAndAssetCtxs") => Json(swap_metadata()),
         Some("spotMetaAndAssetCtxs") => Json(spot_metadata()),
         other => panic!("unexpected upstream /info request: {other:?}"),

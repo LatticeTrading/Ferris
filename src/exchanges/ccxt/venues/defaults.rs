@@ -4,7 +4,11 @@ use crate::exchanges::ccxt::{
     convert::{json_bool, TradingMetadata},
     venue::CatalogScope,
 };
-use crate::{config::Config, exchanges::traits::ExchangeError, models::UnifiedMarketType};
+use crate::{
+    config::Config,
+    exchanges::traits::ExchangeError,
+    models::{AssetClass, UnifiedMarketType},
+};
 use ccxt::types::Market;
 use serde_json::Value as JsonValue;
 
@@ -67,6 +71,13 @@ pub(in crate::exchanges::ccxt) fn raw_symbol(market: &Market, _info: &JsonValue)
     market.id.clone()
 }
 pub(in crate::exchanges::ccxt) fn category(_market: &Market) -> Option<String> {
+    None
+}
+/// Most venues do not say what a market is priced on.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    _info: &JsonValue,
+) -> Option<AssetClass> {
     None
 }
 pub(in crate::exchanges::ccxt) fn catalog_default(_entry: &CatalogMarket) -> bool {

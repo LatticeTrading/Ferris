@@ -113,7 +113,7 @@ pub(in crate::exchanges::ccxt) fn aliases(
 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
+    asset_class, catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
     trading_metadata, PREWARM, RATE_LIMIT_PAUSES,
 };
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

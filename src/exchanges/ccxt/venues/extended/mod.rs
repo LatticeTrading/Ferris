@@ -12,7 +12,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
 };
 
 use super::scope_error;
@@ -88,6 +88,41 @@ pub(in crate::exchanges::ccxt) fn identity(
         parts.contract_type = Some("PERPETUAL".into());
     }
     Ok(())
+}
+
+/// `category` tells coins from everything else (`RWA`), whose `subCategory` then
+/// says what it is. Coins delisted long ago still have their old categories.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    match json_string(info, "category")?.as_str() {
+        "Crypto" | "L1" | "L2" | "Infra" => Some(AssetClass::Crypto),
+        "RWA" => match json_string(info, "subCategory")?.as_str() {
+            "Equity" => Some(AssetClass::Stock),
+            "Commodity" => Some(AssetClass::Commodity),
+            "FX" => Some(AssetClass::Fx),
+            "Pre-market" => Some(AssetClass::PreIpo),
+            "ETF/Index" => fund_or_index(info),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Extended files ETFs and indexes together. The description names most ETFs,
+/// and an index carries its number (`SPX500m`, `JP225`), which no ETF's ticker
+/// does. What shows neither stays unknown.
+fn fund_or_index(info: &JsonValue) -> Option<AssetClass> {
+    if json_string(info, "description")?.contains("ETF") {
+        return Some(AssetClass::Stock);
+    }
+    let name = json_string(info, "assetName")?;
+    // Not the number of the markets that trade around the clock on weekdays.
+    let ticker = name.strip_suffix("_24_5").unwrap_or(&name);
+    ticker
+        .contains(|c: char| c.is_ascii_digit())
+        .then_some(AssetClass::Index)
 }
 
 pub(in crate::exchanges::ccxt) fn display_quote(info: &JsonValue, quote: &str) -> String {
