@@ -20,7 +20,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    base_url, client, endpoint, fetch, fetch_text, text, Reach, Reader, Source, SourceError,
+    base_url, client, endpoint, fetch, fetch_text, fingerprint, text, Reach, Reader, Source,
+    SourceError,
 };
 use crate::{
     events::{
@@ -30,10 +31,11 @@ use crate::{
     proxy_cache::now_ms,
 };
 
-const ID: &str = "federal-reserve";
-const NAME: &str = "Federal Reserve Board";
-const SITE: &str = "https://www.federalreserve.gov";
-const MEETINGS_PAGE: &str = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm";
+pub(super) const ID: &str = "federal-reserve";
+pub(super) const NAME: &str = "Federal Reserve Board";
+pub(super) const SITE: &str = "https://www.federalreserve.gov";
+pub(super) const MEETINGS_PAGE: &str =
+    "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm";
 const CALENDAR_PAGE: &str = "https://www.federalreserve.gov/newsevents/calendar.htm";
 const CALENDAR: Source = Source {
     id: ID,
@@ -299,15 +301,6 @@ fn dated(row: Row) -> Vec<Record> {
         })
     });
     days.collect()
-}
-
-/// The same for the same words, in every version of this program.
-fn fingerprint(words: &[&str]) -> u64 {
-    // FNV-1a
-    let bytes = words.iter().flat_map(|word| word.bytes().chain([0]));
-    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
 }
 
 #[cfg(test)]

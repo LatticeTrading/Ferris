@@ -2171,6 +2171,8 @@ What is dated: US economic releases, the Fed's meetings, networks' upgrades, vot
 | Bureau of Labor Statistics | CPI, jobs report, PPI since five years ago; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
 | Bureau of Economic Analysis | GDP, personal income and PCE prices | 6 h |
 | Federal Reserve Board | decisions, minutes and press conferences since five years ago, speeches | 6 h |
+| Lighter, Bybit, KuCoin | notices of maintenance, listings, delistings and leverage, without campaigns | 60 s, 2 min, 2 min |
+| Press releases of the Fed and, with `FERRIS_CONTACT_EMAIL`, the SEC | title, time and link | 60 s, 5 min |
 | Forkcast, Snapshot | Ethereum's upgrades; votes on 21 protocols | 6 h, 10 min |
 | Ethereum, through PublicNode | mints and burns of USDC and USDT from $50M an hour | 60 s |
 
@@ -2292,12 +2294,13 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
-- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views. The Bureau of Labor Statistics refuses some addresses without it)
+- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views. The Bureau of Labor Statistics refuses some addresses without it, and the SEC's press releases are only read with it)
 - `WIKIMEDIA_BASE_URL` (default: `https://wikimedia.org/api/rest_v1`; daily views of coins' Wikipedia articles)
 - `HACKER_NEWS_BASE_URL` (default: `https://hn.algolia.com/api/v1`; stories a week about BTC and ETH)
 - `ETHBEAT_BASE_URL` (default: `https://api.ethbeat.org/v1`; value secured by layer 2s and their transactions in `/v1/series`)
 - `EVENTS` (default: unset; `1` reads the sources of [events](#events))
-- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`)
+- `NOTICES_OFF` (default: empty; exchanges whose notices are left out of the events, by id and separated by commas, such as `bybit,kucoin`)
+- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL`, `SEC_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`, `https://www.sec.gov`)
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
