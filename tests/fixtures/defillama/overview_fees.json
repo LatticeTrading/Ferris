@@ -1,0 +1,116 @@
+{
+ "total24h": 54257318.34000008,
+ "protocols": [
+  {
+   "name": "Solana",
+   "slug": "solana",
+   "category": "Chain",
+   "protocolType": "chain",
+   "chains": [
+    "Solana"
+   ],
+   "total24h": 273881,
+   "total30d": 9427203,
+   "change_7d": 2.14,
+   "breakdown24h": {
+    "solana": {
+     "Solana": 273881
+    }
+   },
+   "breakdown30d": {
+    "solana": {
+     "Solana": 9427203
+    }
+   }
+  },
+  {
+   "name": "PumpSwap",
+   "slug": "pumpswap",
+   "category": "Dexs",
+   "protocolType": "protocol",
+   "chains": [
+    "Solana"
+   ],
+   "total24h": 1252450,
+   "total30d": 37897505,
+   "change_7d": 23.79,
+   "breakdown24h": {
+    "solana": {
+     "PumpSwap": 1252450
+    }
+   },
+   "breakdown30d": {
+    "solana": {
+     "PumpSwap": 37897505
+    }
+   }
+  },
+  {
+   "name": "Hyperliquid Perps",
+   "slug": "hyperliquid-perps",
+   "category": "Derivatives",
+   "protocolType": "protocol",
+   "chains": [
+    "Hyperliquid L1"
+   ],
+   "total24h": 1634081,
+   "total30d": 108365072,
+   "change_7d": -27,
+   "breakdown24h": {
+    "hyperliquid": {
+     "Hyperliquid Perps": 1634081
+    }
+   },
+   "breakdown30d": {
+    "hyperliquid": {
+     "Hyperliquid Perps": 108365072
+    }
+   }
+  },
+  {
+   "name": "StonkFun",
+   "slug": "stonkfun",
+   "category": "Launchpad",
+   "protocolType": "protocol",
+   "chains": [
+    "Solana"
+   ],
+   "total24h": 25365,
+   "total30d": 1686854,
+   "change_7d": -32.65,
+   "doublecounted": true,
+   "breakdown24h": {
+    "solana": {
+     "StonkFun": 25365
+    }
+   },
+   "breakdown30d": {
+    "solana": {
+     "StonkFun": 1686854
+    }
+   }
+  },
+  {
+   "name": "Tether",
+   "slug": "tether",
+   "category": "Stablecoin Issuer",
+   "protocolType": "protocol",
+   "chains": [
+    "Off Chain"
+   ],
+   "total24h": 16882183,
+   "total30d": 507490568,
+   "change_7d": 0.79,
+   "breakdown24h": {
+    "off_chain": {
+     "Tether": 16882183
+    }
+   },
+   "breakdown30d": {
+    "off_chain": {
+     "Tether": 507490568
+    }
+   }
+  }
+ ]
+}

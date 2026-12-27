@@ -1,7 +1,8 @@
-//! Cached read-through proxy for DefiLlama's free TVL API.
+//! Cached read-through proxy for DefiLlama's free API.
 //!
 //! Upstream reference: https://api-docs.defillama.com/llms-free.txt
-//! (`GET /protocols` and `GET /protocol/{slug}` on https://api.llama.fi, no key).
+//! (`GET /protocols` and `GET /protocol/{slug}` on https://api.llama.fi, no key;
+//! what [`chains`] adds stands there).
 //!
 //! The upstream payloads are far too large to hand to a browser: `/protocols`
 //! is about 10 MB and `/protocol/aave-v3` about 31 MB, almost all of it
@@ -32,9 +33,15 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
-use crate::proxy_cache::{self, Downloads, Policy, RefreshError, Snapshot};
+use crate::{
+    proxy_cache::{self, Downloads, Policy, RefreshError, Snapshot},
+    sources,
+};
+
+mod chains;
 
 const DEFAULT_BASE_URL: &str = "https://api.llama.fi";
+const DEFAULT_STABLECOINS_BASE_URL: &str = "https://stablecoins.llama.fi";
 const SOURCE: &str = "defillama";
 const SITE_URL: &str = "https://defillama.com";
 
@@ -77,8 +84,14 @@ pub struct DefiLlamaConfig {
     /// Root of the TVL API. A paid plan uses
     /// `https://pro-api.llama.fi/{KEY}/api`, which serves the same paths.
     pub base_url: String,
+    /// Root of the stablecoins API, which has a host of its own. On a paid
+    /// plan `https://pro-api.llama.fi/{KEY}/stablecoins`.
+    pub stablecoins_base_url: String,
+    /// The operator switched DefiLlama off (`SOURCES_OFF`).
+    pub off: bool,
     pub protocols_ttl: Duration,
     pub protocol_ttl: Duration,
+    pub chains_ttl: Duration,
     /// Wait after a failed refresh before the same key is tried again.
     pub failure_backoff: Duration,
     /// Upstream requests allowed in any 60 seconds. This is a self-imposed
@@ -91,8 +104,11 @@ impl Default for DefiLlamaConfig {
     fn default() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
+            stablecoins_base_url: DEFAULT_STABLECOINS_BASE_URL.to_string(),
+            off: false,
             protocols_ttl: DEFAULT_CACHE_TTL,
             protocol_ttl: DEFAULT_CACHE_TTL,
+            chains_ttl: DEFAULT_CACHE_TTL,
             failure_backoff: Duration::from_secs(30),
             requests_per_minute: 60,
             request_timeout: Duration::from_secs(30),
@@ -102,9 +118,15 @@ impl Default for DefiLlamaConfig {
 
 impl DefiLlamaConfig {
     pub fn from_env() -> Result<Self, DefiLlamaError> {
-        let mut config = Self::default();
+        let mut config = Self {
+            off: sources::is_off(SOURCE),
+            ..Self::default()
+        };
         if let Ok(base_url) = std::env::var("DEFILLAMA_BASE_URL") {
             config.base_url = base_url;
+        }
+        if let Ok(base_url) = std::env::var("DEFILLAMA_STABLECOINS_BASE_URL") {
+            config.stablecoins_base_url = base_url;
         }
         if let Ok(seconds) = std::env::var("DEFILLAMA_CACHE_TTL_SECONDS") {
             let ttl = seconds
@@ -118,6 +140,7 @@ impl DefiLlamaConfig {
                 })?;
             config.protocols_ttl = ttl;
             config.protocol_ttl = ttl;
+            config.chains_ttl = ttl;
         }
         Ok(config)
     }
@@ -129,6 +152,8 @@ pub enum DefiLlamaError {
     Validation(String),
     #[error("protocol `{0}` is not listed on DefiLlama")]
     ProtocolNotFound(String),
+    #[error("DefiLlama is switched off on this server")]
+    SourceOff,
     #[error("DefiLlama request budget is exhausted")]
     RateLimited { retry_after: Option<Duration> },
     #[error("DefiLlama request failed: {0}")]
@@ -161,6 +186,7 @@ impl IntoResponse for DefiLlamaError {
         let (status, code) = match &self {
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             Self::ProtocolNotFound(_) => (StatusCode::NOT_FOUND, "PROTOCOL_NOT_FOUND"),
+            Self::SourceOff => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::RateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, "UPSTREAM_RATE_LIMITED"),
             Self::UpstreamRequest(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_REQUEST_FAILED"),
             Self::UpstreamData(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_DATA_INVALID"),
@@ -480,15 +506,33 @@ struct ProtocolEntry {
     last_used: Instant,
 }
 
+/// DefiLlama's APIs, which share one request budget.
+#[derive(Clone, Copy)]
+enum Host {
+    Api,
+    Stablecoins,
+}
+
 struct Inner {
     client: reqwest::Client,
     base_url: reqwest::Url,
+    stablecoins_base_url: reqwest::Url,
     config: DefiLlamaConfig,
     downloads: Downloads,
     /// Start times of the upstream requests made in the last minute.
     recent_requests: parking_lot::Mutex<VecDeque<Instant>>,
     index: Arc<Slot<ProtocolIndex>>,
     protocols: parking_lot::Mutex<HashMap<String, ProtocolEntry>>,
+    chains: chains::Slots,
+}
+
+/// The root of one API. It is never echoed in an error: on a paid plan it
+/// holds the key.
+fn root(setting: &str, url: &str) -> Result<reqwest::Url, DefiLlamaError> {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .filter(|url| !url.cannot_be_a_base())
+        .ok_or_else(|| DefiLlamaError::Internal(format!("{setting} is not a valid URL")))
 }
 
 #[derive(Clone)]
@@ -502,13 +546,11 @@ impl DefiLlamaService {
     }
 
     pub fn new(config: DefiLlamaConfig) -> Result<Self, DefiLlamaError> {
-        // The URL is never echoed in an error: on a paid plan it holds the key.
-        let base_url = reqwest::Url::parse(config.base_url.trim())
-            .ok()
-            .filter(|url| !url.cannot_be_a_base())
-            .ok_or_else(|| {
-                DefiLlamaError::Internal("DEFILLAMA_BASE_URL is not a valid URL".into())
-            })?;
+        let base_url = root("DEFILLAMA_BASE_URL", &config.base_url)?;
+        let stablecoins_base_url = root(
+            "DEFILLAMA_STABLECOINS_BASE_URL",
+            &config.stablecoins_base_url,
+        )?;
         let client = reqwest::Client::builder()
             .user_agent("ferris-market-data-backend/defillama")
             .timeout(config.request_timeout)
@@ -518,13 +560,22 @@ impl DefiLlamaService {
             inner: Arc::new(Inner {
                 client,
                 base_url,
+                stablecoins_base_url,
                 downloads: Downloads::new(UPSTREAM_CONCURRENCY, config.request_timeout),
                 config,
                 recent_requests: parking_lot::Mutex::new(VecDeque::new()),
                 index: Arc::default(),
                 protocols: parking_lot::Mutex::new(HashMap::new()),
+                chains: chains::Slots::default(),
             }),
         })
+    }
+
+    fn ensure_on(&self) -> Result<(), DefiLlamaError> {
+        if self.inner.config.off {
+            return Err(DefiLlamaError::SourceOff);
+        }
+        Ok(())
     }
 
     fn policy(&self, ttl: Duration) -> Policy {
@@ -537,12 +588,13 @@ impl DefiLlamaService {
     }
 
     async fn index(&self) -> Result<Snapshot<ProtocolIndex>, DefiLlamaError> {
+        self.ensure_on()?;
         let inner = &self.inner;
         let policy = self.policy(inner.config.protocols_ttl);
         proxy_cache::read(&inner.index, &inner.downloads, policy, "protocols", || {
             let service = self.clone();
             async move {
-                let (status, body) = service.get(&["protocols"]).await?;
+                let (status, body) = service.get(Host::Api, &["protocols"], &[]).await?;
                 ensure_success(status)?;
                 parse(body, project_index).await
             }
@@ -563,7 +615,7 @@ impl DefiLlamaService {
         proxy_cache::read(&slot, &self.inner.downloads, policy, &slug, || {
             let (service, slug) = (self.clone(), slug.clone());
             async move {
-                let (status, body) = service.get(&["protocol", &slug]).await?;
+                let (status, body) = service.get(Host::Api, &["protocol", &slug], &[]).await?;
                 // DefiLlama answers 400 "Protocol not found" for an unknown slug.
                 if matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND) {
                     return Err(DefiLlamaError::ProtocolNotFound(slug));
@@ -627,12 +679,24 @@ impl DefiLlamaService {
         Ok(())
     }
 
-    async fn get(&self, segments: &[&str]) -> Result<(StatusCode, Vec<u8>), DefiLlamaError> {
-        let mut url = self.inner.base_url.clone();
+    async fn get(
+        &self,
+        host: Host,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<(StatusCode, Vec<u8>), DefiLlamaError> {
+        let mut url = match host {
+            Host::Api => &self.inner.base_url,
+            Host::Stablecoins => &self.inner.stablecoins_base_url,
+        }
+        .clone();
         url.path_segments_mut()
             .map_err(|_| DefiLlamaError::Internal("DefiLlama base URL has no path".into()))?
             .pop_if_empty()
             .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         self.claim_request()?;
         let mut response = self
             .inner
@@ -854,5 +918,6 @@ pub fn router(service: DefiLlamaService) -> Router {
     Router::new()
         .route("/v1/defillama/protocols", get(list_protocols))
         .route("/v1/defillama/protocol/:slug", get(get_protocol))
+        .route("/v1/defillama/chains", get(chains::list_chains))
         .with_state(service)
 }
