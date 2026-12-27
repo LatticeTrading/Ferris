@@ -40,6 +40,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
   - `POST /v1/fetchTickers`
   - `POST /v1/fetchOHLCV`
   - `POST /v1/fetchOrderBook`
+  - `POST /v1/fetchImpact`
   - `POST /v1/fetchMarkets`
   - `POST /v1/fetchMarketStats`
 - Capability discovery: `GET /v1/capabilities` (no upstream acquisition)
@@ -92,7 +93,7 @@ Deployment note: `/v1/ws` is a required HTTP WebSocket-upgrade route. A plain `G
 - Trades are newest-first; candles are oldest-first. `since` and end bounds are inclusive milliseconds. Recent-only trade APIs filter their returned window; requesting an old time does not create historical coverage.
 - Candles remain `[timestamp, open, high, low, close, volume]`; volume is `null` when stock omits it, including Bybit mark/index/premium-index and Extended mark/index candles. Missing/nonfinite required prices or invalid book levels produce `UPSTREAM_DATA_INVALID`, not zero-filled data.
 - Book timestamps/nonces retain stock provenance. Extended REST book time is CCXT receipt time, not exchange time; Lighter REST book time/nonce are absent; Bybit full/RPI books have no nonce from the stock parser. Lighter returns individual orders, so multiple rows can share a price; these are not aggregated price levels.
-- Book amounts retain venue/product units by default. Set `params.amountUnit: "base"` on REST books or live `orderbook` subscriptions to opt into base-asset amounts. Every book reports `amountUnit`, `amountCurrency`, `sourceAmountUnit`, `amountConversion`, `liquidityKind`, and `liquidityTimestamp`; native and base views share upstream acquisition. Missing/unverified multipliers fail explicitly, not by silently returning contracts as base. Bybit inverse normalization remains unavailable pending verified face sizes.
+- Book amounts retain venue/product units by default. Set `params.amountUnit: "base"` on REST books or live `orderbook` subscriptions to opt into base-asset amounts. Every book reports `amountUnit`, `amountCurrency`, `sourceAmountUnit`, `amountConversion`, `liquidityKind`, and `liquidityTimestamp`; native and base views share upstream acquisition. Missing/unverified multipliers fail explicitly, not by silently returning contracts as base. A Bybit inverse contract is one US dollar.
 
 ### Limits and optional sources
 
@@ -445,7 +446,7 @@ Delivery:
 | `positionSide` | The position it closed: a forced `sell` closes a `long`, a forced `buy` a `short`. `null` for `deleverage`, which reduces both counterparties |
 | `price`, `priceType` | `fill` (price of the flagged print), `averageFill` (average fill price of the liquidation order) or `bankruptcy` (bankruptcy price of the position, **not** an execution price). `price` is `null` when the venue publishes none: Lighter deleverage prints report `0.00`, and no price is derived from the notional |
 | `amount`, `amountUnit`, `amountCurrency` | Native quantity with its unit, qualified exactly like order-book amounts: `base` with the base currency, `contracts` where the venue counts contracts (no currency), `unknown` when the market is not in the catalog. Contracts are never relabelled base coins |
-| `notional`, `notionalCurrency` | Quote notional. Venue-supplied where the venue publishes one (Lighter `usd_amount`); otherwise `amount` at `price` only for a base quantity or a verified contract multiplier; `null` otherwise (Bybit inverse, unknown markets) |
+| `notional`, `notionalCurrency` | Quote notional. Venue-supplied where the venue publishes one (Lighter `usd_amount`); otherwise `amount` at `price` only for a base quantity or a verified contract multiplier; `null` otherwise (unknown markets) |
 | `timestamp`, `datetime` | Exchange time of the event |
 | `id` | Native print id where the venue has one |
 | `info` | The venue's raw row |
@@ -455,7 +456,7 @@ Per venue:
 | Venue | Topic | Upstream source (stock CCXT Pro) | Row semantics and limits |
 | --- | --- | --- | --- |
 | `binance` | all markets, `symbol` omitted; USD-M only | `watchLiquidationsForSymbols` → `!forceOrder@arr`, **one** subscription on its own stream slot | `price` = `ap` (average fill), `amount` = `z` (filled quantity; stock's `l` is only the last fill), `side` = order side `S`. Binance publishes at most the latest liquidation order per symbol per second, so rows and totals **undercount**. A `symbol` is rejected rather than widened; filter by `marketId` client-side. COIN-M (`category: inverse`) is rejected: its host answered the all-market stream with USDⓈ-M symbols when qualified |
-| `bybit` | per market, linear and inverse perpetuals/futures | `watchLiquidations` → `allLiquidation.{symbol}` on the category's shared public connection; retired with stock `unWatchTopics` without restarting other feeds | `price` = `p` (**bankruptcy** price), `amount` = `v` (executed size), `S` is the *position* side so `side` is its opposite. 500 ms batches; every row of a batch is delivered. Inverse `amountUnit` is `contracts` with `notional: null` |
+| `bybit` | per market, linear and inverse perpetuals/futures | `watchLiquidations` → `allLiquidation.{symbol}` on the category's shared public connection; retired with stock `unWatchTopics` without restarting other feeds | `price` = `p` (**bankruptcy** price), `amount` = `v` (executed size), `S` is the *position* side so `side` is its opposite. 500 ms batches; every row of a batch is delivered. Inverse `amountUnit` is `contracts`, of one US dollar each |
 | `extended` | per market | the market's shared `publicTrades` stream; no second upstream stream | prints flagged `tT: LIQUIDATION` / `DELEVERAGE`; `price`/`amount` of the print, taker `side` |
 | `lighterxyz` | per perpetual market | the market's shared `trade/{market}` stream; no second upstream subscription | prints with native `type: liquidation` / `deleverage`; `notional` is the venue's `usd_amount`; a deleverage row has `price: null` |
 | `hyperliquid`, `aster`, `apex`, `bitfinex`, `kucoin`, `nado`, `txflow`, `phoenix`, `variational` | — | none | unsupported with a reason in `/v1/capabilities`. Hyperliquid publishes no public liquidation stream and does not flag prints |
@@ -596,6 +597,39 @@ Response body (CCXT-like `OrderBook`):
 }
 ```
 
+### Fetch Impact
+
+`POST /v1/fetchImpact`
+
+What market orders of $1,000, $5,000, $10,000, $25,000, $50,000 and $100,000 cost against the mid price. `markets` has 1 to 50 entries with `exchange`, `symbol` and `params` as in `/v1/fetchOrderBook`; unknown fields are refused with `400`, an unknown exchange with `422 INVALID_EXCHANGE`.
+
+```bash
+curl -X POST http://127.0.0.1:8787/v1/fetchImpact -H 'content-type: application/json' \
+  -d '{"markets":[{"exchange":"hyperliquid","symbol":"BTC/USDC:USDC"},{"exchange":"kucoin","symbol":"XBTUSDTM"}]}'
+```
+
+```json
+{
+  "sizesUsd": [1000, 5000, 10000, 25000, 50000, 100000],
+  "markets": [
+    {
+      "exchange": "hyperliquid", "symbol": "BTC/USDC:USDC", "mid": 87500.5,
+      "buyBps": [0.0571, 0.0571, 0.0571, 0.1, 0.2, 0.4], "sellBps": [0.0571, 0.0571, 0.0571, 0.1, 0.3, null],
+      "source": "Hyperliquid", "sourceUrl": "https://api.hyperliquid.xyz/info",
+      "fetchedAt": 1798344600000, "stale": false, "error": null
+    }
+  ]
+}
+```
+
+- An order of `usd` dollars is `usd / mid` coins on both sides. `buyBps` and `sellBps` are how far its average price lies from mid, in basis points, before fees and never negative. `null` in a list means that the size does not fit in the levels Ferris can see.
+- Answers keep the order of the request, and one failing market does not fail the others: its `mid` and both lists are `null`, and `error` says why. That is also the answer for a book without bids or asks, a crossed one, and a market that is not quoted in a dollar asset.
+- Amounts are turned into coins first: KuCoin and Binance COIN-M count contracts, and a Bybit inverse contract is one dollar.
+- Levels read per side: Bybit and Extended 1,000, Binance and Aster 500, Bitfinex 250, Apex 200, KuCoin, Lighter and Nado 100, TxFlow 20, Phoenix all. `params` that say how a book is shown (`levels`, `depth`, `limit`, `nSigFigs`, `mantissa`, `amountUnit`) are ignored.
+- Hyperliquid shows 20 levels. If the largest size does not fit, Ferris reads the book again with `nSigFigs` 4, then 3, and goes on in it where the finer one ends. Those wider levels are named by their worse end, so what reaches into them is an upper limit.
+- Variational has no book. Its quotes for $1k, $100k and, on a few markets, $1M are used, each for orders up to that size; mid is that of its tightest quote.
+- Each market is kept for 2 minutes. If it cannot be read again, the old answer is given with `stale: true` until it is 10 minutes old. At most three markets of one exchange are read at a time, and a market that takes longer than 25 seconds is answered with an `error`.
+
 ### Fetch Markets
 
 `POST /v1/fetchMarkets`
@@ -605,6 +639,8 @@ Snapshot endpoint for exchange symbols/market metadata, acquired from stock CCXT
 Every row, here and in market statistics, carries `assetClass`: `crypto`, `stock`, `index`, `commodity`, `fx`, `preIpo`, `rates`, or `null` where the venue does not say. ETFs and tokenized shares are `stock`. It is the venue's own filing, not a judgement: Binance `underlyingType` (futures only), Bybit `symbolType` (not on options), KuCoin `assetClass` (contracts only), Extended `category` and `subCategory`. Hyperliquid's own perpetuals are `crypto`, its builder markets are filed by `perpCategories`, and its spot tokens are `null`. Every other exchange is `null`.
 
 Every row also carries `expiry`, the time a dated future or an option settles, in milliseconds since 1970 UTC. It is `null` for what does not expire: spot markets and perpetuals. A perpetual with a delisting date stays a perpetual without an expiry, also on Binance, where stock CCXT turns such a `TRADIFI_PERPETUAL` into a dated future.
+
+Every row, here and not in market statistics, carries `fees`: `{"takerBps": 5.5, "makerBps": 2.0}`, the rates of the basic tier in basis points of the trade's value. `null` is unknown and `0` is free; below 0 the exchange pays. They are stock CCXT's, except: Bybit perpetuals and futures 5.5 / 2 (`symbolType` `innovation` 11 / 4, before listing 10 / 4) and its options `null`; Aster perpetuals 4 / 0 (its group B 10 / 0, stocks, commodities and ETFs 1.25 / 0) and its spot markets `null`; Apex 5 / 2; Hyperliquid's builder perpetuals 4.5 / 1.5 times the deployer's scale and growth mode, without the discount for aligned quote assets. Phoenix publishes its own, TxFlow is 4.5 / 1.5, and Variational 0 / 0, because its cost is in its quotes.
 
 Every retained catalog row includes `marketId`, `exchangeMarketId`, `category`, `dex`, `contractType`, `settle`, and `settlementAssetId`. Opaque IDs preserve native market/product identity; do not derive them from display symbols. Hyperliquid primary perps have `dex: ""`, and spot IDs use metadata `@index`. Binance/Aster IDs preserve native symbols with null category/DEX, for example `["binance","perp",null,null,"BTCUSDT"]`; native `marginAsset` supplies contract settlement. Bybit IDs carry product category and native contract settlement. Extended uses native `BTC-USD` and USD collateral identity; `info.isRfq`/`info.isOffHours` retain execution metadata when present. Lighter IDs use numeric native IDs as strings. Statistics still accept only their existing supported products/scopes; catalog identity alone is not a statistics capability.
 

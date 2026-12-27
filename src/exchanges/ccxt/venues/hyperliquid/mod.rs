@@ -8,12 +8,12 @@ use crate::{
     exchanges::{
         ccxt::{
             catalog::CatalogMarket,
-            convert::{json_string, IdentityParts},
+            convert::{json_string, IdentityParts, TradingMetadata},
             venue::{CatalogScope, Venue},
         },
         traits::ExchangeError,
     },
-    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 use super::scope_error;
@@ -194,8 +194,45 @@ fn hyperliquid_spot_index(raw_info: &JsonValue) -> Option<String> {
 }
 
 pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_default, category, data_default, display_quote, trading_metadata, PREWARM,
-    RATE_LIMIT_PAUSES,
+    catalog_default, category, data_default, display_quote, PREWARM, RATE_LIMIT_PAUSES,
 };
+
+pub(in crate::exchanges::ccxt) fn trading_metadata(
+    market: &Market,
+    info: &JsonValue,
+) -> TradingMetadata {
+    let defaults = super::defaults::trading_metadata(market, info);
+    TradingMetadata {
+        fees: if market.swap && json_string(info, "dex").is_some() {
+            builder_fees(defaults.fees, info)
+        } else {
+            defaults.fees
+        },
+        ..defaults
+    }
+}
+
+/// The base rates, times what the market's deployer takes on top, and a tenth
+/// of that in growth mode
+/// (<https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees>). Unknown
+/// without the deployer's scale. The discount for aligned quote assets is left
+/// out, so this is an upper limit.
+fn builder_fees(base: Fees, info: &JsonValue) -> Fees {
+    let scale = json_string(info, "deployerFeeScale").and_then(|scale| scale.parse::<f64>().ok());
+    let Some(scale) = scale.filter(|scale| scale.is_finite() && *scale >= 0.0) else {
+        return Fees::default();
+    };
+    let deployer = if scale < 1.0 {
+        1.0 + scale
+    } else {
+        2.0 * scale
+    };
+    let growth = if json_string(info, "growthMode").as_deref() == Some("enabled") {
+        0.1
+    } else {
+        1.0
+    };
+    base.times(deployer * growth)
+}
 
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

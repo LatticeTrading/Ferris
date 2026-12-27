@@ -23,6 +23,7 @@ pub(in crate::exchanges::ccxt) fn market(
         quote: quote.into(),
         market_type: product,
         expiry: None,
+        fees: None,
         asset_class: None,
         active: true,
         min_order_size: None,

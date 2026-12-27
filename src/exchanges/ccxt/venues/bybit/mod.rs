@@ -10,12 +10,12 @@ use crate::{
     exchanges::{
         ccxt::{
             catalog::CatalogMarket,
-            convert::{json_string, IdentityParts},
+            convert::{json_bool, json_string, IdentityParts, TradingMetadata},
             venue::CatalogScope,
         },
         traits::ExchangeError,
     },
-    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -136,9 +136,29 @@ pub(in crate::exchanges::ccxt) fn data_default() -> (Option<UnifiedMarketType>, 
 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
 
-pub(in crate::exchanges::ccxt) use super::defaults::{
-    catalog_ttl, display_quote, raw_symbol, trading_metadata,
-};
+pub(in crate::exchanges::ccxt) use super::defaults::{catalog_ttl, display_quote, raw_symbol};
+
+pub(in crate::exchanges::ccxt) fn trading_metadata(
+    market: &Market,
+    info: &JsonValue,
+) -> TradingMetadata {
+    let defaults = super::defaults::trading_metadata(market, info);
+    TradingMetadata {
+        // The exchange's list has no rates, and stock fills in old ones.
+        fees: if market.option {
+            Fees::default()
+        } else if !market.contract {
+            defaults.fees
+        } else if json_bool(info, "isPreListing") == Some(true) {
+            Fees::bps(10.0, 4.0)
+        } else if json_string(info, "symbolType").as_deref() == Some("innovation") {
+            Fees::bps(11.0, 4.0)
+        } else {
+            Fees::bps(5.5, 2.0)
+        },
+        ..defaults
+    }
+}
 
 /// Bybit's refusals (10006) are short: in production the calls sent right after
 /// one succeeded. A blocked address gets HTTP 403, which is not repeated.

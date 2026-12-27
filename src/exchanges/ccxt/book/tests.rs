@@ -14,6 +14,7 @@ fn market(product: UnifiedMarketType, inverse: bool, info: Value) -> CatalogMark
             quote: "USD".into(),
             market_type: product,
             expiry: None,
+            fees: None,
             asset_class: None,
             active: true,
             min_order_size: Some(10.0),
@@ -91,6 +92,12 @@ fn contract_rules_use_native_provenance_and_each_level_price() {
             2.0
         );
     }
+    // Bybit names no size: its inverse contract is a dollar, whatever the minimum.
+    for product in [Perp, Future] {
+        let m = market(product, true, json!({"minOrderQty":"10"}));
+        let book = output(Venue::Bybit, &m, BookAmountMode::Base).unwrap();
+        assert_eq!((book.bids[0].1, book.asks[0].1), (0.02, 0.02));
+    }
     let option = market(Option, false, json!({"unit":1000}));
     assert_eq!(
         output(Venue::Binance, &option, BookAmountMode::Base)
@@ -119,7 +126,7 @@ fn contract_rules_use_native_provenance_and_each_level_price() {
 #[test]
 fn ambiguous_or_missing_contract_metadata_never_uses_stock_defaults_or_minima() {
     use UnifiedMarketType::*;
-    for venue in [Venue::Binance, Venue::Kucoin, Venue::Bybit] {
+    for venue in [Venue::Binance, Venue::Kucoin] {
         let m = market(
             Perp,
             true,
