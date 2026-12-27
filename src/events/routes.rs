@@ -189,7 +189,7 @@ fn choose<'a>(
     }
     events.sort_by(|a, b| {
         let key = |event: &&'a Event| (event.record.time(), &event.record.id);
-        key(&a).cmp(&key(&b))
+        key(a).cmp(&key(b))
     });
     (events, total)
 }
