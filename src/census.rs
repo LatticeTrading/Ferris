@@ -43,6 +43,7 @@ use state::{Market, State, VenueState, Weight};
 pub(crate) const JOB: &str = "census";
 const TIDY_EVERY: Duration = Duration::from_secs(60);
 const SAVE_EVERY: Duration = Duration::from_secs(300);
+/// At another process's file, and at which positions the marks have passed.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How long a venue may take to end by itself.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -165,12 +166,16 @@ impl Handle {
     }
 
     fn set_market(&self, id: &str, market: Market) {
-        self.with(|venue| match venue.markets.get_mut(id) {
-            Some(known) => *known = market,
-            None => {
-                venue.markets.insert(id.into(), market);
-            }
-        });
+        self.with(|venue| venue.market(id, market, now()));
+    }
+
+    /// The accounts with a position whose liquidation price a mark has passed
+    /// since it was read: the ones to read next.
+    pub fn passed(&self) -> Vec<String> {
+        self.with(|venue| {
+            venue.look_through();
+            venue.passed().map(String::from).collect()
+        })
     }
 
     pub fn first_pass_done(&self) {
@@ -395,9 +400,16 @@ impl Inner {
         for timer in [&mut tidy, &mut save] {
             timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         }
+        let mut look = tokio::time::interval(LOOK_EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = stop.stopped() => return,
+                _ = look.tick() => {
+                    if let Some(state) = self.state.write().as_mut() {
+                        state.venues.values_mut().for_each(VenueState::look_through);
+                    }
+                }
                 _ = tidy.tick() => {
                     if let Some(state) = self.state.write().as_mut() {
                         state.venues.values_mut().for_each(|venue| venue.tidy(now()));
@@ -462,6 +474,9 @@ impl Inner {
                 }
                 let mut state = State::read(path)?;
                 state.venues.retain(|venue, _| !sources::is_off(venue));
+                // It is written every so often, and that takes some time.
+                let venues = state.venues.values_mut();
+                venues.for_each(|venue| venue.lag = (SAVE_EVERY + TIDY_EVERY).as_millis() as i64);
                 *self.state.write() = Some(state);
                 Ok(Some(written))
             });

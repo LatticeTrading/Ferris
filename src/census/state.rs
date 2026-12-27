@@ -19,6 +19,8 @@ const MAX_CHANGES: usize = 5_000;
 /// Positions nobody confirmed for this long are dropped.
 const MAX_AGE: i64 = DAY;
 const STALE_AFTER: i64 = 30 * MINUTE;
+/// Marks older than this are not current any more.
+const MARKS_STALE_AFTER: i64 = 90_000;
 /// Of the file. One of another version is not read.
 const VERSION: u32 = 1;
 
@@ -84,6 +86,39 @@ pub struct ExactChange {
 pub(super) struct Reading {
     pub read_at: i64,
     pub positions: Vec<Position>,
+    /// Places in `positions` of those whose liquidation price the mark has
+    /// passed since: they may be gone, or have another price.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    passed: Vec<usize>,
+}
+
+/// How far a mark went since the positions were last looked through.
+#[derive(Debug, Clone, Copy)]
+struct Reached {
+    low: f64,
+    low_at: i64,
+    high: f64,
+    high_at: i64,
+}
+
+impl Reached {
+    fn add(&mut self, mark: f64, at: i64) {
+        if mark <= self.low {
+            (self.low, self.low_at) = (mark, at);
+        }
+        if mark >= self.high {
+            (self.high, self.high_at) = (mark, at);
+        }
+    }
+}
+
+/// Whether a mark liquidates the position, by the price that is known.
+fn is_beyond(position: &Position, mark: f64) -> bool {
+    match position.liquidation {
+        Liquidation::Price(price) if position.size < 0.0 => mark >= price,
+        Liquidation::Price(price) => mark <= price,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,14 +233,14 @@ pub(super) struct Tally {
 }
 
 impl Tally {
-    pub fn add(&mut self, position: &Position, value: f64, in_profit: bool) {
+    pub fn add(&mut self, liquidation: Liquidation, value: f64, in_profit: bool) {
         let mut sides = Sides::default();
         sides.add(value);
         self.all.join(sides);
         if in_profit {
             self.in_profit.join(sides);
         }
-        if matches!(position.liquidation, Liquidation::Price(_)) {
+        if matches!(liquidation, Liquidation::Price(_)) {
             self.mapped.join(sides);
         }
     }
@@ -225,6 +260,15 @@ pub(super) struct VenueState {
     last_read_at: Option<i64>,
     pub accounts: HashMap<String, Entry>,
     pub markets: BTreeMap<String, Market>,
+    /// When the last mark came.
+    #[serde(default)]
+    marks_at: Option<i64>,
+    /// How much older the marks of a file may be than its writer's.
+    #[serde(skip)]
+    pub lag: i64,
+    /// By market, since [`Self::look_through`].
+    #[serde(skip)]
+    reached: HashMap<String, Reached>,
     /// Oldest first, all of [`MIN_CHANGE`] or more.
     changes: VecDeque<Change>,
     /// By account, then by market and whether it was a liquidation.
@@ -244,6 +288,9 @@ impl VenueState {
             last_read_at: None,
             accounts: HashMap::new(),
             markets: BTreeMap::new(),
+            marks_at: None,
+            lag: 0,
+            reached: HashMap::new(),
             changes: VecDeque::new(),
             open: HashMap::new(),
             memory: None,
@@ -256,7 +303,85 @@ impl VenueState {
     }
 
     pub fn is_stale(&self, now: i64) -> bool {
-        now - self.fetched_at().unwrap_or(self.since) >= STALE_AFTER
+        let has_old_marks = !self.markets.is_empty()
+            && (self.marks_at).is_none_or(|at| now - at > MARKS_STALE_AFTER + self.lag);
+        has_old_marks || now - self.fetched_at().unwrap_or(self.since) >= STALE_AFTER
+    }
+
+    /// A market's figures of `at`.
+    pub fn market(&mut self, id: &str, market: Market, at: i64) {
+        let mark = market.mark;
+        self.marks_at = self.marks_at.max(Some(at));
+        if let Some(reached) = self.reached.get_mut(id) {
+            reached.add(mark, at);
+        } else {
+            let reached = Reached {
+                low: mark,
+                low_at: at,
+                high: mark,
+                high_at: at,
+            };
+            self.reached.insert(id.into(), reached);
+        }
+        match self.markets.get_mut(id) {
+            Some(known) => *known = market,
+            None => {
+                self.markets.insert(id.into(), market);
+            }
+        }
+    }
+
+    /// Notes which positions the marks since the last call have passed.
+    pub fn look_through(&mut self) {
+        if self.reached.is_empty() {
+            return;
+        }
+        let reached = std::mem::take(&mut self.reached);
+        let readings = self.accounts.values_mut();
+        for reading in readings.filter_map(|entry| entry.reading.as_mut()) {
+            for (place, position) in reading.positions.iter().enumerate() {
+                if !matches!(position.liquidation, Liquidation::Price(_)) {
+                    continue;
+                }
+                let Some(reached) = reached.get(&position.market) else {
+                    continue;
+                };
+                let (mark, at) = match position.size < 0.0 {
+                    true => (reached.high, reached.high_at),
+                    false => (reached.low, reached.low_at),
+                };
+                if at >= reading.read_at
+                    && is_beyond(position, mark)
+                    && !reading.passed.contains(&place)
+                {
+                    reading.passed.push(place);
+                }
+            }
+        }
+    }
+
+    /// Accounts with a position that a mark has passed since it was read.
+    pub fn passed(&self) -> impl Iterator<Item = &str> {
+        let is_passed = |entry: &Entry| {
+            let reading = entry.reading.as_ref();
+            reading.is_some_and(|reading| !reading.passed.is_empty())
+        };
+        let passed = self.accounts.iter().filter(move |(_, it)| is_passed(it));
+        passed.map(|(key, _)| key.as_str())
+    }
+
+    /// The liquidation price of the position at `place`, as far as it still
+    /// holds: once the mark has passed it, it is not known until the account is
+    /// read again, wherever the mark goes.
+    pub fn liquidation(&self, reading: &Reading, place: usize) -> Liquidation {
+        let position = &reading.positions[place];
+        let market = self.markets.get(&position.market);
+        let is_passed = reading.passed.contains(&place)
+            || market.is_some_and(|market| is_beyond(position, market.mark));
+        match is_passed {
+            true => Liquidation::NotRead,
+            false => position.liquidation,
+        }
     }
 
     /// When a position of `reading` was last known to stand.
@@ -301,8 +426,25 @@ impl VenueState {
             return;
         }
         entry.touched_at = entry.touched_at.max(read_at);
-        let new = Reading { read_at, positions };
+        let mut new = Reading {
+            read_at,
+            positions,
+            passed: Vec::new(),
+        };
         if exact {
+            // Given again for a trade in another market, a position has the
+            // price it had.
+            for old in entry.reading.iter() {
+                let passed = old.passed.iter().map(|place| &old.positions[*place]);
+                let is_same = |old: &Position| {
+                    let same = |it: &Position| {
+                        (&it.market, it.size, it.liquidation)
+                            == (&old.market, old.size, old.liquidation)
+                    };
+                    new.positions.iter().position(same)
+                };
+                new.passed = passed.filter_map(is_same).collect();
+            }
             entry.reading = (!new.positions.is_empty()).then_some(new);
             return;
         }
@@ -449,13 +591,13 @@ impl VenueState {
             };
             let in_profit = entry.account.pnl_30d.is_some_and(|pnl| pnl > 0.0);
             let mut account = Sides::default();
-            for position in &reading.positions {
+            for (place, position) in reading.positions.iter().enumerate() {
                 let Some(value) = self.value(position) else {
                     continue;
                 };
                 account.add(value);
                 let market = markets.entry(&position.market).or_default();
-                market.add(position, value, in_profit);
+                market.add(self.liquidation(reading, place), value, in_profit);
             }
             if !reading.positions.is_empty() {
                 venue.all.join(account);
