@@ -3,7 +3,8 @@
 //!
 //! A module makes its tables with [`Store::create`], fills them through
 //! [`Store::write`] and reads them with [`Store::read`]. None opens the file
-//! itself. On a server that only follows production (`RECORDER_READ`) the
+//! itself. What nobody can fetch again it names with [`Store::keep`], and the
+//! daily backup takes it along. On a server that only follows production (`RECORDER_READ`) the
 //! handle reads production's tables and refuses to write.
 
 use std::{
@@ -146,6 +147,11 @@ CREATE TABLE IF NOT EXISTS coin_due (
     hour INTEGER NOT NULL          -- the next one whose total is added up again
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS kept (  -- the modules' tables a backup takes along
+    name TEXT PRIMARY KEY,
+    time_column TEXT,              -- null: all of it, every day
+    unit INTEGER NOT NULL          -- of that column, in ms
+) WITHOUT ROWID;
 ";
 
 pub(super) fn create_tables(conn: &Connection, schema: &str) -> rusqlite::Result<()> {
@@ -324,6 +330,21 @@ impl<E: Send + 'static> Worker<E> {
     }
 }
 
+/// What the backup file of a day takes of a module's table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// The whole table, every day: for small ones that change.
+    Whole,
+    /// The rows of that day.
+    Daily {
+        /// The column with the time. Best the first of the primary key, or the
+        /// first after one with few values, such as the market.
+        column: &'static str,
+        /// What it counts, in ms: 1, [`super::HOUR`], [`super::DAY`].
+        unit: i64,
+    },
+}
+
 /// One module's way to its tables.
 #[derive(Clone)]
 pub struct Store {
@@ -341,6 +362,17 @@ impl Store {
     /// row ids, and small integers as keys.
     pub async fn create(&self, schema: &'static str) -> Result<(), StoreError> {
         self.write(move |db| db.execute_batch(schema)).await
+    }
+
+    /// Puts a table made with [`Self::create`] into the daily backup, and with
+    /// it into a restore. A day is copied once, soon after it ended: rows that
+    /// come later are not in its file.
+    pub async fn keep(&self, table: &'static str, what: Keep) -> Result<(), StoreError> {
+        let writer = self.writer.as_ref().ok_or(StoreError::ReadOnly)?;
+        let now = crate::proxy_cache::now_ms() as i64;
+        writer
+            .run(move |engine| super::backup::keep(engine.database(), table, what, now))
+            .await?
     }
 
     /// One transaction on the writer thread. It holds up the rounds, so work

@@ -54,6 +54,7 @@ mod tests;
 mod types;
 
 pub use context::{off_the_workers, Context};
+pub(crate) use routes::coin_of;
 pub use routes::router;
 pub use types::{
     Fact, Loaded, Part, Point, Points, Rate, Refresh, SeriesError, SeriesInfo, Shape, Source, Step,
@@ -202,6 +203,13 @@ struct Entry {
     last_used: Instant,
 }
 
+struct Kept {
+    made: Instant,
+    /// The recorder had its first round, and so its coins.
+    has_figures: bool,
+    catalog: Arc<Catalog>,
+}
+
 struct Inner {
     providers: Vec<Registered>,
     client: reqwest::Client,
@@ -209,7 +217,7 @@ struct Inner {
     registry: Arc<ExchangeRegistry>,
     config: SeriesConfig,
     datasets: Mutex<HashMap<String, Entry>>,
-    catalog: Mutex<Option<(Instant, Arc<Catalog>)>>,
+    catalog: Mutex<Option<Kept>>,
     /// Series whose source answered without them, or with nothing but zeros.
     /// They are not listed until it has something.
     blank: Mutex<HashSet<String>>,
@@ -299,16 +307,21 @@ impl SeriesService {
 
     fn catalog(&self) -> Arc<Catalog> {
         let mut kept = self.inner.catalog.lock();
-        if let Some((made, catalog)) = &*kept {
-            if made.elapsed() < CATALOG_TTL {
-                return catalog.clone();
+        let has_figures = self.inner.recorder.latest_figures().is_some();
+        if let Some(kept) = &*kept {
+            if kept.made.elapsed() < CATALOG_TTL && kept.has_figures == has_figures {
+                return kept.catalog.clone();
             }
         }
         let listed = self
             .providers()
             .map(|(at, registered)| (at, registered.source, registered.provider.series()));
         let catalog = Arc::new(Catalog::new(listed.collect()));
-        *kept = Some((Instant::now(), catalog.clone()));
+        *kept = Some(Kept {
+            made: Instant::now(),
+            has_figures,
+            catalog: catalog.clone(),
+        });
         catalog
     }
 
@@ -411,11 +424,15 @@ impl SeriesService {
             is_computed,
             inputs: Mutex::default(),
         };
+        let loaded = registered.provider.load(dataset, &ctx).await;
+        if matches!(loaded, Err(SeriesError::NotFound(_))) {
+            self.note_blank(provider, dataset, &HashMap::new());
+        }
         let Loaded {
             mut series,
             fetched_at,
             stale,
-        } = registered.provider.load(dataset, &ctx).await?;
+        } = loaded?;
         if series.values().all(|points| points.history().is_empty()) {
             return Err(ctx.unexpected("not one value"));
         }
@@ -423,6 +440,17 @@ impl SeriesService {
         for points in series.values_mut() {
             points.parts.sort_by(|a, b| b.value.total_cmp(&a.value));
         }
+        self.note_blank(provider, dataset, &series);
+        let inputs: Inputs = ctx.inputs.into_inner();
+        Ok(Dataset {
+            series,
+            fetched_at: fetched_at.or(inputs.fetched_at),
+            stale: stale || inputs.stale,
+        })
+    }
+
+    /// Remembers which series of a dataset its source has nothing for.
+    fn note_blank(&self, provider: usize, dataset: &str, series: &HashMap<String, Points>) {
         let catalog = self.catalog();
         let of_dataset = catalog
             .rows
@@ -435,12 +463,5 @@ impl SeriesService {
                 false => blank.insert(row.info.id.clone()),
             };
         }
-        drop(blank);
-        let inputs: Inputs = ctx.inputs.into_inner();
-        Ok(Dataset {
-            series,
-            fetched_at: fetched_at.or(inputs.fetched_at),
-            stale: stale || inputs.stale,
-        })
     }
 }

@@ -93,8 +93,12 @@ pub enum Sector {
 pub struct Llama {
     /// For `/summary/fees/{slug}`. Some of these earn fees but no revenue.
     pub fees: Option<String>,
+    /// Which of `revenue` and `holders-revenue` it has only zeros for, or
+    /// nothing. Looked up for every coin on 2026-12-27.
+    #[serde(default)]
+    pub without: Vec<String>,
     /// The coin's venues in `/overview/open-interest`, by their slugs in
-    /// `/v2/metrics/open-interest`.
+    /// `/v2/metrics/open-interest`, with those that came before.
     #[serde(default)]
     pub perp_dexes: Vec<String>,
 }
@@ -674,6 +678,11 @@ mod tests {
             if let Some(llama) = &line.llama {
                 let any = llama.fees.is_some() || !llama.perp_dexes.is_empty();
                 assert!(any, "{name}");
+                let known = ["revenue", "holders-revenue"];
+                assert!(llama
+                    .without
+                    .iter()
+                    .all(|one| known.contains(&one.as_str())));
             }
             for (index, account) in line.ethos.iter().enumerate() {
                 assert!(account.x_id.bytes().all(|b| b.is_ascii_digit()), "{name}");

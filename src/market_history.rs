@@ -58,12 +58,11 @@ mod premium;
 mod settled;
 mod upstream;
 
-pub(crate) use offer::capabilities;
+pub(crate) use offer::{about, capabilities};
 pub use settled::create as create_tables;
 
 use join::{By, Page, Point};
 use market::Market;
-use offer::about;
 use upstream::Upstream;
 
 const DEFAULT_LIMIT: usize = 500;
@@ -319,7 +318,7 @@ impl MarketHistory {
             interval: query.interval.as_deref(),
             method: offer.method,
             available_from: series.available_from,
-            partial: false,
+            partial: series.partial,
             note: offer.note.map(|note| note.replace("{exchange}", name)),
             segments: segments(&series.points, step),
             columns: columns(query.metric),

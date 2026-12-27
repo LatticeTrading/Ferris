@@ -681,6 +681,16 @@ impl Writer {
         Ok(())
     }
 
+    /// The days whose only rows are other modules'.
+    fn queue_kept(&mut self, now: i64) -> Result<(), StoreError> {
+        let live = &self.live;
+        let is_running = |day| live.read().days.contains_key(&day);
+        if backup::queue(&mut self.conn, day_of(now - PACK_AFTER), is_running)? {
+            self.queue_backups()?;
+        }
+        Ok(())
+    }
+
     fn pack(&mut self, day: i64) -> Result<(), StoreError> {
         let ids: Vec<u32> = self.live.read().markets.iter().map(|m| m.id).collect();
         for ids in ids.chunks(PACK_MARKETS) {
@@ -879,6 +889,7 @@ impl Engine for Writer {
         self.step("comparing prices", |w| w.check_prices(now));
         self.step("adding up totals again", Self::add_up_again);
         self.step("packing", |w| w.pack_due(now));
+        self.step("queueing backups", |w| w.queue_kept(now));
         self.step("completing a fetched day", Self::complete_fetched_day);
         self.step("a backup", |w| w.back_up(now));
         self.step("the weekly check", |w| w.check_weekly(now));

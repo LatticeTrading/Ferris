@@ -113,7 +113,7 @@ impl Offer {
 }
 
 /// An exchange's name and address.
-pub(super) fn about(exchange: &str) -> (&'static str, &'static str) {
+pub(crate) fn about(exchange: &str) -> (&'static str, &'static str) {
     match exchange {
         "binance" => ("Binance", "https://www.binance.com"),
         "bybit" => ("Bybit", "https://www.bybit.com"),
@@ -229,7 +229,10 @@ fn describe(
         ));
     }
     let own_from = offer.own.as_ref().map(|own| own.oldest(now_ms() as i64));
-    let recorded_from = recorded_since.filter(|_| records);
+    let recorded_from = match metric {
+        HistoryMetric::Liquidations => liquidations::published_since(exchange),
+        _ => recorded_since.filter(|_| records),
+    };
     let from = [own_from, recorded_from].into_iter().flatten().min();
     let is_whole = offer.own.as_ref().is_some_and(|own| {
         !own.since.is_sliding()
@@ -237,6 +240,9 @@ fn describe(
     });
     let reason = match &offer.own {
         _ if is_whole => None,
+        None if metric == HistoryMetric::Liquidations && recorded_from.is_some() => {
+            Some(format!("{name}'s own, fetched and kept by Ferris"))
+        }
         None => Some("recorded by Ferris".to_string()),
         Some(Own { since, .. }) if since.is_sliding() => Some(match records {
             true => format!("{name} keeps a short past; what is older is recorded by Ferris"),
