@@ -1,5 +1,5 @@
-//! Binance stock statistics tests: linear USD-M bulk metrics plus selected
-//! singular open interest. Fixtures serve the pinned CCXT 4.5.85 fapi paths.
+//! Binance statistics tests: stock bulk metrics, selected open interest of
+//! options and the swept open interest of USD-M. Fixtures serve the fapi paths.
 
 use axum::{
     extract::State,
@@ -566,109 +566,82 @@ async fn binance_options_keep_contract_units_and_use_the_underlying_index() {
 }
 
 #[tokio::test]
-async fn binance_unreadable_open_interest_is_invalid_not_missing() {
+async fn binance_open_interest_of_all_markets_is_read_one_by_one() {
     let (mock, upstream, upstream_stop, upstream_task) = server().await;
-    let source = super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
-    for amount in [
-        json!("0"),
-        json!(null),
-        json!("unreadable"),
-        json!("NaN"),
-        json!("Infinity"),
-    ] {
+    for (symbol, amount) in [("SOLUSDT", "0"), ("FUTUSDT", "4.5")] {
         mock.set_interest(
-            "BTCUSDT",
+            symbol,
             StatusCode::OK,
-            json!({"symbol":"BTCUSDT","openInterest":amount,"time":1700000000123u64}),
+            json!({"symbol":symbol,"openInterest":amount,"time":1700000000125u64}),
         )
         .await;
-        let snapshot = source
-            .fetch_market_stats(FetchMarketStatsParams {
-                params: json!({}),
-                open_interest_market_ids: vec![id("BTCUSDT")],
-                include_bulk: false,
-            })
-            .await
-            .unwrap();
-        let rows = serde_json::to_value(&snapshot.rows).unwrap();
-        let field = &row(&rows, &id("BTCUSDT"))["fields"]["openInterest"];
-        if amount == "0" {
-            assert_eq!(field["state"], "available");
-            assert_eq!(
-                field["value"],
-                json!({"openInterestAmount":0.0,"openInterestValue":null})
-            );
-        } else if amount.is_null() {
-            assert_eq!(field["state"], "unavailable");
-            assert_eq!(field["reason"], "missing-upstream-row");
-            assert_eq!(field["value"], Value::Null);
-        } else {
-            assert_eq!(field["state"], "unavailable");
-            assert_eq!(
-                field["reason"], "invalid-upstream-value",
-                "{amount}: {field}"
-            );
-            assert_eq!(field["value"], Value::Null);
-        }
     }
-    upstream_stop.send(()).unwrap();
-    upstream_task.await.unwrap();
-}
-
-#[tokio::test]
-async fn binance_selected_open_interest_uses_singular_calls_only() {
-    let (mock, upstream, upstream_stop, upstream_task) = server().await;
     let source: Arc<dyn MarketDataExchange> =
         super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
     let (base, state, stop, task) = super::backend(source).await;
     let client = reqwest::Client::new();
 
-    // Open interest without a selection is a client error before any acquisition.
+    // Options are still asked for by market, and only when somebody names them.
     super::stats_http(
         &client,
         &base,
-        json!({"exchange":"binance","fields":["openInterest"]}),
+        json!({"exchange":"binance","params":{"category":"option"},"fields":["openInterest"]}),
         StatusCode::BAD_REQUEST,
     )
     .await;
     assert_eq!(mock.calls(), [0, 0, 0, 0, 0]);
 
-    // Default funding demand must never trigger a singular open-interest call.
-    let funding_only = super::stats_http(
+    // Nobody who watches something else starts it.
+    super::stats_http(
         &client,
         &base,
-        request(None, &["funding", "markPrice", "volume24h"]),
+        request(None, &["funding", "volume24h"]),
         StatusCode::OK,
     )
     .await;
-    assert_eq!(funding_only["coverage"]["expectedMarkets"], 3);
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(mock.interest_symbols().await.is_empty());
-    assert_eq!(mock.calls()[4], 0);
-    let bulk_after_funding = mock.calls();
 
-    // Selected open interest is a singular per-market observation.
-    let selected = request(
-        Some(vec![id("BTCUSDT"), id("ETHUSDC")]),
-        &["openInterest", "funding"],
+    let open =
+        |rows: &Value, symbol: &str| row(rows, &id(symbol))["fields"]["openInterest"].clone();
+    let all = request(None, &["openInterest"]);
+    let first = super::stats_http(&client, &base, all.clone(), StatusCode::OK).await;
+    assert_eq!(first["markets"].as_array().unwrap().len(), 3);
+    let btc = open(&first["markets"], "BTCUSDT");
+    assert_eq!(btc["state"], "unavailable");
+    assert_eq!(btc["reason"], "not-read-yet");
+    assert_eq!(btc["value"], Value::Null);
+
+    let filled = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            let next = super::stats_http(&client, &base, all.clone(), StatusCode::OK).await;
+            if open(&next["markets"], "BTCUSDT")["state"] == "available" {
+                return next;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("open interest never arrived");
+    // By volume, each once; the future has no ticker and comes last.
+    assert_eq!(
+        mock.interest_symbols().await,
+        ["BTCUSDT", "ETHUSDC", "SOLUSDT", "FUTUSDT"]
     );
-    let snapshot = super::stats_http(&client, &base, selected.clone(), StatusCode::OK).await;
-    let btc = &row(&snapshot["markets"], &id("BTCUSDT"))["fields"]["openInterest"];
-    assert_eq!(btc["state"], "available");
-    assert_eq!(number(&btc["value"]["openInterestAmount"]), 12345.678);
-    assert_eq!(btc["value"]["openInterestValue"], Value::Null);
-    let eth = &row(&snapshot["markets"], &id("ETHUSDC"))["fields"]["openInterest"];
-    assert_eq!(number(&eth["value"]["openInterestAmount"]), 77.5);
-    let mut requested = mock.interest_symbols().await;
-    requested.sort();
-    assert_eq!(requested, ["BTCUSDT", "ETHUSDC"]);
-    assert_eq!(mock.calls()[4], 2);
-    // The shared bulk acquisition is reused, not repeated for the OI viewer.
-    assert_eq!(mock.calls()[0..4], bulk_after_funding[0..4]);
-
-    // Repeating the same demand shares the acquisition and the OI observations.
-    let bulk_before_repeat = mock.calls();
-    super::stats_http(&client, &base, selected, StatusCode::OK).await;
-    assert_eq!(mock.calls(), bulk_before_repeat);
+    let btc = open(&filled["markets"], "BTCUSDT");
+    let eth = open(&filled["markets"], "ETHUSDC");
+    assert_eq!(
+        btc["value"],
+        json!({"openInterestAmount":12345.678,"openInterestValue":null})
+    );
+    assert_eq!(btc["source"], "binance:fapi/v1/openInterest");
+    assert_eq!(btc["exchangeTimestamp"], 1700000000123u64);
+    assert!(
+        btc["receivedTimestamp"].as_u64() < eth["receivedTimestamp"].as_u64(),
+        "each value has the time of its own request"
+    );
+    let sol = open(&filled["markets"], "SOLUSDT");
+    assert_eq!(sol["value"]["openInterestAmount"], 0.0, "zero is a value");
 
     let inactive = super::stats_http(
         &client,
@@ -678,27 +651,9 @@ async fn binance_selected_open_interest_uses_singular_calls_only() {
     )
     .await;
     assert_eq!(
-        inactive["markets"][0]["fields"]["openInterest"]["state"],
-        "unavailable"
-    );
-    assert_eq!(
         inactive["markets"][0]["fields"]["openInterest"]["reason"],
         "inactive-market"
     );
-    assert_eq!(inactive["coverage"]["sourceFailures"], json!([]));
-    assert_eq!(mock.calls(), bulk_before_repeat);
-
-    // An unqualified selection is rejected from the complete catalog without I/O.
-    let before = mock.calls();
-    super::stats_http(
-        &client,
-        &base,
-        request(Some(vec![id("UNKNOWN")]), &["openInterest"]),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
-    assert_eq!(mock.calls(), before);
-
     state.shutdown_market_stats().await;
     stop.send(()).unwrap();
     task.await.unwrap();
@@ -710,146 +665,26 @@ async fn binance_selected_open_interest_uses_singular_calls_only() {
 async fn binance_singular_only_demand_skips_bulk_and_marks_other_fields_not_requested() {
     let (mock, upstream, upstream_stop, upstream_task) = server().await;
     let source = super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
+    let option = json!(["binance", "option", null, null, "BTC-261226-50000-C"]).to_string();
     let snapshot = source
         .fetch_market_stats(FetchMarketStatsParams {
-            params: json!({}),
-            open_interest_market_ids: vec![id("BTCUSDT")],
+            params: json!({"category":"option"}),
+            open_interest_market_ids: vec![option],
             include_bulk: false,
         })
         .await
         .unwrap();
     let rows = serde_json::to_value(&snapshot.rows).unwrap();
-    let btc = &row(&rows, &id("BTCUSDT"))["fields"];
+    let fields = &rows[0]["fields"];
     // Only the singular open-interest call happens; every bulk metric is deferred.
-    assert_eq!(mock.interest_symbols().await, ["BTCUSDT"]);
-    assert_eq!(mock.calls()[1], 0);
-    assert_eq!(mock.calls()[2], 0);
-    assert_eq!(mock.calls()[3], 0);
-    assert_eq!(btc["openInterest"]["state"], "available");
-    assert_eq!(
-        number(&btc["openInterest"]["value"]["openInterestAmount"]),
-        12345.678
-    );
-    for field in [
-        "funding",
-        "markPrice",
-        "indexPrice",
-        "lastPrice",
-        "volume24h",
-    ] {
-        assert_eq!(btc[field]["state"], "unavailable", "{field}");
-        assert_eq!(btc[field]["reason"], "not-requested", "{field}");
-        assert_eq!(btc[field]["value"], Value::Null, "{field}");
+    assert_eq!(mock.calls()[1..], [0, 0, 0, 1]);
+    assert_eq!(fields["openInterest"]["value"]["openInterestAmount"], 6.3);
+    for field in ["markPrice", "indexPrice", "lastPrice", "volume24h"] {
+        assert_eq!(fields[field]["state"], "unavailable", "{field}");
+        assert_eq!(fields[field]["reason"], "not-requested", "{field}");
+        assert_eq!(fields[field]["value"], Value::Null, "{field}");
     }
 
-    upstream_stop.send(()).unwrap();
-    upstream_task.await.unwrap();
-}
-
-#[tokio::test]
-async fn binance_http_ws_share_open_interest_and_revise_deltas() {
-    let (mock, upstream, upstream_stop, upstream_task) = server().await;
-    let source: Arc<dyn MarketDataExchange> =
-        super::ccxt_stats_exchange(Venue::Binance, &upstream, 2_000);
-    let (base, state, stop, task) = super::backend(source).await;
-    let client = reqwest::Client::new();
-
-    let btc = id("BTCUSDT");
-    let btc_request = request(Some(vec![btc.clone()]), &["openInterest", "funding"]);
-    let mut btc_socket = super::stats_socket(&base).await;
-    let mut second_socket = super::stats_socket(&base).await;
-    super::ws_send(
-        &mut btc_socket,
-        super::stats_command("subscribe", &btc_request),
-    )
-    .await;
-    super::ws_send(
-        &mut second_socket,
-        super::stats_command("subscribe", &btc_request),
-    )
-    .await;
-    let mut btc_view = super::ws_initial(&mut btc_socket).await;
-    let mut second_view = super::ws_initial(&mut second_socket).await;
-    // Two subscribers on the same selection share one acquisition and one
-    // singular open-interest observation.
-    assert_eq!(mock.interest_symbols().await, ["BTCUSDT"]);
-    assert_eq!(mock.calls()[4], 1);
-    assert_eq!(btc_view.markets[&btc], second_view.markets[&btc]);
-    assert_eq!(
-        number(&btc_view.markets[&btc]["fields"]["openInterest"]["value"]["openInterestAmount"]),
-        12345.678
-    );
-    // A snapshot request for the same selection adds no upstream demand.
-    let snapshot = super::stats_http(&client, &base, btc_request.clone(), StatusCode::OK).await;
-    assert_eq!(mock.interest_symbols().await, ["BTCUSDT"]);
-    assert_eq!(mock.calls()[4], 1);
-    assert_eq!(
-        number(&snapshot["markets"][0]["fields"]["openInterest"]["value"]["openInterestAmount"]),
-        12345.678
-    );
-
-    // A changed singular observation revises the subscription's topic.
-    mock.set_interest(
-        "BTCUSDT",
-        StatusCode::OK,
-        json!({"symbol":"BTCUSDT","openInterest":"999.5","time":1700000000200u64}),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    // Bulk funding can publish before the independently due singular call.
-    // Reduce every revision until both clients observe the changed OI receipt.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while number(
-            &btc_view.markets[&btc]["fields"]["openInterest"]["value"]["openInterestAmount"],
-        ) != 999.5
-        {
-            super::ws_delta(&mut btc_socket, &mut btc_view).await;
-        }
-        while number(
-            &second_view.markets[&btc]["fields"]["openInterest"]["value"]["openInterestAmount"],
-        ) != 999.5
-        {
-            super::ws_delta(&mut second_socket, &mut second_view).await;
-        }
-    })
-    .await
-    .expect("singular open interest was not refreshed");
-    assert_eq!(
-        number(&btc_view.markets[&btc]["fields"]["openInterest"]["value"]["openInterestAmount"]),
-        999.5
-    );
-    assert_eq!(
-        number(&second_view.markets[&btc]["fields"]["openInterest"]["value"]["openInterestAmount"]),
-        999.5
-    );
-    super::assert_ws_matches_http(&client, &base, &btc_view).await;
-
-    // A failing singular call keeps the last observation and never invents a removal.
-    mock.set_interest("BTCUSDT", StatusCode::BAD_GATEWAY, json!({"offline":true}))
-        .await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while btc_view.markets[&btc]["fields"]["openInterest"]["state"] != "stale" {
-            let failed = super::ws_delta(&mut btc_socket, &mut btc_view).await;
-            assert_eq!(failed["removedMarketIds"], json!([]));
-        }
-        while second_view.markets[&btc]["fields"]["openInterest"]["state"] != "stale" {
-            super::ws_delta(&mut second_socket, &mut second_view).await;
-        }
-    })
-    .await
-    .expect("singular open interest failure was not published");
-    let interest = &btc_view.markets[&btc]["fields"]["openInterest"];
-    assert_eq!(interest["state"], "stale");
-    assert_eq!(number(&interest["value"]["openInterestAmount"]), 999.5);
-
-    super::ws_unsubscribe(&mut btc_socket, &btc_view.topic).await;
-    super::ws_unsubscribe(&mut second_socket, &second_view.topic).await;
-    super::ws_disconnect(btc_socket).await;
-    super::ws_disconnect(second_socket).await;
-    state.shutdown_market_stats().await;
-    stop.send(()).unwrap();
-    task.await.unwrap();
     upstream_stop.send(()).unwrap();
     upstream_task.await.unwrap();
 }

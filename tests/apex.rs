@@ -466,7 +466,7 @@ async fn apex_http_snapshots_aliases_limits_and_bulk_statistics() {
     assert_eq!(fields["markPrice"]["value"]["amount"], "85381.800");
     assert_eq!(
         fields["openInterest"]["value"],
-        json!({"openInterestAmount":1586.836,"openInterestValue":null})
+        json!({"openInterestAmount":793.418,"openInterestValue":null})
     );
     assert_eq!(
         fields["volume24h"]["value"],

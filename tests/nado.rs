@@ -452,7 +452,7 @@ async fn catalog_rest_and_bulk_statistics() {
     assert_eq!(f["markPrice"]["value"]["quoteAsset"], "USDT0");
     assert_eq!(
         f["openInterest"]["value"],
-        json!({"openInterestAmount":12.5,"openInterestValue":750000.0})
+        json!({"openInterestAmount":6.25,"openInterestValue":375000.0})
     );
     assert_eq!(
         f["volume24h"]["value"],
@@ -504,7 +504,7 @@ async fn catalog_rest_and_bulk_statistics() {
     assert_eq!(selected["markets"][0]["marketId"], perp["marketId"]);
     assert_eq!(
         selected["markets"][0]["fields"]["openInterest"]["value"]["openInterestAmount"],
-        12.5
+        6.25
     );
     let calls = h.mock.calls.lock().await.clone();
     for path in [

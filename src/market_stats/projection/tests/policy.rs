@@ -4,21 +4,24 @@ use super::*;
 fn selected_oi_validation_uses_the_same_policy_as_acquisition() {
     for venue in Venue::ALL {
         let exchange = venue.public_id();
-        let request = request(json!({"exchange": exchange, "fields":["openInterest"]}));
-        let result = normalize_topic(request);
-        if venue == Venue::Binance {
-            let Err(ApiError::Validation(message)) = result else {
-                panic!("selection must be required")
-            };
-            assert_eq!(message, "Binance openInterest requires selected marketIds");
-        } else {
-            assert!(
-                result.is_ok(),
-                "{} incorrectly requires selected OI",
-                exchange
-            );
-        }
+        let result = normalize_topic(request(
+            json!({"exchange": exchange, "fields":["openInterest"]}),
+        ));
+        assert!(
+            result.is_ok(),
+            "{exchange} incorrectly requires selected OI"
+        );
     }
+    let result = normalize_topic(request(json!({
+        "exchange": "binance", "params": {"category":"option"}, "fields": ["openInterest"]
+    })));
+    let Err(ApiError::Validation(message)) = result else {
+        panic!("selection must be required")
+    };
+    assert_eq!(
+        message,
+        "Binance option openInterest requires selected marketIds"
+    );
 }
 
 #[test]
@@ -254,4 +257,92 @@ fn payment_expiry_is_opt_in_and_uses_original_per_field_source_clock() {
             }
         }
     }
+}
+
+fn with_open_interest(exchange: &str, product: UnifiedMarketType) -> MarketStatsRow {
+    let mut market = row("BTC", UnifiedMarketType::Perp, true, 10, Some("0"));
+    market.market.exchange = exchange.into();
+    market.market.market_type = product;
+    let mut open = market.fields[&MarketStatsFieldName::MarkPrice].clone();
+    open.value = Some(MarketStatsValue::OpenInterest(
+        crate::models::OpenInterestValue {
+            open_interest_amount: Some(1.5),
+            open_interest_value: None,
+        },
+    ));
+    market
+        .fields
+        .insert(MarketStatsFieldName::OpenInterest, open);
+    market
+}
+
+#[test]
+fn swept_open_interest_may_be_older_than_everything_else() {
+    let now = Instant::now();
+    let minutes = |n: u64| now + Duration::from_secs(n * 60);
+    for (exchange, product, limit) in [
+        ("binance", UnifiedMarketType::Perp, 660),
+        ("binance", UnifiedMarketType::Future, 660),
+        ("binance", UnifiedMarketType::Option, 90),
+        ("aster", UnifiedMarketType::Perp, 660),
+        ("bybit", UnifiedMarketType::Perp, 90),
+    ] {
+        let baseline = source(vec![with_open_interest(exchange, product)], now);
+        let state = |at| {
+            let expired = expire_snapshot(&baseline, at).unwrap();
+            let fields = &expired.rows[0].fields;
+            assert_eq!(
+                fields[&MarketStatsFieldName::MarkPrice].state,
+                MarketStatsFieldState::Stale
+            );
+            fields[&MarketStatsFieldName::OpenInterest].state
+        };
+        assert_eq!(state(minutes(11)), MarketStatsFieldState::Stale);
+        assert_eq!(
+            state(minutes(10)) == MarketStatsFieldState::Available,
+            limit == 660,
+            "{exchange} {product:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reading_outlives_the_poll_that_failed_in_between() {
+    let read = Instant::now();
+    let polled = |at| {
+        let market = with_open_interest("binance", UnifiedMarketType::Perp);
+        let id = row_id(&market).unwrap().to_string();
+        let mut snapshot = source(vec![market], at);
+        snapshot.field_received_at.insert(
+            id,
+            BTreeMap::from([(MarketStatsFieldName::OpenInterest, read)]),
+        );
+        snapshot
+    };
+    let open = |snapshot: &MarketStatsSourceSnapshot| {
+        snapshot.rows[0].fields[&MarketStatsFieldName::OpenInterest].clone()
+    };
+    let failed = merge_outcome(
+        &polled(read),
+        Err(ExchangeError::UpstreamRequest("offline".into())),
+        "binance",
+        &json!({}),
+    );
+    assert_eq!(open(&failed).state, MarketStatsFieldState::Stale);
+    let next = merge_outcome(
+        &failed,
+        Ok(polled(read + POLL_INTERVAL)),
+        "binance",
+        &json!({}),
+    );
+    assert_eq!(open(&next).state, MarketStatsFieldState::Available);
+    assert_eq!(
+        next.field_received_at.values().next().unwrap()[&MarketStatsFieldName::OpenInterest],
+        read
+    );
+    // Too old is too old, however often it is brought.
+    let late = read + Duration::from_secs(660);
+    let expired = expire_snapshot(&next, late).unwrap();
+    let again = merge_outcome(&expired, Ok(polled(late)), "binance", &json!({}));
+    assert_eq!(open(&again).state, MarketStatsFieldState::Stale);
 }

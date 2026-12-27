@@ -15,6 +15,7 @@ mod rest;
 mod statistics;
 pub(crate) mod statistics_profile;
 mod stream;
+mod sweeps;
 mod venue;
 mod venues;
 
@@ -23,7 +24,10 @@ pub use owner::{CatalogSnapshot, CcxtService};
 pub(crate) use stream::PreparedTopic;
 pub use venue::{CatalogScope, Venue};
 
-use crate::exchanges::traits::{ExchangeError, MarketDataExchange, MarketStatsSource};
+use crate::exchanges::{
+    open_interest::Sweep,
+    traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
+};
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, FetchMarketStatsParams, FetchMarketsParams,
     FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, MarketCatalog,
@@ -163,6 +167,11 @@ impl MarketStatsSource for CcxtExchange {
 
     fn capabilities(&self) -> MarketStatsCapabilities {
         statistics_profile::capabilities(self.venue)
+    }
+
+    fn open_interest_sweep(&self, params: &Value) -> Option<&Sweep> {
+        let scope = statistics_profile::scope(self.venue, params).ok()?;
+        self.service.open_interest_sweep(self.venue, scope)
     }
 
     async fn fetch_market_stats(

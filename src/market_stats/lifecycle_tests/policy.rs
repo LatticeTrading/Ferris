@@ -36,7 +36,12 @@ fn fixture_for(
 fn id(venue: &str, native: &str) -> String {
     make_market_id(
         venue,
-        UnifiedMarketType::Perp,
+        // The only product whose open interest is asked for by market.
+        if venue == "binance" {
+            UnifiedMarketType::Option
+        } else {
+            UnifiedMarketType::Perp
+        },
         (venue == "bybit").then_some("linear"),
         (venue == "hyperliquid").then_some(""),
         native,
@@ -51,7 +56,11 @@ fn request_for(
 ) -> FetchMarketStatsRequest {
     FetchMarketStatsRequest {
         exchange: venue.public_id().into(),
-        params: json!({}),
+        params: if venue == Venue::Binance {
+            json!({"category":"option"})
+        } else {
+            json!({})
+        },
         fields: Some(fields.to_vec()),
         market_ids: selected.map(|ids| {
             ids.iter()
@@ -347,4 +356,57 @@ async fn silent_live_bootstrap_times_out_without_dropping_subscription() {
     coordinator.unsubscribe_by_key(&sub.key).await;
     ready(coordinator.shutdown()).await;
     assert_eq!(delivery.viewers.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_viewers_of_open_interest_keep_the_sweep_running() {
+    let (coordinator, mut source, _live) = fixture_for(Venue::Aster);
+    drop(coordinator);
+    // No market is listed, so it never asks for anything.
+    let sweep = Sweep::new(Plan {
+        source: "fixture",
+        url: "http://127.0.0.1:1".into(),
+        largest: 0,
+        timeout: Duration::from_secs(1),
+    })
+    .unwrap();
+    let mut registry = ExchangeRegistry::new();
+    Arc::get_mut(&mut source.exchange).unwrap().sweep = Some(sweep.clone());
+    registry.register(source.exchange.clone());
+    let coordinator = MarketStatsCoordinator::new(Arc::new(registry));
+    let request = |field| request_for(Venue::Aster, None, &[field]);
+
+    let mut funding = Box::pin(coordinator.subscribe(request(MarketStatsFieldName::Funding)));
+    assert!(poll!(funding.as_mut()).is_pending());
+    source.next_call().await.succeed(Instant::now());
+    let funding = ready(funding).await.unwrap();
+    assert!(!sweep.is_held());
+
+    let open = ready(coordinator.subscribe(request(MarketStatsFieldName::OpenInterest)))
+        .await
+        .unwrap();
+    source.expect_no_call().await;
+    assert!(sweep.is_held());
+    coordinator.unsubscribe_by_key(&open.key).await;
+    source.expect_no_call().await;
+    assert!(!sweep.is_held(), "funding viewers alone kept it running");
+    coordinator.unsubscribe_by_key(&funding.key).await;
+    source.expect_no_call().await;
+
+    // One HTTP request keeps it going for a full round.
+    let asked = Instant::now();
+    ready(coordinator.snapshot(request(MarketStatsFieldName::OpenInterest)))
+        .await
+        .unwrap();
+    while asked.elapsed() < Duration::from_secs(305) {
+        assert!(sweep.is_held(), "released after {:?}", asked.elapsed());
+        if let Ok(Some(call)) = timeout(Duration::from_secs(5), source.started.recv()).await {
+            call.succeed(Instant::now());
+        }
+    }
+    while let Ok(Some(call)) = timeout(Duration::from_secs(60), source.started.recv()).await {
+        call.succeed(Instant::now());
+    }
+    assert!(!sweep.is_held(), "nobody asks any more");
+    ready(coordinator.shutdown()).await;
 }

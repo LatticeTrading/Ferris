@@ -155,7 +155,8 @@ pub fn normalize_topic(request: FetchMarketStatsRequest) -> Result<MarketStatsTo
     fields.sort_unstable();
     fields.dedup();
     if fields.contains(&MarketStatsFieldName::OpenInterest) && market_ids.is_none() {
-        if let Some(message) = statistics_profile::selected_open_interest(venue) {
+        let product = statistics_profile::all_market_product(&params);
+        if let Some(message) = statistics_profile::selected_open_interest(venue, product) {
             return Err(ApiError::Validation(message.into()));
         }
     }
@@ -458,7 +459,15 @@ pub fn merge_outcome(
             if !field_failure
                 && matches!((incoming_receipt, prior_receipt), (Some(incoming), Some(prior)) if incoming <= prior)
             {
-                if let Some(old) = prior.and_then(|prior| prior.fields.get(name)) {
+                // A failed poll makes everything stale. A value that this one
+                // brings again unchanged (a sweep reads it every five minutes)
+                // is as good as its receipt says, not as that poll said.
+                let again = incoming_receipt == prior_receipt
+                    && field.state == MarketStatsFieldState::Available;
+                if let Some(old) = prior
+                    .and_then(|prior| prior.fields.get(name))
+                    .filter(|old| !(again && failed_by_poll(old)))
+                {
                     *field = old.clone();
                     next.field_received_at
                         .entry(row_key.as_ref().unwrap().clone())
@@ -570,7 +579,8 @@ pub fn expire_snapshot(
                     && funding_payment_passed(field, receipt, now)
                 {
                     Some("funding-payment-passed")
-                } else if receipt.is_some_and(|at| now.saturating_duration_since(at) >= STALE_AFTER)
+                } else if receipt
+                    .is_some_and(|at| now.saturating_duration_since(at) >= stale_after(row, *name))
                 {
                     Some("stale-threshold")
                 } else {
@@ -589,6 +599,21 @@ pub fn expire_snapshot(
         }
     }
     expired
+}
+
+fn stale_after(row: &MarketStatsRow, name: MarketStatsFieldName) -> Duration {
+    Venue::from_public_id(&row.market.exchange).map_or(STALE_AFTER, |venue| {
+        statistics_profile::stale_after(venue, row.market.market_type, name)
+    })
+}
+
+/// Stale because a poll failed, not because of its age.
+fn failed_by_poll(field: &MarketStatsField) -> bool {
+    field.state == MarketStatsFieldState::Stale
+        && matches!(
+            field.reason.as_deref(),
+            Some("upstream-failure" | "invalid-upstream-data" | "context-mismatch")
+        )
 }
 
 fn funding_payment_passed(

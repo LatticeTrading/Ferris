@@ -109,14 +109,16 @@ async fn http(State(mock): State<Mock>, uri: Uri) -> axum::response::Response {
             "vol": "100.5", "volValue": "6700000", "last": "67191"
         }]}})
     } else if path == "/api/ua/v1/market/open-interest" {
-        let mut row = json!({"symbol": PERP_NATIVE, "openInterest": "8033200", "ts": 1774007467050i64});
+        let mut row =
+            json!({"symbol": PERP_NATIVE, "openInterest": "8033200", "ts": 1774007467050i64});
+        let inverse = json!({"symbol": "XBTUSDM", "openInterest": "4100", "ts": 1774007467050i64});
         match mock.stats_mode.load(Ordering::SeqCst) {
             1 => row["openInterest"] = json!(0),
             2 => row["openInterest"] = json!("broken"),
             3 => row["openInterest"] = json!(null),
             _ => {}
         }
-        json!({"code":"200000","data":[row]})
+        json!({"code":"200000","data":[row, inverse]})
     } else if path == "/api/ua/v2/market/funding-rate" {
         json!({"code":"200000","data":[{
             "symbol": PERP_NATIVE, "nextFundingRate": "0.000297", "fundingTime": 4102444800000i64,
@@ -597,8 +599,8 @@ async fn catalog_rest_bounds_and_bulk_stats() {
         "67184.81"
     );
     assert_eq!(
-        perp_row["fields"]["openInterest"]["value"]["openInterestAmount"],
-        8033200.0
+        perp_row["fields"]["openInterest"]["value"],
+        json!({"openInterestAmount":8033.2,"openInterestValue":null})
     );
     assert_eq!(perp_row["fields"]["funding"]["value"]["rate"], "0.000297");
     assert_eq!(
@@ -713,6 +715,18 @@ async fn inverse_and_dated_catalog_identity_and_selectors() {
     assert_eq!(rows[0]["settle"], "BTC");
     assert_eq!(rows[0]["settlementAssetId"], "XBT");
     assert_eq!(rows[0]["contractSize"], 1.0);
+    // An inverse contract is worth USD, not coins.
+    let stats = h
+        .post(
+            "fetchMarketStats",
+            json!({"marketIds":[rows[0]["marketId"]],"fields":["openInterest"]}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        stats["markets"][0]["fields"]["openInterest"]["value"],
+        json!({"openInterestAmount":null,"openInterestValue":4100.0})
+    );
     let dated = h
         .post(
             "fetchMarkets",
