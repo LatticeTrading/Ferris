@@ -413,6 +413,116 @@ async fn what_is_unusual_is_listed_the_furthest_first() {
 }
 
 #[tokio::test]
+async fn open_interest_by_price_has_a_route() {
+    let folder = Folder::new("profile");
+    let recorder = Recorder::start(folder.config()).await;
+    let slot = now() / MINUTE * MINUTE;
+    let btc = market_id("binance", "BTC");
+    for n in 0..=20 {
+        let at = slot - (20 - n) * MINUTE;
+        let mark = 49_000.0 + 10.0 * n as f64;
+        let row = row("binance", "BTC", mark, 1_000.0 + n as f64, at);
+        assert_eq!(recorder.record(round(at, row)).await.unwrap(), 1);
+    }
+    recorder.stop().await;
+    // A start works the figures out at once.
+    let recorder = Recorder::start(folder.config()).await;
+    let base = serve(&recorder).await;
+    let ask = |query: Vec<(&'static str, String)>| {
+        let url = format!("{base}/v1/recorder/oi-profile");
+        let url = reqwest::Url::parse_with_params(&url, query).unwrap();
+        async move {
+            let response = reqwest::get(url).await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        }
+    };
+    let from = slot - HOUR;
+    let query = |from: i64| vec![("marketId", btc.clone()), ("from", from.to_string())];
+
+    let (status, body) = ask(query(from)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["source"], &body["coin"]),
+        (&json!("ferris"), &json!("BTC"))
+    );
+    assert_eq!(
+        (&body["recordedAt"], &body["stale"]),
+        (&json!(slot), &json!(false))
+    );
+    assert_eq!(
+        (&body["marketId"], &body["from"]),
+        (&json!(btc), &json!(from))
+    );
+    assert!(body["to"].as_i64().unwrap() >= slot);
+    assert_eq!(body["coveredFrom"], slot - 20 * MINUTE);
+    assert_eq!(
+        (&body["skippedSteps"], &body["net"]),
+        (&json!(0), &json!(20.0))
+    );
+    assert_eq!(body["columns"], json!(["low", "high", "added", "removed"]));
+    let rows = body["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 60);
+    let added: f64 = rows.iter().map(|row| row[2].as_f64().unwrap()).sum();
+    assert!((added - 20.0).abs() < 1e-3);
+    assert!(rows.iter().all(|row| row[3] == 0.0));
+
+    // The same question within the minute has the same answer.
+    assert_eq!(ask(query(from)).await.1["to"], body["to"]);
+    // Up to now it goes back as far as it can, for bars of weeks.
+    let (status, body) = ask(query(slot - 380 * DAY)).await;
+    assert_eq!((status, &body["net"]), (StatusCode::OK, &json!(20.0)));
+    assert_eq!(
+        body["to"].as_i64().unwrap() - body["from"].as_i64().unwrap(),
+        366 * DAY
+    );
+    // Before the recording there is nothing, which is no failure.
+    let mut before = query(slot - 3 * DAY);
+    before.push(("to", (slot - DAY).to_string()));
+    let (status, body) = ask(before).await;
+    assert_eq!((status, &body["rows"]), (StatusCode::OK, &json!([])));
+    assert_eq!(
+        (&body["coveredFrom"], &body["net"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let with = |name, value: String| {
+        let mut query = query(from);
+        query.push((name, value));
+        query
+    };
+    for query in [
+        with("rows", "19".into()),
+        with("rows", "121".into()),
+        with("unknown", "1".into()),
+        with("to", from.to_string()),
+        query(slot + DAY),
+        vec![("marketId", btc.clone())],
+        vec![("from", from.to_string())],
+        vec![
+            ("marketId", btc.clone()),
+            ("from", (slot - 367 * DAY).to_string()),
+            ("to", slot.to_string()),
+        ],
+    ] {
+        let asked = format!("{query:?}");
+        let (status, body) = ask(query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{asked}");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
+    }
+    let unknown = vec![("marketId", "?".into()), ("from", from.to_string())];
+    let (status, body) = ask(unknown).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "NOT_RECORDED");
+    recorder.stop().await;
+
+    let off = Recorder::start(RecorderConfig::default()).await;
+    let base = serve(&off).await;
+    let (status, body) = get(&base, "/v1/recorder/oi-profile").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["code"], "RECORDER_OFF");
+}
+
+#[tokio::test]
 async fn one_job_writes_here_while_the_rounds_come_from_production() {
     let production = Folder::new("production");
     let here = Folder::new("here");

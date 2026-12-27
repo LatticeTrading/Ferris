@@ -1,6 +1,6 @@
 //! `GET /v1/recorder`, `GET /v1/recorder/markets`, `GET /v1/recorder/unusual`
 //! and `GET /v1/market-totals`, answered from what the last round left in
-//! memory.
+//! memory. The other route of the recorder is in [`super::oi_profile`].
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -20,13 +20,14 @@ use serde_json::json;
 use super::{
     block::six_digits,
     figures::{MarketFigures, WINDOWS},
+    oi_profile::{get_profile, Profiles},
     read::Total,
     unusual::{LISTED_FROM, NEEDED_HOURS},
     Funding, Group, Recorder, StoreError, MINUTE,
 };
 use crate::proxy_cache::{self, now_ms};
 
-const SOURCE: &str = "ferris";
+pub(super) const SOURCE: &str = "ferris";
 const STALE_AFTER: i64 = 3 * MINUTE;
 /// All are worked out once a minute.
 const CLIENT_CACHE_CONTROL: &str = "public, max-age=30";
@@ -66,6 +67,8 @@ pub(crate) enum RouteError {
     /// Neither the exchange nor the recorder will ever have it.
     #[error("{0}")]
     Unsupported(String),
+    #[error("{0} was never recorded")]
+    NotRecorded(String),
     #[error("{0} is switched off on this server")]
     SourceOff(String),
     #[error(transparent)]
@@ -79,6 +82,7 @@ impl IntoResponse for RouteError {
             Self::InvalidExchange(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EXCHANGE"),
             Self::BadSymbol(_) => (StatusCode::BAD_REQUEST, "BAD_SYMBOL"),
             Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE"),
+            Self::NotRecorded(_) => (StatusCode::NOT_FOUND, "NOT_RECORDED"),
             Self::SourceOff(_) => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::Store(StoreError::Off | StoreError::Stopped) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "RECORDER_OFF")
@@ -90,8 +94,9 @@ impl IntoResponse for RouteError {
     }
 }
 
-struct Routes {
-    recorder: Recorder,
+pub(super) struct Routes {
+    pub(super) recorder: Recorder,
+    pub(super) profiles: Profiles,
     /// Ids of the exchanges Ferris serves.
     exchanges: BTreeSet<String>,
 }
@@ -100,7 +105,7 @@ pub(super) fn is_stale(recorded_at: Option<i64>, now: i64) -> bool {
     recorded_at.is_none_or(|at| now - at >= STALE_AFTER)
 }
 
-fn cached(body: impl Serialize, stale: bool) -> Response {
+pub(super) fn cached(body: impl Serialize, stale: bool) -> Response {
     let mut response = Json(body).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -513,9 +518,11 @@ pub fn router(recorder: Recorder, exchanges: impl IntoIterator<Item = String>) -
         .route("/v1/recorder", get(get_recorder))
         .route("/v1/recorder/markets", get(get_markets))
         .route("/v1/recorder/unusual", get(get_unusual))
+        .route("/v1/recorder/oi-profile", get(get_profile))
         .route("/v1/market-totals", get(get_totals))
         .with_state(Arc::new(Routes {
             recorder,
+            profiles: Profiles::default(),
             exchanges: exchanges.into_iter().collect(),
         }))
 }

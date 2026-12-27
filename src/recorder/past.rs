@@ -21,10 +21,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use super::{
-    market::is_dollar, Field, Fill, Job, Recorder, Round, RoundRow, Store, StoreError, Unit, DAY,
-    MINUTE,
-};
+use super::{Field, Fill, Job, Recorder, Round, RoundRow, Store, StoreError, Unit, DAY, MINUTE};
 use crate::{
     config::Config,
     exchanges::{
@@ -224,11 +221,10 @@ impl Fetcher {
                         .or_else(|| coins.map(|(coins, mark)| coins * mark.value))
                 });
                 let ids = &row.identity;
-                let settles_in_coin = ids.settle.as_deref().is_some_and(|s| !is_dollar(s));
                 Some(Target {
                     id: market.id,
                     unit: market.oi_unit.unwrap_or({
-                        if is_dollar(&ids.quote) && settles_in_coin {
+                        if ids.is_inverse() {
                             Unit::Dollars
                         } else {
                             Unit::Coins

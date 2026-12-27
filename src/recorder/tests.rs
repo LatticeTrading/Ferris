@@ -1731,3 +1731,127 @@ fn a_round_of_every_market_is_scanned_in_under_50_ms() {
     );
     assert!(next < std::time::Duration::from_millis(50), "{next:?}");
 }
+
+/// Open interest by price of what `bench` recorded in the first `minutes` of
+/// Monday.
+fn profile_of(bench: &Bench<Writer>, native_id: &str, minutes: i64, rows: usize) -> OiProfile {
+    let id = bench.id(native_id);
+    let market = bench.live.read().markets.get(id).unwrap().clone();
+    let span = Span {
+        from: MONDAY,
+        until: minute(minutes),
+        step: MINUTE,
+    };
+    read::oi_profile(&bench.live, &bench.conn, &market, span, rows).unwrap()
+}
+
+#[test]
+fn open_interest_by_price_adds_up_to_its_change_without_the_gaps() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    // Up from 100 to 130 while it grows, a gap in which 5,000 come and the
+    // price falls, then down to 71 while it shrinks. Every second minute
+    // wobbles by 40.
+    let oi = |n: i64| match n {
+        0..30 => 1_000.0 + 10.0 * n as f64,
+        _ => 6_290.0 - 7.0 * (n - 41) as f64,
+    };
+    let mark = |n: i64| if n < 30 { 100 + n } else { 100 - (n - 41) } as f64;
+    let wobbles = |n: i64| if n % 5 == 2 { 40.0 } else { 0.0 };
+    for n in (0..30).chain(41..71) {
+        let mut pepe = row("bybit", "1000PEPE", mark(n), minute(n));
+        pepe.open_interest = coins(oi(n) + wobbles(n), minute(n));
+        bench.record(minute(n), vec![pepe]);
+    }
+
+    let profile = profile_of(&bench, "bybit:1000PEPE", 71, 20);
+    assert_eq!(profile.covered_from, Some(MONDAY));
+    assert_eq!(profile.skipped, 1);
+    let sum = |amount: fn(&ProfileRow) -> f64| profile.rows.iter().map(amount).sum::<f64>();
+    let (added, removed) = (sum(|row| row.added), sum(|row| row.removed));
+    // In PEPE, and nothing of the wobble or of the gap.
+    close(Some(added), 290.0 * 1_000.0);
+    close(Some(removed), 203.0 * 1_000.0);
+    let without_gap = oi(70) - oi(0) - (oi(41) - oi(29));
+    close(profile.net, without_gap * 1_000.0);
+    close(profile.net, added - removed);
+
+    // As quoted, side by side, and each change where the price was.
+    assert_eq!(profile.rows.len(), 20);
+    for pair in profile.rows.windows(2) {
+        assert!(pair[0].low < pair[0].high && pair[0].high == pair[1].low);
+    }
+    assert!(profile.rows[0].low > 71.0 && profile.rows[19].high < 130.0);
+    for row in &profile.rows {
+        assert!(row.added == 0.0 || row.high > 100.0, "{row:?}");
+        assert!(row.removed == 0.0 || row.low < 100.0, "{row:?}");
+    }
+
+    // Packed, the day says the same.
+    bench.engine.tick(PACKED);
+    assert_eq!(profile_of(&bench, "bybit:1000PEPE", 71, 20), profile);
+}
+
+#[test]
+fn a_moving_price_alone_adds_no_open_interest() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let dollars = |dollars, received_at| {
+        Some(Amount {
+            coins: None,
+            dollars: Some(dollars),
+            received_at,
+        })
+    };
+    for n in 0..60 {
+        let (at, mark) = (minute(n), 50_000.0 + 100.0 * n as f64);
+        // Lighter multiplies 1,000 coins by its own price.
+        let mut linear = row("lighterxyz", "BTC", mark, at);
+        linear.open_interest = dollars(1_000.0 * mark, at);
+        bench.record(at, vec![linear]);
+        // An inverse contract is worth dollars. In the last step 1.1 million
+        // of them come.
+        let mut inverse = row("bybit", "BTC", mark, at);
+        inverse.identity.quote = "USD".into();
+        inverse.identity.settle = Some("BTC".into());
+        let come = if n == 59 { 1.1e6 } else { 0.0 };
+        inverse.open_interest = dollars(5e8 + come, at);
+        // Another market's price says nothing about either.
+        let mut other = row("bybit", "BTCPERP", mark, at);
+        other.identity.base = "BTC".into();
+        other.mark.as_mut().unwrap().value *= 1.0 + 0.001 * (n % 7) as f64;
+        bench.record(at, vec![inverse, other]);
+    }
+    let linear = profile_of(&bench, "lighterxyz:BTC", 60, 20);
+    // To the six digits that are stored of both.
+    assert!(linear.net.unwrap().abs() < 0.01, "{linear:?}");
+    assert!(linear.rows.iter().all(|row| row.added < 0.05));
+
+    let inverse = profile_of(&bench, "bybit:BTC", 60, 20);
+    let price = (54..60).map(|n| 50_000.0 + 100.0 * n as f64).sum::<f64>() / 6.0;
+    close(inverse.net, 1.1e6 / price);
+    assert_eq!(inverse.rows[19].added, inverse.net.unwrap());
+}
+
+#[test]
+fn open_interest_without_a_price_is_not_covered() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    for n in 0..40 {
+        let mut btc = row("bybit", "BTC", 50_000.0, minute(n));
+        btc.open_interest = coins(1_000.0 + n as f64, minute(n));
+        // Bybit's own past has no prices.
+        btc.mark = btc.mark.filter(|_| n >= 20);
+        bench.record(minute(n), vec![btc]);
+    }
+    let priced = profile_of(&bench, "bybit:BTC", 40, 20);
+    assert_eq!(priced.covered_from, Some(minute(20)));
+    assert_eq!((priced.net, priced.skipped), (Some(19.0), 0));
+    // One price has no height, and yet a row.
+    let row = priced.rows[0];
+    assert_eq!((priced.rows.len(), row.added), (1, 19.0));
+    assert!(row.low < 50_000.0 && 50_000.0 < row.high);
+
+    let unpriced = profile_of(&bench, "bybit:BTC", 20, 20);
+    assert_eq!(unpriced, OiProfile::default());
+}
