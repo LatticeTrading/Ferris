@@ -11,17 +11,17 @@ use ferris_market_data_backend::{
     ethos::{self, EthosService},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
-        perpl::PerplExchange,
         phoenix::PhoenixExchange,
         registry::ExchangeRegistry,
         txflow::TxflowExchange,
         variational::VariationalExchange,
     },
     fear_greed::{self, FearGreedService},
+    hyperliquid::{self, budget::Limits},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
-    recorder::{self, past::Past, Recorder, RecorderConfig},
-    us_close,
+    recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    sources, us_close,
     web::{self, AppState},
 };
 use tokio::signal;
@@ -73,10 +73,15 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("failed to bind tcp listener")?;
+    hyperliquid::budget().configure(Limits::from_env()?);
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
+    // Held until the server ends: what records has no viewer to keep it open.
+    let _contexts = hyperliquid::runs_without_viewers()
+        .then(|| ccxt.hyperliquid_contexts().hold())
+        .transpose()
+        .context("failed to open Hyperliquid's socket")?;
     ccxt.prewarm();
     let phoenix = Arc::new(PhoenixExchange::new().context("failed to start Phoenix adapter")?);
-    let perpl = Arc::new(PerplExchange::new().context("failed to start Perpl adapter")?);
     let txflow = Arc::new(TxflowExchange::new().context("failed to start TxFlow adapter")?);
 
     let mut registry = ExchangeRegistry::new();
@@ -84,7 +89,6 @@ async fn main() -> anyhow::Result<()> {
         registry.register(Arc::new(CcxtExchange::new(venue, ccxt.clone())));
     }
     registry.register(phoenix.clone());
-    registry.register(perpl.clone());
     registry.register(txflow.clone());
     registry.register(Arc::new(
         VariationalExchange::new().context("failed to start Variational adapter")?,
@@ -92,13 +96,18 @@ async fn main() -> anyhow::Result<()> {
 
     let realtime = RealtimeService::new(ccxt.clone())
         .with_native(phoenix)
-        .with_native(perpl)
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
-    let state = AppState::new(Arc::new(registry), realtime);
+    let registry = Arc::new(registry);
+    let state = AppState::new(registry.clone(), realtime);
+    let off: Vec<_> = sources::off().collect();
+    if !off.is_empty() {
+        info!(?off, "sources switched off");
+    }
+    let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
@@ -165,6 +174,7 @@ async fn main() -> anyhow::Result<()> {
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
     past.stop().await;
+    rounds.stop().await;
     recorder.stop().await;
     state
         .shutdown_realtime()

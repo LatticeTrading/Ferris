@@ -52,7 +52,12 @@ const BITFINEX_FEEDS: usize = 30;
 /// connection per feed (Binance, Extended) can otherwise take every owner and
 /// refuse another venue's first subscription.
 pub(super) fn owner_budget(venue: Venue) -> usize {
-    super::venues::dispatch!(venue, exchange => exchange::stream::LIVE_OWNERS)
+    let connections = venue.live_connections();
+    match venue {
+        // Ferris's own sockets count against the same limit.
+        Venue::Hyperliquid => crate::hyperliquid::budget().viewer_connections(connections),
+        _ => connections,
+    }
 }
 
 /// Feeds one upstream connection of `venue` carries, for disclosure.

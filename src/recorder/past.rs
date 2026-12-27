@@ -74,7 +74,7 @@ impl Past {
         let mut tasks = Vec::new();
         if recorder.runs(Job::Past) {
             for source in sources::all(config) {
-                if is_off(source.id) {
+                if crate::sources::is_off(source.id) {
                     continue;
                 }
                 let Some(exchange) = registry.get(source.id) else {
@@ -98,11 +98,6 @@ impl Past {
             let _ = task.await;
         }
     }
-}
-
-/// Whether the operator switched the exchange off.
-fn is_off(_exchange: &str) -> bool {
-    false
 }
 
 /// A market to fetch.
@@ -252,7 +247,6 @@ impl Fetcher {
             tracing::info!(
                 exchange = self.source.id,
                 markets = targets.len(),
-                requests = queue.len(),
                 "fetching the past"
             );
         }

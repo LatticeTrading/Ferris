@@ -9,7 +9,7 @@ use crate::{
     models::{
         CapabilityState, FeatureCapability, FundingKind, MarketStatsAllMarketsCapability,
         MarketStatsCapabilities, MarketStatsFieldName, MarketStatsScope,
-        MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities,
+        MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities, MarketStatsTopic,
         MarketStatsWsCapability, UnifiedMarketType,
     },
 };
@@ -54,7 +54,8 @@ pub(in crate::exchanges::ccxt) struct Profile {
 /// Maintenance and failure policy is independent of polling exclusions: a live
 /// feed can also replace bulk observations, which fail only while live-sourced.
 pub(crate) struct LiveStatisticsPolicy {
-    pub(in crate::exchanges::ccxt) feed: StatisticsFeed,
+    /// A stock stream; `None` for Hyperliquid, whose socket is Ferris's own.
+    pub(in crate::exchanges::ccxt) feed: Option<StatisticsFeed>,
     pub source: &'static str,
     pub scope: CatalogScope,
     /// Only active rows of these products are invalidated on live failure.
@@ -62,13 +63,6 @@ pub(crate) struct LiveStatisticsPolicy {
     /// Fail these even before a live receipt, plus any field currently sourced
     /// from `source`. Neither list is inferred from the polling exclusions.
     pub failure_fields: &'static [MarketStatsFieldName],
-}
-
-/// Whether a venue's statistics are values of its catalog load rather than
-/// calls of their own. The owner then hands out each load once, so a poll
-/// always brings values the previous one did not have.
-pub(super) fn reads_catalog(venue: Venue) -> bool {
-    venue == Venue::Hyperliquid
 }
 
 pub(crate) fn live_statistics(venue: Venue) -> Option<&'static LiveStatisticsPolicy> {
@@ -238,6 +232,16 @@ pub(crate) fn scope(venue: Venue, params: &Value) -> Result<CatalogScope, Exchan
 
 pub(crate) fn acquisition_params(venue: Venue, params: &Value) -> Value {
     venues::dispatch!(venue, exchange => exchange::statistics::acquisition_params(params))
+}
+
+/// What a topic needs acquired. On Hyperliquid that depends on the products of
+/// its markets too.
+pub(crate) fn acquisition(venue: Venue, topic: &MarketStatsTopic) -> Value {
+    if venue == Venue::Hyperliquid {
+        let ids = topic.market_ids.as_deref();
+        return venues::hyperliquid::statistics::acquisition(&topic.params, ids);
+    }
+    acquisition_params(venue, &topic.params)
 }
 
 pub(crate) fn all_market_product(params: &Value) -> UnifiedMarketType {

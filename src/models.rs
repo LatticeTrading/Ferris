@@ -722,7 +722,13 @@ pub struct DataCapability {
     pub message: Option<String>,
     pub supported_products: Vec<UnifiedMarketType>,
     pub market_scope: MarketScope,
+    /// On candles alone; empty where there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeframes: Option<Timeframes>,
 }
+
+/// The names of the candle intervals each product accepts, shortest first.
+pub type Timeframes = BTreeMap<UnifiedMarketType, Vec<String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -738,6 +744,9 @@ pub struct RealtimeCapability {
     /// whole books, or whole once and then what changed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub update_modes: Vec<UpdateMode>,
+    /// On candles alone; empty where there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeframes: Option<Timeframes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -787,6 +796,7 @@ impl DataCapability {
             message: None,
             supported_products: products,
             market_scope,
+            timeframes: None,
         }
     }
 
@@ -797,6 +807,7 @@ impl DataCapability {
             message: Some(message.into()),
             supported_products: Vec::new(),
             market_scope: MarketScope::MarketSpecific,
+            timeframes: None,
         }
     }
 }
@@ -835,6 +846,7 @@ impl RealtimeCapability {
             mode: Some(mode),
             poll_interval_ms,
             update_modes: Vec::new(),
+            timeframes: None,
         }
     }
 
@@ -848,6 +860,7 @@ impl RealtimeCapability {
             mode: None,
             poll_interval_ms: None,
             update_modes: Vec::new(),
+            timeframes: None,
         }
     }
 }
@@ -862,6 +875,18 @@ pub enum CapabilityState {
 }
 
 impl ExchangeDataCapabilities {
+    /// State the candle intervals, on history and on the live channel, as far
+    /// as each is supported.
+    pub fn with_timeframes(mut self, timeframes: Timeframes) -> Self {
+        let of = |state| match state {
+            CapabilityState::Supported | CapabilityState::Partial => timeframes.clone(),
+            CapabilityState::Unsupported | CapabilityState::NotApplicable => Timeframes::new(),
+        };
+        self.fetch_ohlcv.timeframes = Some(of(self.fetch_ohlcv.state));
+        self.realtime.ohlcv.timeframes = Some(of(self.realtime.ohlcv.state));
+        self
+    }
+
     pub fn unsupported() -> Self {
         let unsupported = || DataCapability {
             state: CapabilityState::Unsupported,
@@ -869,6 +894,7 @@ impl ExchangeDataCapabilities {
             message: Some("operation is not implemented by this adapter".into()),
             supported_products: Vec::new(),
             market_scope: MarketScope::MarketSpecific,
+            timeframes: None,
         };
         let realtime = || RealtimeCapability {
             state: CapabilityState::Unsupported,
@@ -879,6 +905,7 @@ impl ExchangeDataCapabilities {
             mode: None,
             poll_interval_ms: None,
             update_modes: Vec::new(),
+            timeframes: None,
         };
         Self {
             fetch_markets: unsupported(),
@@ -895,6 +922,7 @@ impl ExchangeDataCapabilities {
                 liquidations: realtime(),
             },
         }
+        .with_timeframes(Timeframes::new())
     }
 }
 

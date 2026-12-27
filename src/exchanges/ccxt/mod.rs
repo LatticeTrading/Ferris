@@ -31,20 +31,27 @@ use crate::exchanges::{
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, FetchMarketStatsParams, FetchMarketsParams,
     FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, MarketCatalog,
-    MarketStatsCapabilities,
+    MarketStatsCapabilities, Timeframes,
 };
 use async_trait::async_trait;
 use rest::{SnapshotRequest, SnapshotResponse};
 use serde_json::Value;
+use std::sync::OnceLock;
 
 pub struct CcxtExchange {
     venue: Venue,
     service: CcxtService,
+    /// Read from stock's tables when first asked for.
+    timeframes: OnceLock<Timeframes>,
 }
 
 impl CcxtExchange {
     pub fn new(venue: Venue, service: CcxtService) -> Self {
-        Self { venue, service }
+        Self {
+            venue,
+            service,
+            timeframes: OnceLock::new(),
+        }
     }
 }
 
@@ -55,7 +62,10 @@ impl MarketDataExchange for CcxtExchange {
     }
 
     fn capabilities(&self) -> crate::models::ExchangeDataCapabilities {
-        venues::data_capabilities(self.venue)
+        let timeframes = self
+            .timeframes
+            .get_or_init(|| venues::timeframes(self.venue));
+        venues::data_capabilities(self.venue).with_timeframes(timeframes.clone())
     }
 
     fn market_stats_source(&self) -> Option<&dyn MarketStatsSource> {
@@ -140,6 +150,10 @@ impl MarketStatsSource for CcxtExchange {
 
     fn acquisition_params(&self, params: &Value) -> Value {
         statistics_profile::acquisition_params(self.venue, params)
+    }
+
+    fn acquisition(&self, topic: &crate::models::MarketStatsTopic) -> Value {
+        statistics_profile::acquisition(self.venue, topic)
     }
 
     fn catalog_source(&self) -> &'static str {

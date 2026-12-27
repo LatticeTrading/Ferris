@@ -69,10 +69,10 @@ fn protocols_fixture() -> Value {
             "tokenBreakdowns": {}, "description": "dropped", "module": "hyperliquid/index.js"
         },
         {
-            "id": "7532", "name": "Perpl", "slug": "perpl", "symbol": "-",
-            "category": "Derivatives", "chains": ["Monad"],
-            "tvl": 2938369.1, "change_1h": null, "change_1d": 0.5, "change_7d": 2,
-            "mcap": null, "listedAt": 1773154239, "chainTvls": {"Monad": 2938369.1}
+            "id": "7467", "name": "Decibel", "slug": "decibel", "symbol": "-",
+            "category": "Derivatives", "chains": ["Aptos"],
+            "tvl": 19335113.1, "change_1h": null, "change_1d": 0.5, "change_7d": 2,
+            "mcap": null, "listedAt": 1772105985, "chainTvls": {"Aptos": 19335113.1}
         },
         {
             "id": "5000", "name": "Hyperliquid Perps", "slug": "hyperliquid-perps",
@@ -250,7 +250,7 @@ async fn protocol_list_is_slimmed_sorted_filtered_and_cached() {
         [
             "aave-v3",
             "hyperliquid-bridge",
-            "perpl",
+            "decibel",
             "odd",
             "hyperliquid-perps"
         ]
@@ -299,7 +299,7 @@ async fn protocol_list_is_slimmed_sorted_filtered_and_cached() {
     };
     assert_eq!(
         filtered("category=derivatives").await.0,
-        ["perpl", "hyperliquid-perps"]
+        ["decibel", "hyperliquid-perps"]
     );
     assert_eq!(
         filtered("chain=arbitrum").await.0,
@@ -310,12 +310,12 @@ async fn protocol_list_is_slimmed_sorted_filtered_and_cached() {
         ["hyperliquid-bridge", "hyperliquid-perps"]
     );
     assert_eq!(
-        filtered("slugs=perpl,%20AAVE-V3,missing").await.0,
-        ["aave-v3", "perpl"]
+        filtered("slugs=decibel,%20AAVE-V3,missing").await.0,
+        ["aave-v3", "decibel"]
     );
     assert_eq!(
-        filtered("category=Derivatives&chain=Monad").await.0,
-        ["perpl"]
+        filtered("category=Derivatives&chain=Aptos").await.0,
+        ["decibel"]
     );
     // Search covers name, slug and symbol.
     assert_eq!(
@@ -426,7 +426,7 @@ async fn protocol_tvl_is_projected_and_cached() {
     // Listed, but DefiLlama answers 400 "Protocol not found" for it.
     assert_eq!(
         harness
-            .error_code("/v1/defillama/protocol/perpl", StatusCode::NOT_FOUND)
+            .error_code("/v1/defillama/protocol/decibel", StatusCode::NOT_FOUND)
             .await,
         "PROTOCOL_NOT_FOUND"
     );

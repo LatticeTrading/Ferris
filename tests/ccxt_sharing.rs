@@ -405,6 +405,24 @@ async fn a_repeat_left_unanswered_ends_the_refusal() {
     h.stop().await;
 }
 
+/// Stock lists 1s for every Binance product, but only spot has it.
+#[tokio::test]
+async fn binance_contracts_have_no_one_second_candles() {
+    let h = Harness::start().await;
+    let exchange = CcxtExchange::new(Venue::Binance, h.service.clone());
+    let candles = exchange.fetch_ohlcv(FetchOhlcvParams {
+        symbol: "BTCUSDT".into(),
+        timeframe: Some("1s".into()),
+        since: None,
+        limit: Some(10),
+        params: Value::Null,
+    });
+    let result = timeout(LIMIT, candles).await.unwrap();
+    assert!(matches!(result, Err(ExchangeError::UnsupportedFeature(_))));
+    // `stop` also checks that nothing was asked upstream.
+    h.stop().await;
+}
+
 /// Stock reports the two forms of a Binance refusal as different errors.
 #[tokio::test]
 async fn other_venues_are_not_asked_again_after_a_refusal() {

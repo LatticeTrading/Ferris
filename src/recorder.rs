@@ -13,7 +13,8 @@
 //!   `RECORDER_PATH`.
 //! - With neither, there is no file and no job.
 //!
-//! What the exchanges themselves keep of the time before is fetched in [`past`].
+//! The minute rounds that fill it are in [`rounds`], what the exchanges keep of
+//! the time before is fetched in [`past`].
 //!
 //! Nothing here stops the server: a folder that cannot be used is logged, and
 //! the recorder is off.
@@ -41,6 +42,7 @@ mod log;
 mod market;
 pub mod past;
 pub mod read;
+pub mod rounds;
 mod routes;
 pub mod store;
 #[cfg(test)]

@@ -1209,14 +1209,12 @@ async fn search_users(
         service.all_markets(),
     );
     let page = page?;
-    let market_by_profile = market_ids_by_profile(markets.as_ref().ok());
     let users: Vec<Value> = values(&page)
         .iter()
         .map(|user| {
+            let market = markets.as_ref().ok().and_then(|all| market_of(user, all));
             let mut row = project_user(user);
-            row["marketId"] = json!(user["profileId"]
-                .as_u64()
-                .and_then(|id| market_by_profile.get(&id).copied()));
+            row["marketId"] = json!(market.and_then(|m| m["marketOnchainId"].as_u64()));
             row
         })
         .collect();
@@ -1227,18 +1225,30 @@ async fn search_users(
     ))
 }
 
-fn market_ids_by_profile(markets: Option<&Snapshot>) -> HashMap<u64, u64> {
-    markets
-        .and_then(|snapshot| snapshot.data.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|m| {
-            Some((
-                m["subject"]["profileId"].as_u64()?,
-                m["marketOnchainId"].as_u64()?,
-            ))
-        })
-        .collect()
+/// The market about `user`: one whose subject shares a userkey, else one with
+/// the same profile. People without an Ethos profile have markets too.
+fn market_of<'a>(user: &Value, markets: &'a Snapshot) -> Option<&'a Value> {
+    let markets = markets.data.as_array()?;
+    let shares_key = |market: &&Value| {
+        userkeys(&market["subject"])
+            .any(|theirs| userkeys(user).any(|own| same_userkey(own, theirs)))
+    };
+    markets.iter().find(shares_key).or_else(|| {
+        let profile = user["profileId"].as_u64()?;
+        markets
+            .iter()
+            .find(|market| market["subject"]["profileId"].as_u64() == Some(profile))
+    })
+}
+
+fn userkeys(user: &Value) -> impl Iterator<Item = &str> {
+    let keys = user["userkeys"].as_array().into_iter().flatten();
+    keys.filter_map(Value::as_str)
+}
+
+/// Wallet addresses come with and without the capitals of their checksum.
+fn same_userkey(a: &str, b: &str) -> bool {
+    a == b || (a.starts_with("address:") && a.eq_ignore_ascii_case(b))
 }
 
 async fn get_user(
@@ -1251,15 +1261,11 @@ async fn get_user(
         service.whuf_usd()
     );
     let user = user?;
-    let profile_id = user.data["profileId"].as_u64();
-    let market = markets.as_ref().ok().and_then(|snapshot| {
-        snapshot
-            .data
-            .as_array()?
-            .iter()
-            .find(|m| profile_id.is_some() && m["subject"]["profileId"].as_u64() == profile_id)
-            .and_then(project_market)
-    });
+    let market = markets
+        .as_ref()
+        .ok()
+        .and_then(|all| market_of(&user.data, all))
+        .and_then(project_market);
     let url = user.data["links"]["profile"]
         .as_str()
         .map_or_else(|| SITE_URL.to_string(), str::to_string);

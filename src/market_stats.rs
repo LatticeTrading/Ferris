@@ -247,6 +247,26 @@ impl MarketStatsCoordinator {
         Ok(project_snapshot(&topic, &latest))
     }
 
+    /// The newest observation somebody's demand has left, if it was received
+    /// within `max_age`. Reading it is no demand: it starts nothing and keeps
+    /// nothing running.
+    pub async fn observed(
+        &self,
+        exchange: &Arc<dyn MarketDataExchange>,
+        params: &Value,
+        max_age: Duration,
+    ) -> Option<Arc<MarketStatsSourceSnapshot>> {
+        let source = exchange.market_stats_source()?;
+        let params = source.acquisition_params(&source.normalize_params(params).ok()?);
+        let key = serde_json::to_string(&(exchange.id(), &params)).ok()?;
+        let state = self.inner.state.lock().await;
+        let latest = state.sources.get(&key)?.latest.borrow().clone();
+        latest
+            .received_at
+            .is_some_and(|at| at.elapsed() <= max_age)
+            .then_some(latest)
+    }
+
     pub async fn subscribe(
         &self,
         request: FetchMarketStatsRequest,
@@ -282,7 +302,7 @@ impl MarketStatsCoordinator {
             .ok_or_else(|| {
                 ApiError::UnsupportedFeature("market statistics are not implemented".into())
             })?
-            .acquisition_params(&topic.params);
+            .acquisition(topic);
         let venue = Venue::from_public_id(&topic.exchange);
         let open_interest = topic.fields.contains(&MarketStatsFieldName::OpenInterest);
         let http_lease = if open_interest
@@ -620,6 +640,7 @@ fn apply_live(snapshot: &mut MarketStatsSourceSnapshot, pending: &mut LiveFields
             }
             row.fields.insert(name, field);
             receipts.insert(name, received_at);
+            snapshot.received_at = snapshot.received_at.max(Some(received_at));
         }
     }
 }
@@ -664,8 +685,13 @@ async fn run_source(
     let mut shutdown = inner.shutdown.subscribe();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let live_policy =
-        Venue::from_public_id(exchange.id()).and_then(statistics_profile::live_statistics);
+    // A source of other products does not wait for the live feed, or start it.
+    let live_policy = Venue::from_public_id(exchange.id())
+        .and_then(statistics_profile::live_statistics)
+        .filter(|policy| {
+            let product = statistics_profile::all_market_product(&params);
+            policy.failure_products.contains(&product)
+        });
     let maintained = live_policy.is_some();
     let mut live_setup = maintained.then(|| acquire_live(exchange.clone()));
     let mut live_receiver: Option<RealtimeReceiver> = None;

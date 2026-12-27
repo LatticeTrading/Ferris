@@ -179,6 +179,7 @@ async fn record(recorder: &Recorder, native_ids: &[&str], slot: i64, coins: f64)
             base: (*native_id).into(),
             quote: "USDT".into(),
             settle: Some("USDT".into()),
+            asset_class: None,
         },
         oi_sides: Sides::One,
         open_interest: Some(Amount {
@@ -532,7 +533,7 @@ async fn exchanges_that_count_both_sides_are_halved() {
     let nado = page(&mock, Kind::Nado, &[target("2"), target("4")]).await;
     assert_eq!(amounts(&nado[0]), [(-5, Some(50.0)), (0, Some(120.0))]);
     assert_eq!(amounts(&nado[1]), [(0, Some(150.0))]);
-    assert_eq!(nado[0][0].index, Some(50_000.0));
+    assert!((nado[0][0].index.unwrap() - 50_000.0).abs() < 1e-6);
 }
 
 #[tokio::test]

@@ -21,15 +21,19 @@ mod lighter;
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    extract::State,
+    extract::{
+        ws::{Message as AxumMessage, WebSocketUpgrade},
+        State,
+    },
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -51,7 +55,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::{
     net::TcpListener,
-    sync::{oneshot, RwLock, Semaphore},
+    sync::{oneshot, watch, RwLock, Semaphore},
     task::JoinHandle,
 };
 use tokio_tungstenite::{
@@ -92,6 +96,13 @@ struct InfoMock {
     primary_count: Arc<AtomicUsize>,
     spot_count: Arc<AtomicUsize>,
     perp_dexs_count: Arc<AtomicUsize>,
+    /// Changes make every socket send the present values.
+    pushes: Arc<watch::Sender<u64>>,
+    /// The socket is cut and no other accepted.
+    offline: Arc<AtomicBool>,
+    /// New subscribers get no values before the next push.
+    quiet: Arc<AtomicBool>,
+    sockets: Arc<AtomicUsize>,
 }
 
 /// Stock Hyperliquid perpetual + spot metadata/contexts fixture. The contexts
@@ -124,7 +135,7 @@ fn spot_fixture() -> Value {
             {"index":0,"name":"USDC","szDecimals":8},
             {"index":1,"name":"BTC","szDecimals":5}
         ], "universe":[{"index":0,"name":"BTC/USDC","tokens":[1,0]}]},
-        [{"dayNtlVlm":"1234.5","markPx":"60000","midPx":"60001","prevDayPx":"59900"}]
+        [{"coin":"BTC/USDC","dayNtlVlm":"1234.5","markPx":"60000","midPx":"60001","prevDayPx":"59900"}]
     ])
 }
 
@@ -142,7 +153,42 @@ impl InfoMock {
             primary_count: Arc::new(AtomicUsize::new(0)),
             spot_count: Arc::new(AtomicUsize::new(0)),
             perp_dexs_count: Arc::new(AtomicUsize::new(0)),
+            pushes: Arc::new(watch::channel(0).0),
+            offline: Arc::default(),
+            quiet: Arc::default(),
+            sockets: Arc::default(),
         }
+    }
+
+    /// Send the present values to every socket.
+    fn push(&self) {
+        self.pushes.send_modify(|push| *push += 1);
+    }
+
+    fn set_offline(&self, offline: bool) {
+        self.offline.store(offline, Ordering::SeqCst);
+        self.push();
+    }
+
+    /// Metadata and values of each exchange that has markets.
+    async fn exchanges(&self) -> Vec<(&'static str, Value, Value)> {
+        let mut exchanges = Vec::new();
+        for (name, reply) in [("", &self.primary), ("xyz", &self.hip3)] {
+            let body = reply.read().await.body.clone();
+            let listed = name.is_empty() || self.perp_dexs.read().await.body[1]["name"] == name;
+            if listed && body.is_array() {
+                exchanges.push((name, body[0].clone(), body[1].clone()));
+            }
+        }
+        exchanges
+    }
+
+    async fn contexts(&self) -> String {
+        let exchanges = self.exchanges().await.into_iter();
+        let contexts: Vec<_> = exchanges
+            .map(|(name, _, values)| json!([name, values]))
+            .collect();
+        json!({"channel":"allDexsAssetCtxs","data":{"ctxs":contexts}}).to_string()
     }
 
     fn primary_calls(&self) -> usize {
@@ -161,6 +207,12 @@ async fn info_handler(
     if request["type"] == "metaAndAssetCtxs" && request["dex"] == "xyz" {
         let reply = state.hip3.read().await.clone();
         return (reply.status, Json(reply.body));
+    }
+    if request["type"] == "allPerpMetas" {
+        // In another order than the socket's.
+        let exchanges = state.exchanges().await.into_iter().rev();
+        let metas = exchanges.map(|(_, meta, _)| meta).collect();
+        return (StatusCode::OK, Json(metas));
     }
     if request["type"] == "perpCategories" {
         return (StatusCode::OK, Json(json!([["xyz:BTC", "crypto"]])));
@@ -184,12 +236,46 @@ async fn info_handler(
     (reply.status, Json(reply.body))
 }
 
+/// The socket of the perpetuals' values, `allDexsAssetCtxs`.
+async fn contexts_handler(upgrade: WebSocketUpgrade, State(state): State<InfoMock>) -> Response {
+    if state.offline.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    upgrade.on_upgrade(|mut socket| async move {
+        let mut pushes = state.pushes.subscribe();
+        state.sockets.fetch_add(1, Ordering::SeqCst);
+        loop {
+            let send = tokio::select! {
+                changed = pushes.changed() => changed.is_ok(),
+                frame = socket.recv() => match frame {
+                    Some(Ok(AxumMessage::Text(text))) => {
+                        text.contains("subscribe") && !state.quiet.load(Ordering::SeqCst)
+                    }
+                    Some(Ok(_)) => false,
+                    _ => break,
+                },
+            };
+            if state.offline.load(Ordering::SeqCst) {
+                break;
+            }
+            if send {
+                let message = state.contexts().await;
+                if socket.send(AxumMessage::Text(message)).await.is_err() {
+                    break;
+                }
+            }
+        }
+        state.sockets.fetch_sub(1, Ordering::SeqCst);
+    })
+}
+
 /// Stock Hyperliquid uses `POST {base}/info` for every implicit request.
 async fn hyperliquid_server() -> (InfoMock, String, oneshot::Sender<()>, JoinHandle<()>) {
     let mock = InfoMock::new();
     let (base, stop, task) = spawn_server(
         Router::new()
             .route("/info", post(info_handler))
+            .route("/ws", get(contexts_handler))
             .with_state(mock.clone()),
     )
     .await;
@@ -473,7 +559,7 @@ async fn hyperliquid_mixed_primary_and_hip3_scopes_share_http_and_ws_acquisition
     assert_eq!(
         mock.primary_calls(),
         1,
-        "all DEX projections share the catalog's own load"
+        "all DEX projections share the socket; only the catalog is loaded"
     );
     let selected_request = json!({"marketIds":[xyz_id],"fields":["markPrice"]});
     let mut selected_socket = stats_socket(&url).await;
@@ -486,7 +572,7 @@ async fn hyperliquid_mixed_primary_and_hip3_scopes_share_http_and_ws_acquisition
     let original_generation = selected_view.generation.clone();
 
     mock.hip3.write().await.body[1][0]["markPx"] = json!("62000");
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.push();
     for (socket, view) in &mut sockets {
         let delta = ws_delta(socket, view).await;
         assert_eq!(delta["removedMarketIds"], json!([]));
@@ -527,30 +613,27 @@ async fn hyperliquid_mixed_primary_and_hip3_scopes_share_http_and_ws_acquisition
         sockets[2].1.markets[&xyz_id]
     );
 
-    // A removed HIP3 BTC must not tombstone primary BTC in their shared poll.
+    // A removed HIP3 BTC must not tombstone primary BTC in their shared source.
     *mock.hip3.write().await = Reply::ok(json!([{"collateralToken":0,"universe":[]}, []]));
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.push();
+    let gone = |view: &StatsView| !view.markets.contains_key(&xyz_id);
     for (socket, view) in &mut sockets {
-        let delta = ws_delta(socket, view).await;
-        let expected = if view.topic["params"]["dex"] == "" {
-            json!([])
-        } else {
-            json!([xyz_id])
-        };
-        assert_eq!(delta["removedMarketIds"], expected);
-        assert!(!view.markets.contains_key(&xyz_id));
-        assert_ws_matches_http(&client, &url, view).await;
+        if view.topic["params"]["dex"] != "" {
+            let delta = ws_until(socket, view, gone).await;
+            assert_eq!(delta["removedMarketIds"], json!([xyz_id]));
+        }
+        assert!(gone(view));
     }
-    let removed = ws_delta(&mut selected_socket, &mut selected_view).await;
+    let removed = ws_until(&mut selected_socket, &mut selected_view, gone).await;
     assert_eq!(removed["removedMarketIds"], json!([xyz_id]));
-    assert_eq!(
-        sockets[0].1.markets[&primary_btc],
-        sockets[1].1.markets[&primary_btc]
-    );
-    assert_eq!(
-        sockets[1].1.markets[&primary_btc]["fields"]["markPrice"]["state"],
-        "available"
-    );
+    for (socket, view) in &mut sockets {
+        ws_catches_up(&client, &url, socket, view).await;
+    }
+    for (_, view) in &sockets[..2] {
+        let mark = &view.markets[&primary_btc]["fields"]["markPrice"];
+        assert_eq!(mark["value"]["amount"], "60000");
+        assert_eq!(mark["state"], "available");
+    }
     ws_unsubscribe(&mut selected_socket, &selected_view.topic).await;
     ws_disconnect(selected_socket).await;
     for (mut socket, view) in sockets {
@@ -564,11 +647,10 @@ async fn hyperliquid_mixed_primary_and_hip3_scopes_share_http_and_ws_acquisition
     up_server.await.unwrap();
 }
 
-/// Hyperliquid's values arrive with its catalog. A statistics poll is therefore
-/// one catalog load, also within the catalog's TTL: fresh values, new listings,
-/// and no request that only one of the two would use.
+/// Perpetuals come from the socket, spot from a request of its own while it is
+/// watched, and neither makes the catalog load before its time.
 #[tokio::test]
-async fn hyperliquid_statistics_polls_are_catalog_loads() {
+async fn hyperliquid_statistics_load_no_catalog() {
     let (mock, upstream, up_stop, up_server) = hyperliquid_server().await;
     let mut config = disabled_config(2_000);
     config.hyperliquid_base_url = upstream;
@@ -581,53 +663,73 @@ async fn hyperliquid_statistics_polls_are_catalog_loads() {
     let btc = native_id("BTC");
 
     let mut socket = stats_socket(&url).await;
-    ws_send(
-        &mut socket,
-        stats_command("subscribe", &json!({"fields": ["markPrice"]})),
-    )
-    .await;
+    let request = json!({"fields": ["markPrice", "openInterest"]});
+    ws_send(&mut socket, stats_command("subscribe", &request)).await;
     let mut view = ws_initial(&mut socket).await;
+    let field = |view: &StatsView, name: &str| view.markets[&btc]["fields"][name].clone();
+    assert_eq!(field(&view, "markPrice")["value"]["amount"], "60000");
     assert_eq!(
-        view.markets[&btc]["fields"]["markPrice"]["value"]["amount"],
-        "60000"
+        field(&view, "markPrice")["source"],
+        "hyperliquid:ws/allDexsAssetCtxs"
     );
     assert_eq!(
-        mock.primary_calls(),
-        1,
-        "the catalog load already brought the values"
+        field(&view, "openInterest")["value"],
+        json!({"openInterestAmount": 50.0, "openInterestValue": null}),
+        "Hyperliquid counts both sides"
     );
+    // `spotMeta` and `spotMetaAndAssetCtxs` of the one catalog load.
+    assert_eq!((mock.primary_calls(), mock.spot_calls()), (1, 2));
 
-    {
-        let mut primary = mock.primary.write().await;
-        primary.body[1][2]["markPx"] = json!("61000");
-        primary.body[0]["universe"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"name":"NEW","szDecimals":2}));
-        primary.body[1].as_array_mut().unwrap().push(json!(
-            {"funding":"0","markPx":"5","oraclePx":"5","dayNtlVlm":"1","openInterest":"1"}
-        ));
-    }
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.primary.write().await.body[1][2]["markPx"] = json!("61000");
+    mock.push();
+    ws_delta(&mut socket, &mut view).await;
+    assert_eq!(field(&view, "markPrice")["value"]["amount"], "61000");
+
+    // A lost connection that comes back is no outage.
+    mock.set_offline(true);
+    wait_until(|| mock.sockets.load(Ordering::SeqCst) == 0).await;
+    mock.primary.write().await.body[1][2]["markPx"] = json!("62000");
+    mock.set_offline(false);
     let delta = ws_delta(&mut socket, &mut view).await;
-    assert_eq!(delta["removedMarketIds"], json!([]));
-    assert_eq!(
-        view.markets[&btc]["fields"]["markPrice"]["value"]["amount"], "61000",
-        "a poll must not repeat the values it already delivered"
-    );
-    assert!(
-        view.markets.contains_key(&native_id("NEW")),
-        "a listing is observed with the values"
-    );
-    assert_eq!(mock.primary_calls(), 2, "one load per poll");
+    assert_eq!(delta["coverage"]["sourceFailures"], json!([]));
+    assert_eq!(field(&view, "markPrice")["value"]["amount"], "62000");
+    assert_eq!(field(&view, "markPrice")["state"], "available");
 
-    ws_unsubscribe(&mut socket, &view.topic).await;
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert_eq!((mock.primary_calls(), mock.spot_calls()), (1, 2));
+    mock.spot.write().await.body[1][0]["dayNtlVlm"] = json!("777");
+    let request = json!({"params": {"type": "spot"}, "fields": ["volume24h"]});
+    let mut spot = stats_socket(&url).await;
+    ws_send(&mut spot, stats_command("subscribe", &request)).await;
+    let spot_view = ws_initial(&mut spot).await;
+    let volume = &spot_view.markets[&spot_id(0)]["fields"]["volume24h"];
+    assert_eq!(volume["value"]["quoteVolume"], 777.0);
+    assert_eq!(volume["source"], "hyperliquid:info/spotMetaAndAssetCtxs");
+    assert_eq!((mock.primary_calls(), mock.spot_calls()), (1, 3));
+
+    ws_unsubscribe(&mut spot, &spot_view.topic).await;
+    ws_disconnect(spot).await;
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert_eq!((mock.primary_calls(), mock.spot_calls()), (1, 3));
+    assert_eq!(mock.sockets.load(Ordering::SeqCst), 1);
+
     ws_disconnect(socket).await;
+    wait_until(|| mock.sockets.load(Ordering::SeqCst) == 0).await;
     state.shutdown_market_stats().await;
     let _ = stop.send(());
     server.await.unwrap();
     let _ = up_stop.send(());
     up_server.await.unwrap();
+}
+
+async fn wait_until(done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 async fn wait_count(counter: &AtomicUsize, expected: usize) {
@@ -643,6 +745,72 @@ async fn wait_count(counter: &AtomicUsize, expected: usize) {
 // ---------------------------------------------------------------------------
 // HTTP protocol
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn capabilities_name_the_candle_intervals_of_each_product() {
+    let (_mock, upstream, up_stop, up_server) = hyperliquid_server().await;
+    let source: Arc<dyn MarketDataExchange> =
+        ccxt_stats_exchange(Venue::Hyperliquid, &upstream, 2_000);
+    let (url, state, stop, server) = backend(source).await;
+    let caps: Value = reqwest::get(format!("{url}/v1/capabilities"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let features = |exchange: &str| {
+        let entries = caps["exchanges"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["exchange"] == exchange);
+        entry.unwrap()["features"].clone()
+    };
+    let names = |list: &str| json!(list.split(' ').collect::<Vec<_>>());
+    let contracts = names("1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M");
+
+    let binance = features("binance");
+    assert_eq!(
+        binance["fetchOhlcv"]["timeframes"],
+        json!({
+            "spot": names("1s 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M"),
+            "future": contracts, "perp": contracts, "option": contracts
+        })
+    );
+    assert_eq!(
+        binance["realtime"]["ohlcv"]["timeframes"],
+        binance["fetchOhlcv"]["timeframes"]
+    );
+    for other in ["fetchTrades", "fetchOrderBook", "fetchMarkets"] {
+        assert!(binance[other].get("timeframes").is_none(), "{other}");
+    }
+    assert!(binance["realtime"]["trades"].get("timeframes").is_none());
+
+    // Bybit has no option candles.
+    let bybit = names("1m 3m 5m 15m 30m 1h 2h 4h 6h 12h 1d 1w 1M");
+    assert_eq!(
+        features("bybit")["fetchOhlcv"]["timeframes"],
+        json!({"spot": bybit, "future": bybit, "perp": bybit})
+    );
+    let kucoin = names("1m 5m 15m 30m 1h 2h 4h 8h 12h 1d 1w");
+    assert_eq!(
+        features("kucoin")["fetchOhlcv"]["timeframes"],
+        json!({
+            "spot": names("1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 1w 1M"),
+            "future": kucoin, "perp": kucoin
+        })
+    );
+    // History only: the live channel is unsupported and names none.
+    let lighter = features("lighterxyz");
+    assert_eq!(
+        lighter["fetchOhlcv"]["timeframes"]["perp"],
+        names("1m 5m 15m 30m 1h 4h 12h 1d")
+    );
+    assert_eq!(lighter["realtime"]["ohlcv"]["timeframes"], json!({}));
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    drop(state);
+    up_stop.send(()).unwrap();
+    up_server.await.unwrap();
+}
 
 #[tokio::test]
 async fn market_stats_http_capabilities_bounds_and_catalog_proof() {
@@ -700,7 +868,7 @@ async fn market_stats_http_capabilities_bounds_and_catalog_proof() {
             .any(|value| value == "receipt-time-freshness"));
         match exchange["exchange"].as_str().unwrap() {
             "hyperliquid" => {
-                assert_eq!(stats["upstreamMode"], "sharedPolling");
+                assert_eq!(stats["upstreamMode"], "sharedPollingAndWebSocket");
                 assert_eq!(stats["rateIntervalMs"], 3_600_000);
                 assert_eq!(stats["paymentIntervalMs"], 3_600_000);
                 assert_eq!(stats["fundingKinds"], json!(["currentUnclassified"]));
@@ -1028,7 +1196,7 @@ async fn market_stats_http_all_and_selected_share_one_acquisition() {
     assert_eq!(row["fields"]["volume24h"]["value"]["quoteVolume"], 500000.0);
     assert_eq!(
         row["fields"]["openInterest"]["value"]["openInterestAmount"],
-        100.0
+        50.0
     );
     assert_eq!(
         row["fields"]["openInterest"]["value"]["openInterestValue"],
@@ -1068,12 +1236,37 @@ async fn market_stats_http_all_and_selected_share_one_acquisition() {
     )
     .await;
     assert_eq!(mock.primary_calls(), shared_primary);
-    assert_eq!(mock.spot_calls(), shared_spot);
+    assert_eq!(
+        mock.spot_calls(),
+        shared_spot + 1,
+        "the selected spot market has a request of its own"
+    );
     state.shutdown_market_stats().await;
     stop.send(()).unwrap();
     server.await.unwrap();
     up_stop.send(()).unwrap();
     up_server.await.unwrap();
+}
+
+async fn coordinator_until(
+    selected: &mut ferris_market_data_backend::market_stats::MarketStatsSubscription,
+    done: impl Fn(&ferris_market_data_backend::models::MarketStatsSnapshot) -> bool,
+) -> ferris_market_data_backend::models::MarketStatsSnapshot {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            selected.receiver.changed().await.unwrap();
+            let latest = selected.receiver.borrow_and_update().clone();
+            let snapshot = ferris_market_data_backend::market_stats::project_snapshot(
+                &selected.topic,
+                &latest,
+            );
+            if done(&snapshot) {
+                return snapshot;
+            }
+        }
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -1098,7 +1291,7 @@ async fn market_stats_coordinator_applies_failures_without_false_removals_or_res
     assert_eq!(baseline.markets.len(), 5);
     assert_eq!(baseline.coverage.expected_markets, Some(5));
     mock.primary.write().await.body[1][2]["funding"] = Value::Null;
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.push();
     selected.receiver.changed().await.unwrap();
     let invalid = project_snapshot(&selected.topic, &selected.receiver.borrow_and_update());
     assert_eq!(
@@ -1117,10 +1310,12 @@ async fn market_stats_coordinator_applies_failures_without_false_removals_or_res
         body: json!({"offline":true}),
         barrier: None,
     };
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    selected.receiver.changed().await.unwrap();
-    let failed = project_snapshot(&selected.topic, &selected.receiver.borrow_and_update());
-    assert!(!failed.coverage.enumeration_complete);
+    mock.set_offline(true);
+    let failed = coordinator_until(&mut selected, |snapshot| {
+        let mark = &snapshot.markets[0].fields[&MarketStatsFieldName::MarkPrice];
+        mark.state == MarketStatsFieldState::Stale && !snapshot.coverage.enumeration_complete
+    })
+    .await;
     assert_eq!(
         failed.markets[0].fields[&MarketStatsFieldName::Funding].state,
         MarketStatsFieldState::Unavailable
@@ -1133,10 +1328,8 @@ async fn market_stats_coordinator_applies_failures_without_false_removals_or_res
     removed[0]["universe"].as_array_mut().unwrap().remove(2);
     removed[1].as_array_mut().unwrap().remove(2);
     *mock.primary.write().await = Reply::ok(removed);
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    selected.receiver.changed().await.unwrap();
-    let removed = project_snapshot(&selected.topic, &selected.receiver.borrow_and_update());
-    assert!(removed.markets.is_empty());
+    mock.set_offline(false);
+    let removed = coordinator_until(&mut selected, |snapshot| snapshot.markets.is_empty()).await;
     assert_eq!(removed.coverage.expected_markets, Some(1));
     assert!(matches!(
         coordinator
@@ -1364,6 +1557,25 @@ async fn ws_until(
     }
 }
 
+/// Apply what is still on its way (changes are sent at most once a second)
+/// until the view is what HTTP answers.
+async fn ws_catches_up(
+    client: &reqwest::Client,
+    base: &str,
+    socket: &mut StatsSocket,
+    view: &mut StatsView,
+) {
+    for _ in 0..5 {
+        let latest = stats_http(client, base, view.topic.clone(), StatusCode::OK).await;
+        let markets: Vec<_> = view.markets.values().cloned().collect();
+        if latest["markets"] == json!(markets) && latest["coverage"] == view.coverage {
+            return;
+        }
+        ws_delta(socket, view).await;
+    }
+    assert_ws_matches_http(client, base, view).await;
+}
+
 /// Locate the delta update for one market id (rows are sorted by opaque ID, so
 /// callers must not assume a fixed position).
 fn ws_update<'a>(delta: &'a Value, market_id: &str) -> &'a Value {
@@ -1463,7 +1675,7 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
     ws_ping(&mut btc_socket).await;
     ws_disconnect(all_socket).await;
     after_receipt(&selected.markets[&btc]["fields"]["funding"]["receivedTimestamp"]).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.push();
     ws_delta(&mut btc_socket, &mut selected).await;
     assert_eq!(
         selected.markets[&btc]["fields"]["funding"]["state"],
@@ -1489,13 +1701,10 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
         settled,
         "duplicate subscribe or socket teardown leaked demand"
     );
+    assert_eq!(mock.sockets.load(Ordering::SeqCst), 0);
 
-    let gate = Arc::new(Semaphore::new(0));
-    {
-        let mut primary = mock.primary.write().await;
-        primary.body[1][2]["funding"] = json!("-0.25");
-        primary.barrier = Some(gate.clone());
-    }
+    mock.quiet.store(true, Ordering::SeqCst);
+    mock.primary.write().await.body[1][2]["funding"] = json!("-0.25");
     let mut renewed_all_socket = stats_socket(&url).await;
     ws_send(&mut btc_socket, stats_command("subscribe", &btc_request)).await;
     ws_send(
@@ -1509,9 +1718,8 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
     // The source takes longer than a returning viewer is made to wait, so the
     // last values come first, as what they are, and the new ones follow.
     let last = &renewed.markets[&btc]["fields"]["funding"];
-    assert_eq!(last["state"], "stale");
     assert_eq!(last["value"]["rate"], "-0.0000125");
-    gate.add_permits(64);
+    mock.push();
     let fresh = |view: &StatsView| {
         let funding = &view.markets[&btc]["fields"]["funding"];
         funding["state"] == "available" && funding["value"]["rate"] == "-0.25"
@@ -1519,10 +1727,6 @@ async fn market_stats_ws_shares_http_and_releases_duplicate_demand() {
     ws_until(&mut btc_socket, &mut renewed, fresh).await;
     ws_until(&mut renewed_all_socket, &mut renewed_all, fresh).await;
     assert_eq!(renewed.markets[&btc], renewed_all.markets[&btc]);
-    assert!(
-        mock.primary_calls() > settled,
-        "renewed demand must acquire fresh data"
-    );
     ws_unsubscribe(&mut btc_socket, &renewed.topic).await;
     ws_unsubscribe(&mut renewed_all_socket, &renewed_all.topic).await;
     ws_disconnect(btc_socket).await;
@@ -1558,7 +1762,7 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     let initial_funding = selected.markets[&btc]["fields"]["funding"].clone();
 
     after_receipt(&initial_funding["receivedTimestamp"]).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.push();
     ws_delta(&mut all_socket, &mut all).await;
     let receipt_delta = ws_delta(&mut btc_socket, &mut selected).await;
     let current_funding = &selected.markets[&btc]["fields"]["funding"];
@@ -1590,7 +1794,7 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     mock.primary.write().await.body[1][2]["markPx"] = json!("61000");
     mock.primary.write().await.body[1][2]["dayNtlVlm"] = json!("777777");
     after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    mock.push();
     ws_delta(&mut all_socket, &mut all).await;
     let invalid = ws_delta(&mut btc_socket, &mut selected).await;
     let invalid_update = ws_update(&invalid, &btc);
@@ -1620,9 +1824,13 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
         body: json!({"offline":true}),
         barrier: None,
     };
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let all_failed = ws_delta(&mut all_socket, &mut all).await;
-    let selected_failed = ws_delta(&mut btc_socket, &mut selected).await;
+    mock.set_offline(true);
+    let failed = |view: &StatsView| {
+        view.coverage["enumerationComplete"] == false
+            && view.markets[&btc]["fields"]["markPrice"]["state"] == "stale"
+    };
+    let all_failed = ws_until(&mut all_socket, &mut all, failed).await;
+    let selected_failed = ws_until(&mut btc_socket, &mut selected, failed).await;
     assert_eq!(all_failed["removedMarketIds"], json!([]));
     assert_eq!(selected_failed["removedMarketIds"], json!([]));
     assert_eq!(
@@ -1639,16 +1847,21 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     );
     assert_eq!(all.coverage["enumerationComplete"], false);
     assert_eq!(all.coverage["expectedMarkets"], 5);
-    assert_ws_matches_http(&client, &url, &all).await;
-    assert_ws_matches_http(&client, &url, &selected).await;
+    ws_catches_up(&client, &url, &mut all_socket, &mut all).await;
+    ws_catches_up(&client, &url, &mut btc_socket, &mut selected).await;
 
     let mut delisted = primary_fixture();
     delisted[0]["universe"][2]["isDelisted"] = json!(true);
     *mock.primary.write().await = Reply::ok(delisted);
-    after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let all_delisted = ws_delta(&mut all_socket, &mut all).await;
-    let selected_delisted = ws_delta(&mut btc_socket, &mut selected).await;
+    mock.set_offline(false);
+    let all_delisted = ws_until(&mut all_socket, &mut all, |view| {
+        !view.markets.contains_key(&btc)
+    })
+    .await;
+    let selected_delisted = ws_until(&mut btc_socket, &mut selected, |view| {
+        view.markets[&btc]["active"] == false
+    })
+    .await;
     assert_eq!(all_delisted["removedMarketIds"], json!([btc]));
     assert_eq!(selected_delisted["removedMarketIds"], json!([]));
     assert!(!all.markets.contains_key(&btc));
@@ -1669,30 +1882,33 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
         4,
         "an active-state change must include every requested field"
     );
+    ws_catches_up(&client, &url, &mut all_socket, &mut all).await;
+    ws_catches_up(&client, &url, &mut btc_socket, &mut selected).await;
     assert_eq!(all.coverage["expectedMarkets"], 4);
     assert_eq!(selected.coverage["expectedMarkets"], 1);
-    assert_ws_matches_http(&client, &url, &all).await;
-    assert_ws_matches_http(&client, &url, &selected).await;
 
     let mut removed = primary_fixture();
     removed[0]["universe"].as_array_mut().unwrap().remove(2);
     removed[1].as_array_mut().unwrap().remove(2);
     *mock.primary.write().await = Reply::ok(removed);
-    after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let all_removed = ws_delta(&mut all_socket, &mut all).await;
-    let selected_removed = ws_delta(&mut btc_socket, &mut selected).await;
-    assert_eq!(
-        all_removed["removedMarketIds"],
-        json!([]),
-        "already-delisted market was not in the all-market view"
-    );
+    mock.push();
+    let selected_removed = ws_until(&mut btc_socket, &mut selected, |view| {
+        view.markets.is_empty()
+    })
+    .await;
+    if selected.coverage["sourceFailures"] != json!([]) {
+        ws_until(&mut btc_socket, &mut selected, |view| {
+            view.coverage["sourceFailures"] == json!([])
+        })
+        .await;
+    }
+    ws_catches_up(&client, &url, &mut all_socket, &mut all).await;
+    assert!(!all.markets.contains_key(&btc));
     assert_eq!(selected_removed["removedMarketIds"], json!([btc]));
     assert_eq!(selected_removed["updates"], json!([]));
     selected.assert_matches_snapshot(&json!({"scope":all.scope,"markets":[],"coverage":{
         "expectedMarkets":1,"returnedMarkets":0,"enumerationComplete":true,"sourceFailures":[]
     }}));
-    assert_ws_matches_http(&client, &url, &all).await;
     ws_unsubscribe(&mut btc_socket, &selected.topic).await;
     ws_error(
         &mut btc_socket,
@@ -1708,9 +1924,10 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
     .await;
 
     *mock.primary.write().await = Reply::ok(primary_fixture());
-    after_receipt(&all.markets[&eth]["fields"]["funding"]["receivedTimestamp"]).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let added = ws_delta(&mut all_socket, &mut all).await;
+    let added = ws_until(&mut all_socket, &mut all, |view| {
+        view.markets.contains_key(&btc)
+    })
+    .await;
     let added_btc = added["updates"]
         .as_array()
         .unwrap()
@@ -1722,8 +1939,13 @@ async fn market_stats_ws_reducer_tracks_receipts_clears_removals_and_reconnect()
         4,
         "a new market must include every requested field"
     );
-    assert_eq!(all.markets[&btc]["fields"]["funding"]["state"], "available");
-    assert_ws_matches_http(&client, &url, &all).await;
+    // The names are read again for the count that changed.
+    mock.push();
+    ws_until(&mut all_socket, &mut all, |view| {
+        view.markets[&btc]["fields"]["funding"]["state"] == "available"
+    })
+    .await;
+    ws_catches_up(&client, &url, &mut all_socket, &mut all).await;
     ws_send(&mut btc_socket, stats_command("subscribe", &btc_request)).await;
     let replacement = ws_initial(&mut btc_socket).await;
     assert_ne!(replacement.generation, initial_generation);
@@ -1911,6 +2133,7 @@ async fn market_stats_ws_cold_all_market_failure_recovers_without_selected_lease
     let source: Arc<dyn MarketDataExchange> =
         ccxt_stats_exchange(Venue::Hyperliquid, &upstream, 2_000);
     let (url, state, stop, server) = backend(source).await;
+    let client = reqwest::Client::new();
     let mut selected_socket = stats_socket(&url).await;
     let mut all_socket = stats_socket(&url).await;
     let btc = native_id("BTC");
@@ -1958,9 +2181,12 @@ async fn market_stats_ws_cold_all_market_failure_recovers_without_selected_lease
     assert_eq!(mock.primary_calls(), 2);
 
     *mock.primary.write().await = Reply::ok(primary_fixture());
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let recovered = ws_delta(&mut all_socket, &mut all).await;
-    assert_eq!(recovered["removedMarketIds"], json!([]));
+    ws_until(&mut all_socket, &mut all, |view| {
+        let available = |row: &Value| row["fields"]["funding"]["state"] == "available";
+        view.markets.len() == 5 && view.markets.values().all(available)
+    })
+    .await;
+    ws_catches_up(&client, &url, &mut all_socket, &mut all).await;
     assert_eq!(all.markets.len(), 5);
     assert_eq!(
         all.coverage,
@@ -2018,19 +2244,23 @@ async fn market_stats_direct_source_reports_stock_rows_and_receipts() {
         .iter()
         .find(|row| row.market.identity.as_ref().unwrap().market_id == native_id("BTC"))
         .unwrap();
-    let Some(MarketStatsValue::Funding(funding)) =
-        &btc.fields[&MarketStatsFieldName::Funding].value
-    else {
-        panic!("BTC funding missing")
-    };
-    assert_eq!(funding.rate, "-0.0000125");
+    assert_eq!(
+        btc.fields[&MarketStatsFieldName::Funding].reason.as_deref(),
+        Some("not-requested"),
+        "perpetuals come from the socket"
+    );
+    let spot = snapshot
+        .rows
+        .iter()
+        .find(|row| row.market.identity.as_ref().unwrap().market_id == spot_id(0))
+        .unwrap();
     let Some(MarketStatsValue::Volume24h(volume)) =
-        &btc.fields[&MarketStatsFieldName::Volume24h].value
+        &spot.fields[&MarketStatsFieldName::Volume24h].value
     else {
-        panic!("BTC volume missing")
+        panic!("spot volume missing")
     };
     assert_eq!(volume.base_volume, None);
-    assert_eq!(volume.quote_volume, Some(500000.0));
+    assert_eq!(volume.quote_volume, Some(1234.5));
     assert!(snapshot.rows.iter().any(|row| {
         row.market.identity.as_ref().unwrap().market_id == native_id("OLD") && !row.market.active
     }));

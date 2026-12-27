@@ -164,6 +164,7 @@ fn row(exchange: &str, market: &str, now: i64) -> RoundRow {
             base: market.into(),
             quote: "USDC".into(),
             settle: Some("USDC".into()),
+            asset_class: None,
         },
         oi_sides: Sides::One,
         open_interest: None,

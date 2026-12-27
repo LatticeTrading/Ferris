@@ -7,6 +7,7 @@ use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, ExchangeDataCapabilities,
     FetchMarketStatsParams, FetchMarketsParams, FetchOhlcvParams, FetchOrderBookParams,
     FetchTickersParams, FetchTradesParams, MarketCatalog, MarketStatsCapabilities,
+    MarketStatsTopic,
 };
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ExchangeError {
@@ -49,6 +50,12 @@ pub trait MarketStatsSource: Send + Sync {
 
     fn acquisition_params(&self, params: &Value) -> Value {
         params.clone()
+    }
+
+    /// Key and params of the source that serves `topic`; topics with the same
+    /// one share it.
+    fn acquisition(&self, topic: &MarketStatsTopic) -> Value {
+        self.acquisition_params(&topic.params)
     }
 
     fn catalog_source(&self) -> &'static str {
