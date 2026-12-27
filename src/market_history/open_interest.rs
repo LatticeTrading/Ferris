@@ -19,7 +19,7 @@ use crate::{
     exchanges::open_interest::number,
     recorder::{
         read::{In, Span},
-        Field, Recorder, Unit, DAY, HOUR, MINUTE,
+        six_digits, Field, Recorder, Unit, DAY, HOUR, MINUTE,
     },
 };
 
@@ -360,8 +360,8 @@ pub(super) async fn recorded(
         .map(|point| Row {
             time: point.time,
             values: match is_dollars {
-                true => values(None, Some(point.value)),
-                false => values(Some(point.value), None),
+                true => values(None, Some(six_digits(point.value))),
+                false => values(Some(six_digits(point.value)), None),
             },
         })
         .collect())

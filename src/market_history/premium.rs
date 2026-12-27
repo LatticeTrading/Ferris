@@ -22,7 +22,7 @@ use crate::{
     exchanges::open_interest::number,
     recorder::{
         read::{In, Span},
-        Field, Recorder, DAY, HOUR, MINUTE,
+        six_digits, Field, Recorder, DAY, HOUR, MINUTE,
     },
 };
 
@@ -47,7 +47,10 @@ pub(super) fn offer(exchange: &str) -> Result<Offer, String> {
         // 2018-11-14
         "bybit" => candles(1_542_153_600_000),
         // 2021-08-27
-        "aster" => candles(1_630_022_400_000),
+        "aster" => Offer {
+            recorded: true,
+            ..candles(1_630_022_400_000)
+        },
         // 2024-07-26
         "extended" => candles(1_721_952_000_000),
         // 2023-05-12
@@ -176,10 +179,14 @@ fn binance<'a>(upstream: &'a Upstream, market: &'a Market, window: Window) -> Ro
     .boxed()
 }
 
+/// Without the running candle: Aster serves copies of its answers, and the
+/// closes of the two were up to a minute apart (6 bp, 2026-12-27).
 fn aster<'a>(upstream: &'a Upstream, market: &'a Market, window: Window) -> Rows<'a> {
     async move {
         let base = format!("{}/fapi/v1", upstream.aster_url);
-        klines(upstream, &upstream.aster_candles, &base, market, window).await
+        let mut rows = klines(upstream, &upstream.aster_candles, &base, market, window).await?;
+        rows.retain(|row| row.time + window.step <= window.now);
+        Ok(rows)
     }
     .boxed()
 }
@@ -274,7 +281,9 @@ pub(super) async fn recorded(
             .history(&market.id, field, In::Stored, span)
             .await?;
         let points = history.map(|history| history.points).unwrap_or_default();
-        let points = points.iter().map(|point| (point.time, point.value));
+        let points = points
+            .iter()
+            .map(|point| (point.time, six_digits(point.value)));
         Ok::<_, HistoryError>(points.collect::<Closes>())
     };
     let (mark, index) = try_join(closes(Field::Mark), closes(Field::Index)).await?;

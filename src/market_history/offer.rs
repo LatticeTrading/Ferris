@@ -143,7 +143,7 @@ pub(super) fn of(
         let name = about(exchange).0;
         return Err(format!("{name} is switched off on this server"));
     }
-    match metric {
+    let mut offer = match metric {
         OpenInterest => open_interest::offer(exchange),
         LongShortAccounts | LongShortTopAccounts | LongShortTopPositions => {
             long_short::offer(metric, exchange)
@@ -152,7 +152,12 @@ pub(super) fn of(
         Liquidations => liquidations::offer(exchange),
         Funding => funding::offer(exchange),
         Premium => premium::offer(exchange),
+    }?;
+    if !matches!(exchange, "binance" | "bybit" | "kucoin") && offer.products == CONTRACTS {
+        // The others list no dated futures.
+        offer.products = PERPS;
     }
+    Ok(offer)
 }
 
 /// Why a product has no such figure.

@@ -20,7 +20,7 @@ use crate::{
     models::{FetchMarketStatsRequest, MarketStatsFieldName, MarketStatsValue},
     recorder::{
         read::{In, Span},
-        Field, DAY, HOUR, MINUTE,
+        six_digits, Field, DAY, HOUR, MINUTE,
     },
 };
 
@@ -69,7 +69,7 @@ pub(super) fn offer(exchange: &str) -> Result<Offer, String> {
 }
 
 /// Rows of the exchange's own hold the rate in percent at its settlement.
-fn feed(market: &Market) -> Option<Feed> {
+pub(super) fn feed(market: &Market) -> Option<Feed> {
     let feed = |page, fetch| Feed {
         name: "funding",
         // The shortest time between two settlements anywhere.
@@ -398,7 +398,11 @@ fn phoenix<'a>(upstream: &'a Upstream, market: &'a Market, window: Window) -> Ro
 
 /// Rates that were current in 5-minute buckets, as what was settled at the end
 /// of each period.
-fn at_settlements(rates: &BTreeMap<i64, f64>, every: i64, now: i64) -> BTreeMap<i64, f64> {
+pub(super) fn at_settlements(
+    rates: &BTreeMap<i64, f64>,
+    every: i64,
+    now: i64,
+) -> BTreeMap<i64, f64> {
     let mut settled = BTreeMap::new();
     for (time, rate) in rates {
         let settlement = floor(*time, every) + every;
@@ -518,9 +522,6 @@ impl MarketHistory {
         wanted: &Wanted,
     ) -> Result<Series, HistoryError> {
         let recorder = &self.inner.recorder;
-        if !recorder.is_on() {
-            return Err(HistoryError::RecorderOff);
-        }
         let every = self.settles_every(market).await?;
         // The first settlement at or after `until`.
         let end = floor(wanted.until - 1, every) + every;
@@ -540,7 +541,10 @@ impl MarketHistory {
             .filter(|point| (point.time + NEAR).rem_euclid(every) == 0)
             .map(|point| Point {
                 time: point.time + NEAR,
-                values: values(tidy(point.value * every as f64 / YEAR as f64), Some(every)),
+                values: values(
+                    tidy(six_digits(point.value) * every as f64 / YEAR as f64),
+                    Some(every),
+                ),
                 by: By::Recorder,
             })
             .filter(|point| point.time < wanted.until)

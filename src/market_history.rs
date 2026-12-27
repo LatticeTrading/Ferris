@@ -294,6 +294,9 @@ impl MarketHistory {
                 product,
             )));
         }
+        if offer.own.is_none() && !self.inner.recorder.is_on() {
+            return Err(HistoryError::RecorderOff);
+        }
         let market = self.market(&exchange, &query.market_id).await?;
         let wanted = join::Wanted {
             metric: query.metric,
@@ -465,3 +468,6 @@ pub fn router(history: MarketHistory) -> Router {
         .route("/v1/market-history", get(get_history))
         .with_state(history)
 }
+
+#[cfg(test)]
+mod tests;
