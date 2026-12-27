@@ -44,7 +44,9 @@ pub enum In {
     Dollars,
 }
 
-/// The last value of a bucket. A bucket without one is left out.
+/// The last value of a bucket. A bucket without one is left out. What an
+/// exchange published of the time before recording are values at full marks:
+/// one at 13:00 says how the bucket before ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     /// Start of the bucket, ms.
@@ -542,15 +544,21 @@ pub(super) fn thinned(
         return Ok(points);
     }
     let step = span.step.max(MINUTE);
-    let days = day_of(span.from)..=day_of(span.until - 1);
+    // A round's value was seen within its minute. All that is older than the
+    // first round was fetched, and each such value is of the moment itself.
+    // Minutes are answered as they are stored.
+    let ends_bucket = |time: i64| step > MINUTE && time < market.first_seen;
+    let last = span.until - i64::from(!ends_bucket(span.until));
+    let days = day_of(span.from)..=day_of(last);
     let mut take = |day: i64, values: &block::Values| {
         for (time, value) in (day * DAY..).step_by(MINUTE as usize).zip(values) {
-            if !value.is_nan() && time >= span.from && time < span.until {
+            let moment = time - i64::from(ends_bucket(time));
+            if !value.is_nan() && (span.from..span.until).contains(&moment) {
                 let value = match field {
                     Field::OpenInterest => market.one_side(*value, time),
                     _ => *value,
                 };
-                points.insert(time.div_euclid(step) * step, value.into());
+                points.insert(moment.div_euclid(step) * step, value.into());
             }
         }
     };

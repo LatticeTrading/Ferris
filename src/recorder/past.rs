@@ -17,6 +17,7 @@ use std::{
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde_json::Value;
 use tokio::{
+    sync::watch,
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS past_gap (
 /// The running job. [`Past::stop`] it before the recorder.
 pub struct Past {
     tasks: Vec<JoinHandle<()>>,
+    idle: HashMap<&'static str, watch::Receiver<bool>>,
 }
 
 impl Past {
@@ -73,6 +75,7 @@ impl Past {
     /// before the rounds start, so that the gap before them is seen.
     pub fn start(recorder: &Recorder, registry: &ExchangeRegistry, config: &Config) -> Self {
         let mut tasks = Vec::new();
+        let mut idle = HashMap::new();
         if recorder.runs(Job::Past) {
             for source in sources::all(config) {
                 if crate::sources::is_off(source.id) {
@@ -83,12 +86,22 @@ impl Past {
                 };
                 let fetcher = Fetcher::new(recorder.clone(), source);
                 match fetcher.and_then(|fetcher| Ok((fetcher.newest()?, fetcher))) {
-                    Ok((seen, fetcher)) => tasks.push(tokio::spawn(fetcher.run(exchange, seen))),
+                    Ok((seen, fetcher)) => {
+                        idle.insert(fetcher.source.id, fetcher.idle.subscribe());
+                        tasks.push(tokio::spawn(fetcher.run(exchange, seen)));
+                    }
                     Err(error) => tracing::error!(%error, "an exchange's past is not fetched"),
                 }
             }
         }
-        Self { tasks }
+        Self { tasks, idle }
+    }
+
+    /// Whether there is nothing to fetch from an exchange at the moment, for
+    /// other work within the same limit. `None` if its past is not fetched
+    /// here.
+    pub fn idle(&self, exchange: &str) -> Option<watch::Receiver<bool>> {
+        self.idle.get(exchange).cloned()
     }
 
     pub async fn stop(self) {
@@ -133,6 +146,8 @@ struct Fetcher {
     store: Store,
     source: Source,
     http: Http,
+    /// False until the first look at what there is to do.
+    idle: watch::Sender<bool>,
 }
 
 impl Fetcher {
@@ -145,6 +160,7 @@ impl Fetcher {
             store,
             source,
             http,
+            idle: watch::Sender::new(false),
         })
     }
 
@@ -271,6 +287,7 @@ impl Fetcher {
                 });
             }
             let is_idle = queue.is_empty() && flights.is_empty();
+            self.idle.send_replace(is_idle);
             if busy && is_idle {
                 busy = false;
                 tracing::info!(

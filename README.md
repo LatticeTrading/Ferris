@@ -1939,17 +1939,17 @@ Errors: `404 SERIES_NOT_FOUND`, also for a series that has never been anything b
 
 ### Options
 
-Options of [Deribit](https://docs.deribit.com/), [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers) and [Binance](https://developers.binance.com/docs/derivatives/option/market-data) in one shape, over their public HTTP APIs without a key. Nothing is asked before somebody looks. A chain is then kept for 30 seconds, Binance's open interest for 5 minutes, the lists and volatility for an hour. While a venue fails, the last chain is served with `stale: true` for up to 10 minutes, a list or volatility for up to 48 hours. A venue that answers 429 or 418 is not asked for anything here until the time it names, or a minute, has passed.
+Options of [Deribit](https://docs.deribit.com/), [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers) and [Binance](https://developers.binance.com/docs/derivatives/option/market-data) in one shape, over their public HTTP APIs without a key. Nothing is asked before somebody looks. A chain is then kept for 30 seconds, Binance's open interest for 5 minutes, the lists and volatility for an hour. While a venue fails, the last chain is served with `stale: true` for up to 10 minutes, a list or volatility for up to 48 hours. A venue that answers 429 or 418 is not asked for anything here until the time it names, or a minute, has passed; after a 403, Bybit's ban of the address, for at least 10 minutes. No answer waits longer than 5 seconds for a venue's list, or for Binance's index or open interest: it has the last one then, or `null`, and the reading goes on for the next request.
 
 The same on every venue: volatility in percent (58.44), prices in dollars per coin (USDT and USDC count as dollars, `quote` says which), open interest and volume in coins, greeks per coin with gamma for $1, vega for a point of volatility and theta for a day. What a venue does not say, and a quote nobody makes, is `null`.
 
 - **Deribit** sends no greeks and no volatility of bid and ask. Both are computed with Black-76 on its mark volatility and forward, rate 0, a year of 365 days. Its open interest is 8 hours old by its own documentation. `BTC` settles in coins, `BTC_USDC` is a chain of its own.
 - **Bybit** also has options on stocks. They expire when New York closes, the others at 08:00 UTC.
-- **Binance** quotes a contract, which can be 100 XRP or 1,000 DOGE; prices and volume are converted. It has no forward, so that is the median over the five strikes nearest the index of what call and put say.
+- **Binance** quotes a contract, which can be 100 XRP or 1,000 DOGE; prices and volume are converted. Its volume is that of the 24 hours before a contract's last trade: with no trade for 24 hours it is 0 here, and `null` where it reaches back further than 24 hours from now. It has no forward, so that is the median over the five strikes nearest the index of what call and put say.
 
 #### `GET /v1/options`
 
-What each venue has options on. `underlyings` is `null` for a venue whose list could not be read; the others still answer.
+What each venue has options on. `underlyings` is `null` for a venue whose list could not be read, or not within 5 seconds; the others still answer.
 
 #### `GET /v1/options/{venue}/{underlying}`
 
@@ -1995,6 +1995,8 @@ curl 'http://127.0.0.1:8787/v1/options/deribit/BTC?contracts=false'
 - `atmIv` is the volatility at the forward, `call25Iv` and `put25Iv` that of the options with a delta of 0.25 and -0.25, each on a line between the nearest strikes, from options out of the money. `null` where the strikes don't reach. `riskReversal25` is call minus put, `butterfly25` their mean minus `atmIv`, `range1Sd` one standard deviation around the forward.
 - `maxPain` is the listed strike at which all open options of the expiry together pay the least, the lowest if several do; `null` if nothing is open.
 - `contracts` are arrays in the order of `columns`, sorted by expiry, strike, then calls before puts. `bidIv` and `askIv` are `null` where no volatility gives the price, as below what exercising would pay.
+- `volume24h` of an expiry is `null` when that of one of its contracts is not known.
+- `stale` is also true when only Binance's index is an old one.
 - `openInterestAt` is `null` when the open interest could not be read, and so are the figures made from it.
 
 #### `GET /v1/volatility/{coin}`
@@ -2048,7 +2050,7 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | Parameter | Meaning |
 |---|---|
 | `exchange`, `marketId` | As `fetchMarkets` gives them. |
-| `metric` | `funding`, `openInterest`, `premium`, `liquidations`. `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions` and `marginPositions` are known names that answer `501` so far. |
+| `metric` | `funding`, `openInterest`, `premium`, `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions`, `marginPositions`, `liquidations`. |
 | `interval` | `5m`, `15m`, `1h`, `4h` or `1d`. Required, except for `funding`, which refuses it. |
 | `until` | ms, exclusive. Default: now. |
 | `limit` | 1 to 1,500, default 500. |
@@ -2077,6 +2079,8 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | `funding` | `ratePercent`, `intervalMs`, `annualizedPercent` | What was settled at that time, percent of the position, positive when longs pay. The interval is the time since the settlement before, `null` for the first one; the rate a year is simple. |
 | `openInterest` | `amount`, `value` | One side, in the base, and in the quote. An exchange that gives only one of them leaves the other `null`. |
 | `premium` | `premiumPercent` | `method` says over what: `mark` is the mark price over the index, as in the statistics; `markOverSpot` the mark over the spot price (Bitfinex, Phoenix); `impact` the price of a larger order over the oracle's, averaged over the hour (Hyperliquid). |
+| `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions` | `longPercent` | The share that is long; short is 100 less it. Of all accounts, of the exchange's top accounts, and of the positions of those. |
+| `marginPositions` | `long`, `short` | Open on margin in a spot pair, in the base. |
 | `liquidations` | `long`, `short`, `total`, `count` | What was closed by force in the bucket, in the quote: longs, shorts, both. Read from what [`GET /v1/liquidations`](#get-v1liquidations) stores: Binance USD-M and Bybit since the recorder's first day, Bitfinex since 2019-07-28, Nado since 2025-11-17 (at `5m` and `15m` since the recorder's first day). A bucket without liquidations is 0. One in which the recorder was not reading is `null`, or has what was seen in the rest of it and makes `partial` true. `partial` is always true for Binance, which leaves some out. `long`, `short` and `count` are `null` on Nado. |
 
 | Exchange | Funding since | Open interest | Premium |
@@ -2095,9 +2099,15 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | TxFlow | the recorder | the recorder | the recorder |
 | Variational | the recorder | the recorder | none |
 
-A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
+| Exchange | Long/short ratios | Margin positions |
+|---|---|---|
+| Binance | all three: 30 days, then what the recorder's job `ratios` kept. COIN-M counts all contracts of a pair together | none |
+| Bybit | all accounts, since 2020-08-04; none for its contracts in USDC | none |
+| Bitfinex | none | spot pairs: `1h` and longer since 2021-02-22, `5m` and `15m` since 2016-11-06, 20 days a request |
 
-A page whose last bucket has ended is kept for 24 hours, the newest one until its next bucket, 60 seconds at least; at most 2,000 pages in all. Each exchange gets at most a fifth of its published limit from this route. Binance's `/futures/data` shares the budget of the recorder, and Hyperliquid's requests are refused only while all of `HYPERLIQUID_WEIGHT` is spent. A refusal by Ferris's own limits is not kept: the next request tries again.
+The others publish neither and answer `501`. A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Those of Variational and TxFlow are read from the table the job `funding` of the [recorder](#recorder) fills, each with the interval the market had then; without that job they are empty and `stale`. Variational's swaps (`…-SWAP`) answer `501`: they pay at 17:00 New York time from Monday to Friday, and Ferris stores no payments of them. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
+
+A page whose last bucket has ended is kept for 24 hours, the newest one until its next bucket, 60 seconds at least, and only 60 seconds if it holds the running bucket; at most 2,000 pages in all. Each exchange gets at most a fifth of its published limit from this route. Binance's `/futures/data` shares the budget of the recorder, and Hyperliquid's requests are refused only while all of `HYPERLIQUID_WEIGHT` is spent. A refusal by Ferris's own limits is not kept: the next request tries again.
 
 Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVALID_EXCHANGE`, `501 UNSUPPORTED_FEATURE` with one sentence when neither the exchange nor the recorder will have it (also for an exchange named in `SOURCES_OFF`), `502 UPSTREAM_REQUEST_FAILED` and `UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, and `503 RECORDER_OFF` where only the recorder has it.
 
@@ -2121,6 +2131,7 @@ What every perpetual of an exchange paid, read from the table the job `funding` 
 - `paid…Percent` is the sum of the settled rates of the 7, 30 and 90 days up to the last settlement, in percent of the position. It is `null` when the market has less than the window, when settlements are missing in it, and when the last one is overdue.
 - `percentile90d` is the share of the last 90 days' settlements at or below the last one, each restated per year first, because intervals change. `null` with less than 14 days.
 - `by` is `venue` where the exchange publishes what was settled. Hyperliquid and Lighter settle every hour and are asked once a day: the hours since then are the rate the recorder saw just before each full hour, until the exchange's own take their place. `by` is `recorder` for Bitfinex, Nado, Variational and TxFlow, whose settlements are all such rates.
+- `note` says what is left out, or is `null`: Variational's swaps pay by a calendar, and their rows are `null`.
 - `since` is the oldest settlement held of any market: for `recorder`, the first one after recording began. `complete` is false until every market's 90 days have been fetched. `fetchedAt` is when the exchange, or the recorder, was last read. `stale` is true when every market's last settlement is overdue.
 
 #### `GET /v1/funding-grid/{exchange}`
@@ -2191,11 +2202,13 @@ A day's file also holds what other modules keep of that day and cannot fetch aga
 | Nado | since 17 November 2025, 5 min | index price | 60, for 4 markets each |
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
-Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+Each value stands at the time it was true. When a longer interval than a minute is read, one from before recording is the end of the bucket before its mark, as it is in the exchange's own history. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+
+**Binance's long/short ratios** (job `ratios`). Binance drops them after 30 days, so each of the three series of every contract is fetched once a day, at 5 minutes, into the table `long_short`. The first start takes the 30 days there are: about 45,000 requests at 40 a minute, 19 hours, the oldest days of all markets first. It waits while the job `past` fetches from Binance, because both have the same limit. What an answer lacks is asked for once more a day later. A server that was down for less than 30 days misses nothing.
 
 **Daily closes** (job `closes`). 1,000 daily closes of every dollar perpetual of a coin on Binance USD-M, Bybit and Hyperliquid itself, for the series `market.breadth-…`; and for each exchange somebody asked `GET /v1/correlations` about in the last 7 days, 366 of its 150 most traded perpetuals, which go first. All fetched through `fetchOHLCV`: once, and from then on the new day at 00:10 UTC. New listings are looked for every hour. One request at a time and at most 5 a second: Binance 96 a minute for 1,000 closes each (a fifth of its limit, about 9 minutes for all), Bitfinex 6 a minute, Lighter 12, Nado and Phoenix 24, TxFlow 60, Apex 120, Extended 200. Hyperliquid's come out of what its weight leaves for one-time loads, about 19 minutes for 150 markets of 366 closes and 90 for all of 1,000. The backups leave them out.
 
-**Settled funding** (job `funding`). Nine exchanges publish what perpetuals paid. A task for each fetches 90 days of every one, the most traded first and the last weeks of all before anything older, and then each settlement a few minutes after it, Hyperliquid's and Lighter's once a day. Binance USD-M and Aster answer for all markets at once. The requests share the budgets of `/v1/market-history` and go after its users', Hyperliquid's first fill within 240 weight a minute: it takes about 6 hours for 391 markets, the others up to two. A restart goes on where it stopped. A few minutes after every full hour the job also notes the rate the rounds saw in the ten minutes before, for Hyperliquid, Lighter, Bitfinex, Nado, Variational and TxFlow.
+**Settled funding** (job `funding`). Nine exchanges publish what perpetuals paid. A task for each fetches 90 days of every one, the most traded first and the last weeks of all before anything older, and then each settlement a few minutes after it, Hyperliquid's and Lighter's once a day. Binance USD-M and Aster answer for all markets at once. The requests share the budgets of `/v1/market-history` and go after its users', Hyperliquid's first fill within 240 weight a minute: it takes about 6 hours for 391 markets, the others up to two. A restart goes on where it stopped. A few minutes after every full hour the job also notes the rate the rounds saw in the ten minutes before, for Hyperliquid, Lighter, Bitfinex, Nado, Variational and TxFlow. How often markets of the last two settle changes, so they are asked five minutes before the hour. A settlement whose interval was not known within the hour before it, nor the same before and after it, is left out.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 

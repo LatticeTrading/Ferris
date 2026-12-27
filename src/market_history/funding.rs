@@ -17,7 +17,6 @@ use super::{
 };
 use crate::{
     exchanges::open_interest::signed,
-    models::{FetchMarketStatsRequest, MarketStatsFieldName, MarketStatsValue},
     recorder::{
         read::{In, Span},
         six_digits, Field, DAY, HOUR, MINUTE,
@@ -29,6 +28,14 @@ pub(super) const YEAR: i64 = 365 * DAY;
 pub(super) const BITFINEX_EVERY: i64 = 8 * HOUR;
 /// A recorded rate this long before a settlement still counts as the one at it.
 pub(super) const NEAR: i64 = 10 * MINUTE;
+
+/// Why Variational's swaps are left out.
+pub(super) const CALENDAR: &str = "Variational's swaps pay at 17:00 New York time from Monday to Friday and it publishes no past of that: Ferris stores no payments of them";
+
+/// Whether a market pays by a calendar, and not every so many hours.
+pub(super) fn has_calendar(exchange: &str, native_id: &str) -> bool {
+    exchange == "variational" && native_id.ends_with("-SWAP")
+}
 
 pub(super) fn offer(exchange: &str) -> Result<Offer, String> {
     let own = |since| Offer {
@@ -76,6 +83,7 @@ pub(super) fn feed(market: &Market) -> Option<Feed> {
         step: HOUR,
         page,
         late: 0,
+        runs: false,
         fetch,
         read: |values| *values,
     };
@@ -474,7 +482,7 @@ fn with_intervals(rates: BTreeMap<i64, f64>, by: By) -> Vec<Point> {
         .collect()
 }
 
-fn values(rate: f64, interval: Option<i64>) -> Values {
+pub(super) fn values(rate: f64, interval: Option<i64>) -> Values {
     [
         Some(rate),
         interval.map(|interval| interval as f64),
@@ -491,7 +499,15 @@ impl MarketHistory {
         wanted: &Wanted,
     ) -> Result<Series, HistoryError> {
         let (Some(own), Some(feed)) = (&offer.own, feed(market)) else {
-            return self.sampled(market, offer, wanted).await;
+            if has_calendar(&market.exchange, &market.native_id) {
+                return Err(HistoryError::Unsupported(CALENDAR.into()));
+            }
+            return match market.exchange.as_str() {
+                "nado" => self.sampled(market, offer, wanted).await,
+                // Their intervals change: each settlement was stored with the
+                // one it had.
+                _ => self.stored(market, wanted).await,
+            };
         };
         let begins = own.since.at(wanted.now).max(market.listed_at.unwrap_or(0));
         let mut series = Series {
@@ -555,7 +571,7 @@ impl MarketHistory {
         Ok(series)
     }
 
-    /// From what the recorder saw just before each settlement.
+    /// From what the recorder saw just before each full hour, when Nado settles.
     async fn sampled(
         &self,
         market: &Arc<Market>,
@@ -563,10 +579,9 @@ impl MarketHistory {
         wanted: &Wanted,
     ) -> Result<Series, HistoryError> {
         let recorder = &self.inner.recorder;
-        let every = self.settles_every(market).await?;
         // The first settlement at or after `until`.
-        let end = floor(wanted.until - 1, every) + every;
-        let from = end - wanted.limit as i64 * every;
+        let end = floor(wanted.until - 1, HOUR) + HOUR;
+        let from = end - wanted.limit as i64 * HOUR;
         let span = Span {
             from: from - NEAR,
             until: end - NEAR,
@@ -579,12 +594,12 @@ impl MarketHistory {
         let points = history.map(|history| history.points).unwrap_or_default();
         let points: Vec<_> = points
             .iter()
-            .filter(|point| (point.time + NEAR).rem_euclid(every) == 0)
+            .filter(|point| (point.time + NEAR).rem_euclid(HOUR) == 0)
             .map(|point| Point {
                 time: point.time + NEAR,
                 values: values(
-                    tidy(six_digits(point.value) * every as f64 / YEAR as f64),
-                    Some(every),
+                    tidy(six_digits(point.value) * HOUR as f64 / YEAR as f64),
+                    Some(HOUR),
                 ),
                 by: By::Recorder,
             })
@@ -597,38 +612,6 @@ impl MarketHistory {
             fetched_at: wanted.now,
             stale: end > wanted.now && recorder.is_behind(wanted.now),
             partial: false,
-        })
-    }
-
-    /// Between two settlements at present, ms, from the statistics.
-    async fn settles_every(&self, market: &Market) -> Result<i64, HistoryError> {
-        if market.exchange == "nado" {
-            return Ok(HOUR);
-        }
-        let request = FetchMarketStatsRequest {
-            exchange: market.exchange.clone(),
-            market_ids: Some(vec![market.id.clone()]),
-            fields: Some(vec![MarketStatsFieldName::Funding]),
-            params: Value::Null,
-        };
-        let snapshot = self.inner.statistics.snapshot(request).await;
-        let snapshot =
-            snapshot.map_err(|error| HistoryError::UpstreamRequest(error.to_string()))?;
-        let field = snapshot
-            .markets
-            .first()
-            .and_then(|row| row.fields.get(&MarketStatsFieldName::Funding));
-        match field.and_then(|field| field.value.as_ref()) {
-            Some(MarketStatsValue::Funding(funding)) => funding.payment_interval_ms,
-            _ => None,
-        }
-        .map(|every| every as i64)
-        .filter(|every| (NEAR..=DAY).contains(every))
-        .ok_or_else(|| {
-            HistoryError::UpstreamData(format!(
-                "{} did not say how often this market settles",
-                about(&market.exchange).0
-            ))
         })
     }
 }

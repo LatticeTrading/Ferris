@@ -14,7 +14,7 @@ use super::{
     chain::{Chain, Contract, Underlying, YEAR_MS},
     math,
     upstream::{Loose, Slot, Slots, Upstream},
-    Answer, OptionsConfig, OptionsError, Venue,
+    Answer, OptionsConfig, OptionsError, Venue, LIST_MAX_STALE,
 };
 use crate::{
     coins,
@@ -215,7 +215,7 @@ impl Deribit {
 
     pub async fn underlyings(self: &Arc<Self>) -> Result<Snapshot<Vec<Underlying>>, OptionsError> {
         let policy = self.config.list_policy("Deribit's list of options");
-        proxy_cache::read(&self.list, &self.lists, policy, "list", || {
+        let read = proxy_cache::read(&self.list, &self.lists, policy, "list", || {
             let deribit = self.clone();
             async move {
                 let chains = deribit.currency(USDC).await?;
@@ -224,8 +224,8 @@ impl Deribit {
                 let ids = COIN_SETTLED.into_iter().chain(dollars);
                 Ok(ids.map(underlying).collect())
             }
-        })
-        .await
+        });
+        self.upstream.soon(&self.list, LIST_MAX_STALE, read).await
     }
 
     /// `None` if Deribit has no such chain.

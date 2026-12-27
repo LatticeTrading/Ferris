@@ -6,7 +6,7 @@
 //!
 //! - prices are for a contract, greeks for a coin;
 //! - volume counts contracts, open interest coins;
-//! - a contract nobody traded today keeps the volume of its last day.
+//! - volume is that of the 24 hours before the last trade, not before now.
 //!
 //! There is no forward, so it is read from calls and puts of the same strike.
 
@@ -19,7 +19,7 @@ use super::{
     chain::{Chain, Contract, Underlying, YEAR_MS},
     math::{self, Greeks},
     upstream::{Known, Loose, Slot, Slots, Upstream},
-    Answer, OptionsConfig, OptionsError, Venue,
+    Answer, OptionsConfig, OptionsError, Venue, CHAIN_MAX_STALE, LIST_MAX_STALE,
 };
 use crate::{
     coins,
@@ -164,6 +164,8 @@ pub(super) struct Ticker {
     ask_price: Loose,
     /// Of the 24 hours before the last trade.
     volume: Loose,
+    /// The first trade it counts.
+    open_time: Loose,
     /// The last trade. Missing if there never was one.
     close_time: Loose,
 }
@@ -210,9 +212,13 @@ pub(super) fn quotes(
         let bid = ticker.and_then(|ticker| dollars(ticker.bid_price));
         let ask = ticker.and_then(|ticker| dollars(ticker.ask_price));
         let volume = ticker.and_then(|ticker| {
+            let is_of_today = |time: Option<u64>| time.is_some_and(|time| time + DAY_MS > now);
+            if !is_of_today(ticker.close_time.time()) {
+                return Some(0.0);
+            }
+            // How much of it is older than a day, nobody says.
             let volume = ticker.volume.0? * listed.unit;
-            let traded = ticker.close_time.time().unwrap_or(0);
-            Some(if traded + DAY_MS > now { volume } else { 0.0 })
+            is_of_today(ticker.open_time.time()).then_some(volume)
         });
         let contract = Contract {
             id: mark.symbol.clone(),
@@ -356,6 +362,9 @@ pub(super) struct Binance {
     market: Arc<Slot<Market>>,
     coins: Slots<Coin>,
     downloads: Downloads,
+    /// Apart, so that no quote waits for a place while one of these hangs.
+    indexes: Downloads,
+    open_interests: Downloads,
 }
 
 impl Binance {
@@ -368,6 +377,8 @@ impl Binance {
             market: Arc::default(),
             coins: Slots::default(),
             downloads: Downloads::new(4, config.request_timeout),
+            indexes: Downloads::new(4, config.request_timeout),
+            open_interests: Downloads::new(4, config.request_timeout),
         })
     }
 
@@ -382,11 +393,11 @@ impl Binance {
 
     pub async fn underlyings(self: &Arc<Self>) -> Result<Snapshot<Vec<Underlying>>, OptionsError> {
         let policy = self.config.list_policy("Binance's list of options");
-        proxy_cache::read(&self.list, &self.downloads, policy, "list", || {
+        let read = proxy_cache::read(&self.list, &self.downloads, policy, "list", || {
             let binance = self.clone();
             async move { Ok(underlyings(&*binance.read_list().await?)) }
-        })
-        .await
+        });
+        self.upstream.soon(&self.list, LIST_MAX_STALE, read).await
     }
 
     async fn market(self: &Arc<Self>) -> Result<Snapshot<Market>, OptionsError> {
@@ -437,12 +448,14 @@ impl Binance {
             self.index(&coin, &quotes.index),
             self.open_interest(&coin, id, quotes),
         );
+        // The strikes nearest an old index may no longer be near the price.
+        let is_index_stale = index.as_ref().is_ok_and(|index| index.stale);
         let index = index.ok().map(|index| *index.data);
         let open_interest = open_interest.ok().map(|open| open.data);
         Ok(Some(Answer {
             chain: Arc::new(chain(quotes, index, open_interest.as_deref(), *now)),
             fetched_at: market.fetched_at,
-            stale: market.stale,
+            stale: market.stale || is_index_stale,
             open_interest_at: open_interest.and_then(|open| open.at),
         }))
     }
@@ -453,7 +466,7 @@ impl Binance {
         index: &Arc<str>,
     ) -> Result<Snapshot<f64>, OptionsError> {
         let policy = self.config.chain_policy("Binance's index");
-        proxy_cache::read_refreshed(&coin.index, &self.downloads, policy, index, || {
+        let read = proxy_cache::read_refreshed(&coin.index, &self.indexes, policy, index, || {
             let (binance, index) = (self.clone(), index.clone());
             async move {
                 let query = [("underlying", &*index)];
@@ -461,8 +474,8 @@ impl Binance {
                 let price = reply.index_price.positive();
                 price.ok_or_else(|| binance.upstream.unexpected("no index price"))
             }
-        })
-        .await
+        });
+        self.upstream.soon(&coin.index, CHAIN_MAX_STALE, read).await
     }
 
     async fn open_interest(
@@ -477,7 +490,8 @@ impl Binance {
             max_stale: OPEN_INTEREST_MAX_STALE,
             ..self.config.chain_policy("")
         };
-        proxy_cache::read_refreshed(&coin.open_interest, &self.downloads, policy, id, || {
+        let (slot, places) = (&coin.open_interest, &self.open_interests);
+        let read = proxy_cache::read_refreshed(slot, places, policy, id, || {
             // `270129` in `BTC-270129-50000-C`.
             let names = quotes.contracts.iter();
             let mut dates: Vec<String> = names
@@ -488,8 +502,10 @@ impl Binance {
             dates.dedup();
             let (binance, id) = (self.clone(), id.to_string());
             async move { binance.fetch_open_interest(&id, dates).await }
-        })
-        .await
+        });
+        self.upstream
+            .soon(slot, OPEN_INTEREST_MAX_STALE, read)
+            .await
     }
 
     async fn fetch_open_interest(
