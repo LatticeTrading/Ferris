@@ -21,6 +21,7 @@ use ferris_market_data_backend::{
     fear_greed::{self, FearGreedService},
     hyperliquid::{
         self,
+        apps::{self, AppsConfig},
         budget::Limits,
         network::{self, NetworkConfig, NetworkService},
         outcomes::{self, OutcomesConfig, OutcomesService},
@@ -155,6 +156,9 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
+    let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
+    apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
+        .context("failed to start reading Hyperliquid's apps")?;
     let outcomes = OutcomesService::new(
         OutcomesConfig::new(&config.hyperliquid_base_url),
         hyperliquid::budget().clone(),
@@ -180,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
         .merge(network::router(network))
+        .merge(apps::router(recorder.clone(), apps))
         .merge(outcomes::router(outcomes))
         .merge(dex_pools::router(dex_pools))
         .merge(fear_greed::router(fear_greed))
