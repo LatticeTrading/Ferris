@@ -1,3 +1,4 @@
+pub mod coins;
 pub mod config;
 pub mod defillama;
 pub mod errors;
