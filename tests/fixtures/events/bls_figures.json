@@ -1,0 +1,148 @@
+{
+ "status": "REQUEST_SUCCEEDED",
+ "message": [],
+ "Results": {
+  "series": [
+   {
+    "seriesID": "CUSR0000SA0",
+    "data": [
+     {
+      "year": "2026",
+      "period": "M11",
+      "value": "337.196"
+     },
+     {
+      "year": "2026",
+      "period": "M10",
+      "value": "337.476"
+     },
+     {
+      "year": "2026",
+      "period": "M09",
+      "value": "336.298"
+     },
+     {
+      "year": "2025",
+      "period": "M11",
+      "value": "325.063"
+     },
+     {
+      "year": "2025",
+      "period": "M10",
+      "value": "-"
+     },
+     {
+      "year": "2025",
+      "period": "M09",
+      "value": "324.245"
+     }
+    ]
+   },
+   {
+    "seriesID": "CUUR0000SA0",
+    "data": [
+     {
+      "year": "2026",
+      "period": "M11",
+      "value": "336.040"
+     },
+     {
+      "year": "2026",
+      "period": "M10",
+      "value": "337.511"
+     },
+     {
+      "year": "2026",
+      "period": "M09",
+      "value": "336.940"
+     },
+     {
+      "year": "2025",
+      "period": "M11",
+      "value": "324.122"
+     },
+     {
+      "year": "2025",
+      "period": "M10",
+      "value": "-"
+     },
+     {
+      "year": "2025",
+      "period": "M09",
+      "value": "324.800"
+     }
+    ]
+   },
+   {
+    "seriesID": "CES0000000001",
+    "data": [
+     {
+      "year": "2026",
+      "period": "M11",
+      "value": "159209"
+     },
+     {
+      "year": "2026",
+      "period": "M10",
+      "value": "159215"
+     },
+     {
+      "year": "2026",
+      "period": "M09",
+      "value": "159071"
+     },
+     {
+      "year": "2025",
+      "period": "M11",
+      "value": "158449"
+     },
+     {
+      "year": "2025",
+      "period": "M10",
+      "value": "158408"
+     },
+     {
+      "year": "2025",
+      "period": "M09",
+      "value": "158548"
+     }
+    ]
+   },
+   {
+    "seriesID": "LNS14000000",
+    "data": [
+     {
+      "year": "2026",
+      "period": "M11",
+      "value": "4.0"
+     },
+     {
+      "year": "2026",
+      "period": "M10",
+      "value": "4.1"
+     },
+     {
+      "year": "2026",
+      "period": "M09",
+      "value": "4.2"
+     },
+     {
+      "year": "2025",
+      "period": "M11",
+      "value": "4.5"
+     },
+     {
+      "year": "2025",
+      "period": "M10",
+      "value": "-"
+     },
+     {
+      "year": "2025",
+      "period": "M09",
+      "value": "4.4"
+     }
+    ]
+   }
+  ]
+ }
+}

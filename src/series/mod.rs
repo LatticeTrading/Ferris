@@ -54,6 +54,7 @@ mod tests;
 mod types;
 
 pub use context::{off_the_workers, Context};
+pub(crate) use routes::coin_of;
 pub use routes::router;
 pub use types::{
     Fact, Loaded, Part, Point, Points, Rate, Refresh, SeriesError, SeriesInfo, Shape, Source, Step,

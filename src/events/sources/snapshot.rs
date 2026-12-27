@@ -8,18 +8,21 @@
 
 use std::time::Duration;
 
+use async_trait::async_trait;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{base_url, client, endpoint, fetch, Source, SourceError};
+use super::{base_url, client, endpoint, fetch, Reach, Reader, Source, SourceError};
 use crate::events::record::{Importance, Kind, Precision, Record};
 
-pub const SOURCE: Source = Source {
+const SOURCE: Source = Source {
     id: "snapshot",
+    part: "",
     name: "Snapshot",
     url: SITE,
     every: Duration::from_secs(600),
+    reach: Reach::Ahead,
 };
 const SITE: &str = "https://snapshot.box";
 const DEFAULT_BASE_URL: &str = "https://hub.snapshot.org";
@@ -101,10 +104,17 @@ impl Snapshot {
             url: endpoint(base_url, &["graphql"])?,
         })
     }
+}
+
+#[async_trait]
+impl Reader for Snapshot {
+    fn source(&self) -> Source {
+        SOURCE
+    }
 
     /// The newest votes, closed ones included. An older one that is missing
     /// was only pushed out by newer ones.
-    pub async fn read(&self) -> Result<Vec<Record>, SourceError> {
+    async fn read(&self) -> Result<Vec<Record>, SourceError> {
         let spaces = SPACES.map(|(space, _)| space);
         let body = json!({ "query": QUERY, "variables": { "spaces": spaces } });
         let reply: Reply = fetch(self.client.post(self.url.clone()).json(&body)).await?;
@@ -129,7 +139,9 @@ fn record(proposal: Proposal) -> Option<Record> {
     }
     Some(Record {
         id: format!("{}:{}", SOURCE.id, proposal.id),
-        source: SOURCE.id,
+        source: SOURCE.id.into(),
+        topic: None,
+        exchange: None,
         kind: Kind::Vote,
         importance: Importance::Low,
         title: title.to_string(),
