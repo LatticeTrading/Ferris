@@ -204,12 +204,45 @@ where
     E: RefreshError,
     F: Future<Output = Result<T, E>> + Send + 'static,
 {
+    read_due(slot, downloads, policy, key, fetch, true).await
+}
+
+/// [`read`] for a value whose readers come back only when a new one is due: it
+/// waits for the refresh, and serves the expired value only when that failed.
+pub(crate) async fn read_refreshed<T, E, F>(
+    slot: &Arc<Slot<T, E>>,
+    downloads: &Downloads,
+    policy: Policy,
+    key: &str,
+    fetch: impl FnOnce() -> F,
+) -> Result<Snapshot<T>, E>
+where
+    T: Send + Sync + 'static,
+    E: RefreshError,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+{
+    read_due(slot, downloads, policy, key, fetch, false).await
+}
+
+async fn read_due<T, E, F>(
+    slot: &Arc<Slot<T, E>>,
+    downloads: &Downloads,
+    policy: Policy,
+    key: &str,
+    fetch: impl FnOnce() -> F,
+    serves_early: bool,
+) -> Result<Snapshot<T>, E>
+where
+    T: Send + Sync + 'static,
+    E: RefreshError,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+{
     let early = {
         let state = slot.state.lock();
         if !state.is_due() {
             return state.answer(policy.max_stale);
         }
-        state.early(policy)
+        state.early(policy).filter(|_| serves_early)
     };
 
     let Some(early) = early else {
