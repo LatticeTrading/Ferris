@@ -4,15 +4,20 @@
 //! `/futures/data`, and Hyperliquid's weight, where these requests count as
 //! background work.
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use reqwest::{header::RETRY_AFTER, Client, RequestBuilder};
 use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::Value;
 
-use super::HistoryError;
+use super::{join::Row, HistoryError};
 use crate::{
     config::Config,
-    exchanges::budget::{Budget, BINANCE_FUTURES_DATA},
+    exchanges::{
+        budget::{Budget, BINANCE_FUTURES_DATA},
+        phoenix,
+    },
+    hyperliquid,
 };
 
 /// What the body of a `200` can still say.
@@ -48,7 +53,29 @@ pub(super) struct Upstream {
     pub bybit: Lane,
     pub binance_url: String,
     pub binance_inverse_url: String,
+    /// `/futures/data`: open interest and ratios.
     pub binance_data: Lane,
+    pub binance_candles: Lane,
+    pub binance_funding: Lane,
+    pub aster_url: String,
+    pub aster_candles: Lane,
+    pub aster_funding: Lane,
+    hyperliquid_url: String,
+    pub lighter_url: String,
+    pub lighter: Lane,
+    pub extended_url: String,
+    pub extended: Lane,
+    pub apex_url: String,
+    pub apex: Lane,
+    pub bitfinex_url: String,
+    pub bitfinex: Lane,
+    pub kucoin_url: String,
+    pub kucoin_futures_url: String,
+    pub kucoin: Lane,
+    pub nado_url: String,
+    pub nado: Lane,
+    pub phoenix_url: String,
+    pub phoenix: Lane,
 }
 
 impl Upstream {
@@ -75,6 +102,36 @@ impl Upstream {
                 name: "Binance",
                 budget: BINANCE_FUTURES_DATA.clone(),
             },
+            // A page of 1,000 candles costs 5 of 2,400 a minute, on Aster too.
+            binance_candles: Lane::new("Binance", 96, 60),
+            // 500 in 5 minutes.
+            binance_funding: Lane::new("Binance", 100, 300),
+            aster_url: url(&config.aster_base_url),
+            aster_candles: Lane::new("Aster", 96, 60),
+            aster_funding: Lane::new("Aster", 100, 300),
+            hyperliquid_url: url(&config.hyperliquid_base_url),
+            lighter_url: url(&config.lighter_rest_base_url),
+            // 60 a minute.
+            lighter: Lane::new("Lighter", 12, 60),
+            extended_url: url(&config.extended_rest_base_url),
+            // 1,000 a minute.
+            extended: Lane::new("Extended", 200, 60),
+            apex_url: url(&config.apex_rest_base_url),
+            // 600 a minute.
+            apex: Lane::new("Apex", 120, 60),
+            bitfinex_url: url(&config.bitfinex_rest_base_url),
+            // 90 a minute.
+            bitfinex: Lane::new("Bitfinex", 18, 60),
+            kucoin_url: url(&config.kucoin_rest_base_url),
+            kucoin_futures_url: url(&config.kucoin_futures_rest_base_url),
+            // Open interest costs 10 of 2,000 in 30 s, funding less.
+            kucoin: Lane::new("KuCoin", 40, 30),
+            nado_url: url(&config.nado_archive_base_url),
+            // A page costs up to 20 of 400 in 10 s.
+            nado: Lane::new("Nado", 4, 10),
+            phoenix_url: url(&phoenix::api_url()),
+            // Its limit is not published; the recorder keeps to 120 a minute.
+            phoenix: Lane::new("Phoenix", 24, 60),
         })
     }
 
@@ -107,6 +164,31 @@ impl Upstream {
                 Err(HistoryError::UpstreamRequest(format!("{name}: {message}")))
             }
         }
+    }
+
+    /// Asks Hyperliquid's `info` for something of this weight.
+    pub async fn ask_hyperliquid<T: DeserializeOwned>(
+        &self,
+        body: &Value,
+        weight: u32,
+    ) -> Result<T, HistoryError> {
+        const NAME: &str = "Hyperliquid";
+        let budget = hyperliquid::budget();
+        let spent = budget.ask("marketHistory", weight);
+        drop(spent.map_err(|refused| HistoryError::RateLimited {
+            exchange: NAME,
+            retry_after: refused.retry_after,
+        })?);
+        let url = format!("{}/info", self.hyperliquid_url);
+        let (status, retry_after, text) = self.send(NAME, self.client.post(url).json(body)).await?;
+        if status == 429 {
+            budget.rate_limited();
+            return Err(HistoryError::RateLimited {
+                exchange: NAME,
+                retry_after,
+            });
+        }
+        parse(NAME, status, &text)
     }
 
     /// Status, `Retry-After` and body.
@@ -167,4 +249,89 @@ impl Upstream {
             .await?;
         Ok(body.result)
     }
+
+    /// KuCoin's `data`, a list.
+    pub async fn ask_kucoin<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<Vec<T>, HistoryError> {
+        #[derive(Deserialize)]
+        struct Body<T> {
+            code: String,
+            #[serde(default)]
+            msg: String,
+            data: Option<Vec<T>>,
+        }
+        let body = self
+            .ask(&self.kucoin, request, |body: &Body<T>| {
+                match body.code.as_str() {
+                    "200000" => Verdict::Fine,
+                    "429000" => Verdict::Refused,
+                    code => Verdict::Failed(format!("{code}: {}", body.msg)),
+                }
+            })
+            .await?;
+        Ok(body.data.unwrap_or_default())
+    }
+
+    /// Extended's `data`, a list.
+    pub async fn ask_extended<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<Vec<T>, HistoryError> {
+        #[derive(Deserialize)]
+        struct Body<T> {
+            status: String,
+            data: Option<Vec<T>>,
+        }
+        let body = self
+            .ask(&self.extended, request, |body: &Body<T>| {
+                match body.status.as_str() {
+                    "OK" => Verdict::Fine,
+                    status => Verdict::Failed(status.into()),
+                }
+            })
+            .await?;
+        Ok(body.data.unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Order {
+    OldestFirst,
+    NewestFirst,
+}
+
+/// All rows from `first` to `last`, of an exchange that gives at most `most`
+/// at a time from the end it begins with.
+pub(super) async fn all<F: Future<Output = Result<Vec<Row>, HistoryError>>>(
+    (mut first, mut last): (i64, i64),
+    most: usize,
+    order: Order,
+    ask: impl Fn(i64, i64) -> F,
+) -> Result<Vec<Row>, HistoryError> {
+    let mut all = Vec::new();
+    while first <= last {
+        let rows = ask(first, last).await?;
+        let times = rows.iter().map(|row| row.time);
+        let (oldest, newest) = (times.clone().min(), times.max());
+        let is_last = rows.len() < most;
+        all.extend(rows);
+        let (Some(oldest), Some(newest)) = (oldest, newest) else {
+            break;
+        };
+        // Each round must get on, whatever the exchange answers.
+        let reached = match order {
+            Order::OldestFirst => newest >= first,
+            Order::NewestFirst => oldest <= last,
+        };
+        if is_last || !reached {
+            break;
+        }
+        match order {
+            Order::OldestFirst => first = newest + 1,
+            Order::NewestFirst => last = oldest - 1,
+        }
+    }
+    Ok(all)
 }

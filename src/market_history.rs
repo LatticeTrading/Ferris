@@ -38,11 +38,14 @@ use crate::{
     config::Config,
     exchanges::{ccxt::CcxtService, registry::ExchangeRegistry, traits::ExchangeError},
     market_stats::MarketStatsCoordinator,
-    models::{HistoryMetric, UnifiedMarketType},
+    models::HistoryMetric,
     proxy_cache::{self, now_ms, Downloads, RefreshError},
     recorder::{Recorder, StoreError, DAY, HOUR, MINUTE},
 };
 
+mod bitfinex;
+mod funding;
+mod hyperliquid;
 mod join;
 mod liquidations;
 mod long_short;
@@ -50,13 +53,17 @@ mod margin_positions;
 mod market;
 mod offer;
 mod open_interest;
+mod phoenix;
+mod premium;
+mod settled;
 mod upstream;
 
 pub(crate) use offer::capabilities;
+pub use settled::create as create_tables;
 
-use join::{By, Page, Point, Series};
+use join::{By, Page, Point};
 use market::Market;
-use offer::{about, Offer};
+use offer::about;
 use upstream::Upstream;
 
 const DEFAULT_LIMIT: usize = 500;
@@ -74,6 +81,11 @@ const INTERVALS: [(&str, i64); 5] = [
     ("4h", 4 * HOUR),
     ("1d", DAY),
 ];
+
+/// Without the noise of a calculation: twelve digits.
+fn tidy(value: f64) -> f64 {
+    format!("{value:.11e}").parse().unwrap_or(value)
+}
 
 /// What a row can hold, in the order of the metric's columns.
 type Values = [Option<f64>; 4];

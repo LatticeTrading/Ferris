@@ -110,6 +110,9 @@ async fn main() -> anyhow::Result<()> {
         info!(?off, "sources switched off");
     }
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
+    if let Err(error) = market_history::create_tables(&recorder).await {
+        tracing::error!(%error, "no tables for the market history");
+    }
     let market_history = MarketHistory::new(
         &config,
         ccxt.clone(),

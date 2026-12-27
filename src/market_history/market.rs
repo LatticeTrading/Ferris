@@ -15,14 +15,14 @@ pub(super) struct Market {
     pub exchange: String,
     /// The exchange's own.
     pub native_id: String,
-    pub product: UnifiedMarketType,
     /// Margin in the coin.
     pub is_inverse: bool,
     /// What the exchange's amounts count.
     pub amounts: BookPolicy,
     /// The perpetual on the same index: the market itself unless it is dated.
     pub perp: String,
-    /// The exchange's own name for the index pair, where it has one.
+    /// The other name some requests want: the index pair on Binance and Aster,
+    /// `BTC-USDT` for `BTCUSDT` on Apex.
     pub pair: Option<String>,
     /// When trading began, ms, where the exchange says so.
     pub listed_at: Option<i64>,
@@ -135,11 +135,14 @@ impl MarketHistory {
             id: market_id.into(),
             exchange: exchange.into(),
             native_id,
-            product,
             is_inverse: found.inverse == Some(true),
             amounts: found.amounts(venue),
             perp,
-            pair: info["pair"].as_str().map(String::from),
+            pair: match venue {
+                Venue::Apex => info["symbol"].as_str(),
+                _ => info["pair"].as_str(),
+            }
+            .map(String::from),
             listed_at: listed_at(venue, info),
             settles_every: settles_every(venue, info),
         })
@@ -156,15 +159,14 @@ impl MarketHistory {
         let catalog = adapter.fetch_markets(params).await?;
         let found = catalog.markets.into_iter().find_map(|market| {
             let identity = market.identity.filter(|ids| ids.market_id == market_id)?;
-            Some((market.market_type, market.base, identity))
+            Some((market.base, identity))
         });
-        let (product, base, identity) = found.ok_or_else(|| unknown(exchange, market_id))?;
+        let (base, identity) = found.ok_or_else(|| unknown(exchange, market_id))?;
         Ok(Market {
             id: market_id.into(),
             exchange: exchange.into(),
             perp: identity.exchange_market_id.clone(),
             native_id: identity.exchange_market_id,
-            product,
             is_inverse: false,
             amounts: match exchange {
                 "phoenix" => BookPolicy::base(&base, "phoenix:stats"),

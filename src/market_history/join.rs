@@ -7,7 +7,9 @@ use futures_util::future::{join_all, BoxFuture};
 use serde::Serialize;
 use serde_json::json;
 
-use super::{offer::Offer, open_interest, HistoryError, Market, MarketHistory, Upstream, Values};
+use super::{
+    offer::Offer, open_interest, premium, HistoryError, Market, MarketHistory, Upstream, Values,
+};
 use crate::{
     models::HistoryMetric,
     proxy_cache::{self, Policy},
@@ -15,14 +17,14 @@ use crate::{
 };
 
 /// Pages read for one request. A longer stretch takes another one.
-const MAX_PAGES: i64 = 4;
+pub(super) const MAX_PAGES: i64 = 4;
 /// So long after its end a page has all of its values.
 const COMPLETE_AFTER: i64 = 10 * MINUTE;
 /// Exchanges publish a bucket's value up to this long after its end. A page
 /// fetched in that time may lack it.
 const PUBLISHED_AFTER: i64 = 5 * MINUTE;
 /// This long without a value, and a market has nothing older.
-const NOTHING_OLDER: i64 = 4 * DAY;
+pub(super) const NOTHING_OLDER: i64 = 4 * DAY;
 const CLOSED_TTL: Duration = Duration::from_secs(86_400);
 const SHORTEST_TTL: Duration = Duration::from_secs(60);
 
@@ -76,6 +78,8 @@ pub(super) struct Feed {
     pub step: i64,
     /// Length of a page, ms.
     pub page: i64,
+    /// From the start of a row's bucket to the time the row carries, ms.
+    pub late: i64,
     pub fetch: Fetch,
     /// The metric's values from those of a row.
     pub read: fn(&Values) -> Values,
@@ -113,7 +117,7 @@ pub(super) struct Series {
     pub stale: bool,
 }
 
-fn floor(time: i64, step: i64) -> i64 {
+pub(super) fn floor(time: i64, step: i64) -> i64 {
     time.div_euclid(step) * step
 }
 
@@ -124,6 +128,7 @@ fn has_value(values: &Values) -> bool {
 fn feed(metric: HistoryMetric, market: &Market, step: i64) -> Option<Feed> {
     match metric {
         HistoryMetric::OpenInterest => open_interest::feed(market, step),
+        HistoryMetric::Premium => premium::feed(market, step),
         _ => None,
     }
 }
@@ -136,6 +141,7 @@ async fn recorded(
 ) -> Result<Vec<Row>, HistoryError> {
     match metric {
         HistoryMetric::OpenInterest => open_interest::recorded(recorder, market, span).await,
+        HistoryMetric::Premium => premium::recorded(recorder, market, span).await,
         _ => Ok(Vec::new()),
     }
 }
@@ -151,7 +157,7 @@ fn fresh_for(now: i64, step: i64) -> Duration {
     }
 }
 
-pub(super) struct Pages {
+struct Pages {
     /// The oldest first.
     pub rows: Vec<Row>,
     pub fetched_at: i64,
@@ -161,7 +167,7 @@ pub(super) struct Pages {
 }
 
 impl MarketHistory {
-    async fn page(
+    pub(super) async fn page(
         &self,
         market: &Arc<Market>,
         feed: &Feed,
@@ -208,7 +214,7 @@ impl MarketHistory {
 
     /// The pages from `first` to `last`. One that fails cuts off those before
     /// it; only without the newest there is no answer.
-    pub(super) async fn pages(
+    async fn pages(
         &self,
         market: &Arc<Market>,
         feed: &Feed,
@@ -248,8 +254,10 @@ impl MarketHistory {
         offer: &Offer,
         wanted: Wanted,
     ) -> Result<Series, HistoryError> {
-        let step = wanted.step.expect("only settlements have none");
-        self.buckets(market, offer, step, &wanted).await
+        match wanted.step {
+            Some(step) => self.buckets(market, offer, step, &wanted).await,
+            None => self.settlements(market, offer, &wanted).await,
+        }
     }
 
     async fn buckets(
@@ -262,7 +270,7 @@ impl MarketHistory {
         let recorder = &self.inner.recorder;
         let records = offer.recorded && recorder.is_on();
         let own = offer.own.as_ref().filter(|own| own.steps.contains(&step));
-        let own = own.and_then(|own| Some((own, feed(wanted.metric, market, step)?)));
+        let own = own.and_then(|own| Some((own.since(step), feed(wanted.metric, market, step)?)));
         if own.is_none() && !records {
             return Err(match offer.recorded {
                 true => HistoryError::RecorderOff,
@@ -283,24 +291,24 @@ impl MarketHistory {
 
         let mut start = None;
         let mut since = None;
-        if let Some((own, feed)) = &own {
-            let begins = own.since.at(wanted.now).max(market.listed_at.unwrap_or(0));
+        if let Some((oldest, feed)) = &own {
+            let begins = oldest.at(wanted.now).max(market.listed_at.unwrap_or(0));
             start = Some(begins);
-            if market.listed_at.is_some() || own.since.is_sliding() {
+            if market.listed_at.is_some() || oldest.is_sliding() {
                 series.available_from = Some(begins);
             }
             if begins < end {
-                let last = (end - 1).div_euclid(feed.page);
-                let needed = from.max(begins).div_euclid(feed.page);
+                let last = (end - 1 + feed.late).div_euclid(feed.page);
+                let needed = (from.max(begins) + feed.late).div_euclid(feed.page);
                 let first = needed.max(last + 1 - MAX_PAGES);
                 let pages = self.pages(market, feed, first, last, wanted.now).await?;
                 if first > needed || pages.from > first * feed.page {
-                    from = pages.from;
+                    from = pages.from - feed.late;
                 }
                 series.fetched_at = pages.fetched_at;
                 series.stale = pages.stale;
                 for row in &pages.rows {
-                    let time = floor(row.time, step);
+                    let time = floor(row.time - feed.late, step);
                     let values = (feed.read)(&row.values);
                     if (from..end).contains(&time) && has_value(&values) {
                         // The rows are in order: the last of a bucket stays.
@@ -357,7 +365,7 @@ impl MarketHistory {
     }
 
     /// The first time the recorder has of a market.
-    async fn recorded_since(
+    pub(super) async fn recorded_since(
         &self,
         market: &Market,
         offer: &Offer,

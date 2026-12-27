@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use super::{liquidations, long_short, margin_positions, open_interest, Market, INTERVALS};
+use super::{
+    funding, liquidations, long_short, margin_positions, open_interest, premium, Market, INTERVALS,
+};
 use crate::{
     models::{CapabilityState, HistoryCapability, HistoryMetric, UnifiedMarketType},
     proxy_cache::now_ms,
-    recorder::Recorder,
+    recorder::{Recorder, DAY},
     sources,
 };
 
@@ -42,6 +44,20 @@ pub(super) struct Own {
     /// Intervals it can fill, ms. Empty for settlements.
     pub steps: &'static [i64],
     pub since: Since,
+    /// Of values a day apart, where those are kept longer.
+    pub daily: Option<Since>,
+}
+
+impl Own {
+    pub fn since(&self, step: i64) -> Since {
+        self.daily.filter(|_| step == DAY).unwrap_or(self.since)
+    }
+
+    /// The oldest of any interval, ms.
+    fn oldest(&self, now: i64) -> i64 {
+        let daily = self.daily.map_or(i64::MAX, |daily| daily.at(now));
+        daily.min(self.since.at(now))
+    }
 }
 
 pub(super) struct Offer {
@@ -58,7 +74,11 @@ impl Offer {
     pub fn own(steps: &'static [i64], since: Since) -> Self {
         Self {
             products: CONTRACTS,
-            own: Some(Own { steps, since }),
+            own: Some(Own {
+                steps,
+                since,
+                daily: None,
+            }),
             recorded: true,
             method: None,
             note: None,
@@ -130,7 +150,8 @@ pub(super) fn of(
         }
         MarginPositions => margin_positions::offer(exchange),
         Liquidations => liquidations::offer(exchange),
-        Funding | Premium => Err("Ferris does not serve this yet".into()),
+        Funding => funding::offer(exchange),
+        Premium => premium::offer(exchange),
     }
 }
 
@@ -202,7 +223,7 @@ fn describe(
             "{name} publishes no past of this, and the recorder is switched off"
         ));
     }
-    let own_from = offer.own.as_ref().map(|own| own.since.at(now_ms() as i64));
+    let own_from = offer.own.as_ref().map(|own| own.oldest(now_ms() as i64));
     let recorded_from = recorded_since.filter(|_| records);
     let from = [own_from, recorded_from].into_iter().flatten().min();
     let is_whole = offer.own.as_ref().is_some_and(|own| {
