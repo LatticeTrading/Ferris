@@ -39,7 +39,7 @@ static POSITIONS: LazyLock<BTreeMap<String, Vec<u8>>> = LazyLock::new(|| {
     let mut bytes = Vec::new();
     let mut unpacked = flate2::read::GzDecoder::new(&packed[..]);
     unpacked.read_to_end(&mut bytes).unwrap();
-    let rows = bytes.chunks_exact(32 + 216);
+    let rows = bytes.chunks(32 + 216);
     rows.map(|row| (base58(&bytes_at(row, 0).unwrap()), row[32..].to_vec()))
         .collect()
 });
