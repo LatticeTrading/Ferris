@@ -3,6 +3,7 @@ pub mod config;
 pub mod defillama;
 pub mod errors;
 pub mod ethos;
+pub mod events;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;

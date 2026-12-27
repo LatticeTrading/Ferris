@@ -112,8 +112,12 @@ pub(in crate::exchanges::ccxt) fn aliases(
 }
 
 pub(in crate::exchanges::ccxt) use super::coin_override as symbol_override;
+/// The rates in the exchange's list are those of the entry tier, also where a
+/// market has its own, as currencies do (<https://docs.nado.xyz/core/fees-and-rebates>
+/// and <https://docs.nado.xyz/market-parameters/fx-perpetuals>, read on 2026-12-27).
+pub(in crate::exchanges::ccxt) use super::defaults::trading_metadata;
 pub(in crate::exchanges::ccxt) use super::defaults::{
     asset_class, catalog_default, catalog_ttl, category, data_default, display_quote, market_types,
-    trading_metadata, PREWARM, RATE_LIMIT_PAUSES,
+    PREWARM, RATE_LIMIT_PAUSES,
 };
 pub(in crate::exchanges::ccxt) const DATA_SCOPE: CatalogScope = CatalogScope::Default;

@@ -83,8 +83,11 @@ impl CcxtExchange {
 
 /// Levels a side to read for the cost of an order. Binance and Aster charge a
 /// deeper book more of their limit; from the last ones it is all they give.
-fn impact_depth(venue: Venue) -> usize {
+fn impact_depth(venue: Venue, scope: CatalogScope) -> usize {
     match venue {
+        Venue::Bybit if scope == CatalogScope::Option => {
+            venues::bybit::rest::OPTION_LEVELS as usize
+        }
         Venue::Bybit | Venue::Extended => 1_000,
         Venue::Binance | Venue::Aster => 500,
         Venue::Bitfinex => 250,
@@ -173,7 +176,8 @@ impl MarketDataExchange for CcxtExchange {
     }
 
     async fn fetch_impact(&self, symbol: &str, params: &Value) -> Result<Impact, ImpactError> {
-        let request = impact::book_request(symbol, params, Some(impact_depth(self.venue)));
+        let depth = impact_depth(self.venue, catalog::catalog_scope(self.venue, params)?);
+        let request = impact::book_request(symbol, params, Some(depth));
         let mut book = self.fetch_order_book(request.clone()).await?;
         let mut impact = Impact::of_book(&book)?;
         if self.venue == Venue::Hyperliquid {
@@ -185,7 +189,13 @@ impl MarketDataExchange for CcxtExchange {
                 }
                 let mut request = request.clone();
                 request.params["nSigFigs"] = figures.into();
-                impact::widen(&mut book, &self.fetch_order_book(request).await?)?;
+                // What the finer books say holds without this one.
+                let Ok(wider) = self.fetch_order_book(request).await else {
+                    break;
+                };
+                if impact::widen(&mut book, &wider).is_err() {
+                    break;
+                }
                 impact = Impact::of_book(&book)?;
             }
         }
