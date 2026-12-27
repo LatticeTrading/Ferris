@@ -8,13 +8,16 @@ use axum::{
 use ferris_market_data_backend::{
     census::{
         self,
+        hyperliquid::HyperliquidWallets,
         lighter::{Lighter, LighterConfig},
+        trades::Trades,
         Census, CensusConfig,
     },
     config::Config,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
+    events::{self, Events},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
         phoenix::PhoenixExchange,
@@ -25,12 +28,14 @@ use ferris_market_data_backend::{
     fear_greed::{self, FearGreedService},
     hyperliquid::{
         self,
+        apps::{self, AppsConfig},
         budget::Limits,
         network::{self, NetworkConfig, NetworkService},
+        outcomes::{self, OutcomesConfig, OutcomesService},
     },
     hyperliquid_stats::{self, HyperliquidStats},
     impact, liquidation_history,
-    market_history::{self, MarketHistory},
+    market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
@@ -124,9 +129,6 @@ async fn main() -> anyhow::Result<()> {
         info!(?off, "sources switched off");
     }
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
-    if let Err(error) = market_history::create_tables(&recorder).await {
-        tracing::error!(%error, "no tables for the market history");
-    }
     let market_history = MarketHistory::new(
         &config,
         ccxt.clone(),
@@ -136,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
         sources::is_off,
     )
     .context("failed to start the market history")?;
+    let settlements = Settlements::start(&market_history).await;
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let dex_pools = DexPoolsService::from_env(registry.clone())
         .context("failed to start GeckoTerminal client")?;
@@ -162,7 +165,21 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
-    let mut venues: Vec<Arc<dyn census::Venue>> = Vec::new();
+    let trades = Trades::new(
+        &config.hyperliquid_base_url,
+        ccxt.hyperliquid_contexts().clone(),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to prepare Hyperliquid's trades")?;
+    let wallets = HyperliquidWallets::new(
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+        hyperliquid_stats.clone(),
+    )
+    .context("failed to prepare Hyperliquid's census")?;
+    let mut venues: Vec<Arc<dyn census::Venue>> = vec![Arc::new(wallets)];
     if let Some(path) = &census_config.path {
         let folder = path.parent().unwrap_or(std::path::Path::new("")).into();
         let lighter = LighterConfig::from_env(&config, folder).and_then(Lighter::new);
@@ -171,6 +188,18 @@ async fn main() -> anyhow::Result<()> {
         ));
     }
     let census = Census::start(census_config, venues, hyperliquid::budget().clone()).await;
+    let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
+    apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
+        .context("failed to start reading Hyperliquid's apps")?;
+    let outcomes = OutcomesService::new(
+        OutcomesConfig::new(&config.hyperliquid_base_url),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to start Hyperliquid's outcome markets")?;
+
+    let events = Events::from_env(&recorder, registry.clone(), &outcomes)
+        .await
+        .context("failed to start the events")?;
 
     let app = Router::new()
         .route("/healthz", get(web::health))
@@ -183,17 +212,25 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
-        .merge(impact::router(registry))
+        .merge(impact::router(registry.clone()))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
         .merge(network::router(network))
+        .merge(apps::router(recorder.clone(), apps))
+        .merge(outcomes::router(outcomes))
         .merge(dex_pools::router(dex_pools))
         .merge(fear_greed::router(fear_greed))
+        .merge(ethos::tokens::router(
+            ethos.clone(),
+            registry.clone(),
+            recorder.clone(),
+        ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(census::router(census.clone()))
+        .merge(events::router(events.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(
             recorder.clone(),
@@ -244,7 +281,9 @@ async fn main() -> anyhow::Result<()> {
     state.shutdown_websockets().await;
     census.stop().await;
     past.stop().await;
+    settlements.stop().await;
     rounds.stop().await;
+    events.stop().await;
     recorder.stop().await;
     state
         .shutdown_realtime()

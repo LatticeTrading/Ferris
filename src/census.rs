@@ -24,11 +24,13 @@ use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
 use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
 
+pub mod hyperliquid;
 pub mod lighter;
 mod routes;
 mod state;
 #[cfg(test)]
 mod tests;
+pub mod trades;
 
 pub use routes::router;
 pub use state::{Account, ExactChange, Liquidation, MarginMode, Position};
@@ -132,7 +134,8 @@ impl Handle {
         self.with(|venue| venue.trade(change));
     }
 
-    /// `open_interest_usd` is one side.
+    /// `open_interest_usd` is one side. All numbers handed over here have to be
+    /// finite: the file cannot hold others.
     pub fn market(&self, id: &str, base: &str, mark: f64, open_interest_usd: f64) {
         let market = Market {
             base: base.into(),
@@ -331,6 +334,8 @@ fn restored(path: &Path, venues: &[Arc<dyn Venue>], now: i64) -> State {
             .remove(venue.id())
             .unwrap_or_else(|| VenueState::new(source, url, now));
         found.tidy(now);
+        // With nothing left it is a first pass again.
+        found.ready &= found.accounts.values().any(|it| it.reading.is_some());
         state.venues.insert(venue.id().into(), found);
     }
     state

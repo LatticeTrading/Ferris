@@ -376,8 +376,9 @@ async fn trades_make_the_changes_of_a_venue_that_has_them() {
         census.positions("8", at - 8, Vec::new());
         // One order in three prints, none of them large; then a liquidation.
         for (from, to, before, liquidated) in [
-            (0.0, 300.0, 9, false),
             (300.0, 600.0, 8, false),
+            // This one comes late.
+            (0.0, 300.0, 9, false),
             (600.0, 900.0, 7, false),
             (900.0, 0.0, 6, true),
         ] {

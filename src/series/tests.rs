@@ -481,7 +481,7 @@ async fn closes_are_paged_up_to_today() {
         source: app.service.inner.providers[1].source,
         turn: app.service.inner.providers[1].turn.clone(),
         is_computed: false,
-        inputs: Mutex::default(),
+        inputs: Arc::default(),
     };
     let today = crate::proxy_cache::now_ms() as i64 / DAY;
     let closes = ctx
