@@ -16,14 +16,14 @@ use super::{
     backup, block,
     day::Day,
     day_of,
-    figures::{figures, totals, Figures, Instant},
+    figures::{figures, Figures, Instant},
     hour_of,
     live::{stored_block, unpack, Live},
     log::{self, Log, Record, Row},
     market::{described, save, Market, Markets, Unit},
-    read::{median, read_hour, stored_instant},
+    read::{median, read_hour, stored_instant, Of, Total},
     store::{durably, open_read_only, open_writable, transact, StoreError, DATABASE},
-    Engine, Field, Reading, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
+    totals, Engine, Field, Reading, Round, DAY, FIELDS, HOUR, MINUTE, MINUTES,
 };
 
 /// A day is packed this long after it ended, when its last rounds are in.
@@ -38,6 +38,10 @@ const PRICE_TOLERANCE: f64 = 0.10;
 const PRICE_PATIENCE: i64 = HOUR;
 /// How long it must be back to be taken for the same one again.
 const JOIN_PATIENCE: i64 = 6 * HOUR;
+/// How far back a coin's totals are added up again when its markets change.
+const AGAIN_HOURS: i64 = 7 * 24;
+/// Of these, hours in one tick: about 0.2 s.
+const AGAIN_STEP: i64 = 24;
 const LOCK: &str = "recorder.lock";
 
 pub(super) struct Writer {
@@ -275,15 +279,19 @@ impl Writer {
                 }
                 if let Some(market) = market {
                     let last_seen = live.markets.last_seen(market.id).max(market.first_seen);
-                    changed.push((market, last_seen));
+                    let coin = known.map(|known| known.coin.clone());
+                    changed.push((market, last_seen, coin));
                 }
             }
         }
         if !changed.is_empty() {
             let saved = durably(&mut self.conn, |db| {
-                changed
-                    .iter()
-                    .try_for_each(|(market, last_seen)| save(db, market, *last_seen))
+                changed.iter().try_for_each(|(market, last_seen, coin)| {
+                    if let Some(coin) = coin.as_ref().filter(|coin| **coin != market.coin) {
+                        coin_changed(db, coin, &market.coin, slot)?;
+                    }
+                    save(db, market, *last_seen)
+                })
             });
             if let Err(error) = saved {
                 for id in &mut ids {
@@ -292,7 +300,7 @@ impl Writer {
                 return (ids, Err(error.into()));
             }
             let mut live = self.live.write();
-            for (market, _) in changed {
+            for (market, ..) in changed {
                 live.markets.insert(market);
             }
         }
@@ -466,27 +474,13 @@ impl Writer {
             if !lists.is_empty() {
                 let instant = Instant::read(&self.live, &self.conn, at)?;
                 let live = self.live.read();
-                let totals = totals(at, &instant.markets(&live.markets));
+                let totals = totals::hourly(at, &instant.markets(&live.markets));
                 transact(&mut self.conn, |db| {
                     for (field, values) in &lists {
                         store_hour(db, hour, *field, values)?;
                     }
-                    let mut insert = db.prepare_cached(
-                        "INSERT OR REPLACE INTO total
-                         (kind, key, hour, oi_usd, volume_usd, funding, markets)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    )?;
                     for (of, total) in &totals {
-                        let (kind, key) = of.key();
-                        insert.execute((
-                            kind,
-                            key,
-                            hour,
-                            total.oi_usd,
-                            total.volume_usd,
-                            total.funding,
-                            total.markets,
-                        ))?;
+                        store_total(db, hour, of, total)?;
                     }
                     save_last_seen(db, &live.markets)
                 })?;
@@ -587,9 +581,13 @@ impl Writer {
             return Ok(());
         }
         transact(&mut self.conn, |db| {
-            moved
-                .iter()
-                .try_for_each(|(market, last_seen)| save(db, market, *last_seen))
+            let live = self.live.read();
+            moved.iter().try_for_each(|(market, last_seen)| {
+                if let Some(known) = live.markets.get(market.id) {
+                    coin_changed(db, &known.coin, &market.coin, now)?;
+                }
+                save(db, market, *last_seen)
+            })
         })?;
         let mut live = self.live.write();
         for (market, _) in moved {
@@ -597,6 +595,62 @@ impl Writer {
             self.near_since.remove(&market.id);
             live.markets.insert(market);
         }
+        Ok(())
+    }
+
+    /// Adds up again what was kept of coins whose markets are others now, a
+    /// day's hours at a time. Only coins: over an exchange or everything a
+    /// name changes nothing. Hours without totals stay without.
+    fn add_up_again(&mut self) -> Result<(), StoreError> {
+        let due: Vec<(String, i64)> = self
+            .conn
+            .prepare_cached("SELECT coin, hour FROM coin_due")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(first) = due.iter().map(|(_, hour)| *hour).min() else {
+            return Ok(());
+        };
+        let hours: Vec<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT hour FROM total WHERE kind = 0 AND key = '' AND hour >= ?1
+                 ORDER BY hour LIMIT ?2",
+            )?
+            .query_map([first, AGAIN_STEP], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(last) = hours.last().copied() else {
+            self.conn.execute("DELETE FROM coin_due", [])?;
+            return Ok(());
+        };
+        let mut sums = Vec::with_capacity(hours.len());
+        for hour in hours {
+            let at = hour * HOUR;
+            let instant = Instant::read(&self.live, &self.conn, at)?;
+            let mut totals = totals::hourly(at, &instant.markets(&self.live.read().markets));
+            let is_due = |key: &str| due.iter().any(|(coin, from)| coin == key && *from <= hour);
+            totals.retain(|(of, _)| matches!(of, Of::Coin(coin) if is_due(coin)));
+            sums.push((hour, totals));
+        }
+        transact(&mut self.conn, |db| {
+            let mut delete =
+                db.prepare_cached("DELETE FROM total WHERE kind = ?1 AND key = ?2 AND hour = ?3")?;
+            for (hour, totals) in &sums {
+                for (coin, _) in due.iter().filter(|(_, from)| from <= hour) {
+                    let of = Of::Coin(coin.clone());
+                    let (kind, key) = of.key();
+                    delete.execute((kind, key, hour))?;
+                }
+                for (of, total) in totals {
+                    store_total(db, *hour, of, total)?;
+                }
+            }
+            db.execute("UPDATE coin_due SET hour = ?1 + 1 WHERE hour <= ?1", [last])?;
+            db.execute(
+                "UPDATE day SET backup_due = 1 WHERE day BETWEEN ?1 AND ?2",
+                (day_of(first * HOUR), day_of(last * HOUR)),
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -812,6 +866,7 @@ impl Engine for Writer {
         self.live.write().forget_minutes_before(now - DAY);
         self.step("writing hourly values", |w| w.write_hours(now));
         self.step("comparing prices", |w| w.check_prices(now));
+        self.step("adding up totals again", Self::add_up_again);
         self.step("packing", |w| w.pack_due(now));
         self.step("completing a fetched day", Self::complete_fetched_day);
         self.step("a backup", |w| w.back_up(now));
@@ -879,6 +934,34 @@ fn store_block(
              filled = filled * ?6 + ?4, data = ?5",
         )?
         .execute((market, field as u8, day, filled, data, before))?;
+    }
+    Ok(())
+}
+
+fn store_total(db: &Transaction, hour: i64, of: &Of, total: &Total) -> rusqlite::Result<()> {
+    let (kind, key) = of.key();
+    db.prepare_cached(
+        "INSERT OR REPLACE INTO total (kind, key, hour, oi_usd, volume_usd, funding, markets)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?
+    .execute((
+        kind,
+        key,
+        hour,
+        total.oi_usd,
+        total.volume_usd,
+        total.funding,
+        total.markets,
+    ))?;
+    Ok(())
+}
+
+/// A market of one coin is one of another now: both have other totals.
+fn coin_changed(db: &Transaction, before: &str, after: &str, now: i64) -> rusqlite::Result<()> {
+    let mut insert =
+        db.prepare_cached("INSERT OR REPLACE INTO coin_due (coin, hour) VALUES (?1, ?2)")?;
+    for coin in [before, after] {
+        insert.execute((coin, hour_of(now) - AGAIN_HOURS))?;
     }
     Ok(())
 }

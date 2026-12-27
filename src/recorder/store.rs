@@ -136,6 +136,10 @@ CREATE TABLE IF NOT EXISTS day (
     backup_due INTEGER NOT NULL,
     backed_up_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS coin_due (
+    coin TEXT PRIMARY KEY,
+    hour INTEGER NOT NULL          -- the next one whose total is added up again
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 ";
 

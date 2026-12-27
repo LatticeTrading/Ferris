@@ -1213,3 +1213,160 @@ fn readers_do_not_wait_while_a_unit_is_saved() {
     let unit = live.read().markets.get(id).unwrap().oi_unit;
     assert_eq!(unit, Some(Unit::Coins));
 }
+
+#[test]
+fn totals_compare_only_exchanges_that_were_recorded_a_day_ago() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let tuesday = MONDAY + DAY;
+    let market = |exchange: &str, base: &str, mark, oi, funding: Option<f64>, at| {
+        let mut row = row(exchange, base, mark, at);
+        row.open_interest = coins(oi, at);
+        row.volume = Some(Amount {
+            coins: None,
+            dollars: Some(1_000.0),
+            received_at: at,
+        });
+        row.funding = funding.map(|value| Reading {
+            value,
+            received_at: at,
+        });
+        row
+    };
+    let monday = MONDAY + 30 * MINUTE;
+    let now = tuesday + 30 * MINUTE;
+    bench.record(
+        monday,
+        vec![
+            market("bybit", "BTC", 100.0, 10.0, None, monday),
+            market("bybit", "GONE", 1.0, 1_000.0, None, monday),
+        ],
+    );
+    bench.record(
+        monday,
+        vec![market("nado", "BTC", 100.0, 500.0, None, monday)],
+    );
+    bench.engine.tick(monday + TICK_AT);
+    let early = bench.figures().totals.clone();
+    assert_eq!((early.oi_change_24h, early.coins.len()), (None, 2));
+
+    let mut dated = market("bybit", "BTC", 110.0, 5.0, Some(500.0), now);
+    dated.identity.market_id = "dated".into();
+    dated.identity.native_id = "dated".into();
+    dated.identity.market_type = UnifiedMarketType::Future;
+    let btc = market("bybit", "BTC", 110.0, 20.0, Some(10.0), now);
+    let new = market("bybit", "NEW", 1.0, 700.0, None, now);
+    bench.record(now, vec![btc, dated, new]);
+    // Recorded for the first time, and it would pass for growth.
+    bench.record(
+        now,
+        vec![market("kucoin", "BTC", 110.0, 60.0, Some(2.0), now)],
+    );
+    let mut no_oi = market("txflow", "BTC", 110.0, 1.0, Some(900.0), now);
+    no_oi.open_interest = None;
+    bench.record(now, vec![no_oi]);
+    bench.engine.tick(now + TICK_AT);
+    bench.engine.tick(now + TICK_AT);
+    let totals = bench.figures().totals.clone();
+
+    // Bybit alone: 25 × 110 + 700 against 10 × 100 + 1,000.
+    close(totals.oi_change_24h, 72.5);
+    assert_eq!(totals.silent, ["nado"]);
+    close(totals.all.oi_usd, 85.0 * 110.0 + 700.0);
+    assert_eq!(totals.all.markets, 5);
+    let names: Vec<_> = totals.exchanges.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(names, ["kucoin", "bybit", "txflow"]);
+    assert_eq!(totals.exchanges[0].oi_change_24h, None);
+    close(totals.exchanges[1].oi_change_24h, 72.5);
+    assert_eq!(totals.exchanges[2].total.oi_usd, None);
+    assert_eq!(totals.exchanges[2].largest, None);
+
+    let btc = &totals.coins[0];
+    assert_eq!((btc.key.as_str(), btc.exchanges), ("BTC", 3));
+    close(btc.oi_change_24h, 175.0);
+    // (20 × 10 + 60 × 2) ÷ 80: neither the dated future nor the market
+    // without open interest counts.
+    close(btc.total.funding, 4.0);
+    let member = |exchange: &str, weight, apr| Funding {
+        exchange: exchange.into(),
+        weight,
+        apr,
+    };
+    let members = [member("kucoin", 75.0, 2.0), member("bybit", 25.0, 10.0)];
+    assert_eq!(btc.funding, members);
+    let largest = btc.largest.as_ref().unwrap();
+    assert_eq!(largest.identity.exchange, "kucoin");
+    assert_eq!(totals.coins[1].key, "NEW");
+    assert_eq!(totals.coins[1].oi_change_24h, None);
+}
+
+#[test]
+fn totals_follow_a_coin_that_got_another_name() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let market = |exchange: &str, base: &str, mark: f64, minutes: i64| {
+        let mut market = row(exchange, base, mark, minute(minutes));
+        market.open_interest = coins(10.0, minute(minutes));
+        vec![market]
+    };
+    let hour_of_rounds = |bench: &mut Bench<Writer>, minutes: i64, base: &str| {
+        // One exchange names it differently, until the rule knows better.
+        let mut renamed = market("nado", base, 100.0, minutes);
+        renamed[0].identity.market_id = "the same market".into();
+        bench.record(minute(minutes), renamed);
+        bench.record(minute(minutes), market("bybit", "XAUX", 100.0, minutes));
+        bench.record(minute(minutes), market("bybit", "BTC", 7.0, minutes));
+    };
+    // Thirty hours: more than one step, and one of them in a packed day.
+    let last = 30 * 60;
+    for minutes in (0..=last).step_by(60) {
+        hour_of_rounds(&mut bench, minutes, "GOLDX");
+        bench.engine.tick(minute(minutes) + TICK_AT);
+    }
+    for minutes in 1..5 {
+        bench.engine.tick(minute(last + minutes) + TICK_AT);
+    }
+    let sums = |bench: &Bench<Writer>, coin: &str| -> Vec<(i64, f64, i64)> {
+        bench
+            .conn
+            .prepare(
+                "SELECT hour, oi_usd, markets FROM total WHERE kind = 2 AND key = ?1 ORDER BY hour",
+            )
+            .unwrap()
+            .query_map([coin], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? - hour_of(MONDAY),
+                    row.get(1)?,
+                    row.get(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let hours = |oi: f64, markets: i64| (0..=30).map(|h| (h, oi, markets)).collect::<Vec<_>>();
+    assert_eq!(sums(&bench, "GOLDX"), hours(1_000.0, 1));
+    let btc = sums(&bench, "BTC");
+    hour_of_rounds(&mut bench, last + 5, "XAUX");
+    assert_eq!(bench.coin("nado:XAUX"), "XAUX");
+
+    bench.engine.tick(minute(last + 5) + TICK_AT);
+    // A part of it. A restart goes on with the rest.
+    assert!(!sums(&bench, "GOLDX").is_empty());
+    assert!(sums(&bench, "GOLDX").len() < 31);
+    drop(bench);
+    let mut bench = writer(&folder, minute(last + 6));
+    for minutes in 6..9 {
+        bench.engine.tick(minute(last + minutes) + TICK_AT);
+    }
+    assert_eq!(sums(&bench, "GOLDX"), []);
+    assert_eq!(sums(&bench, "XAUX"), hours(2_000.0, 2));
+    assert_eq!(sums(&bench, "BTC"), btc);
+    let due = |sql: &str| -> i64 { bench.conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(due("SELECT COUNT(*) FROM coin_due"), 0);
+    // The copy of the packed day was made again.
+    let copy = open_read_only(&folder.join("backup/2026-12-28.sqlite")).unwrap();
+    let old = "SELECT COUNT(*) FROM total WHERE key = 'GOLDX'";
+    let old: i64 = copy.query_row(old, [], |row| row.get(0)).unwrap();
+    assert_eq!(old, 0);
+}
