@@ -6,6 +6,7 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
+    breadth::Breadth,
     census::{
         self,
         hyperliquid::HyperliquidWallets,
@@ -15,6 +16,8 @@ use ferris_market_data_backend::{
         Census, CensusConfig,
     },
     config::Config,
+    correlations,
+    daily_closes::DailyCloses,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
@@ -41,6 +44,7 @@ use ferris_market_data_backend::{
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    sectors,
     series::{self, SeriesConfig, SeriesService},
     sources, us_close,
     web::{self, AppState},
@@ -130,6 +134,8 @@ async fn main() -> anyhow::Result<()> {
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
+    let closes = DailyCloses::start(&recorder, &registry, sources::is_off);
+    let breadth = Breadth::start(&registry, &closes);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let market_history = MarketHistory::new(
         &config,
@@ -224,6 +230,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
+        .merge(correlations::router(registry.clone(), closes.clone()))
+        .merge(sectors::router(registry.clone()))
         .merge(impact::router(registry.clone()))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
@@ -295,6 +303,8 @@ async fn main() -> anyhow::Result<()> {
     state.shutdown_websockets().await;
     census.stop().await;
     past.stop().await;
+    breadth.stop().await;
+    closes.stop().await;
     settlements.stop().await;
     rounds.stop().await;
     exchange_status.stop();

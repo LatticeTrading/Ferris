@@ -49,6 +49,8 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - A coin's largest pools on decentralized exchanges, from GeckoTerminal: `GET /v1/dex/pools/{symbol}`; see [DEX pools](#dex-pools)
 - The Ethos accounts behind a coin, its project's and its founders': `GET /v1/ethos/tokens/{symbol}`; see [Ethos accounts of a coin](#ethos-accounts-of-a-coin)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- Which sector each market of an exchange belongs to: `GET /v1/sectors`; see [Sectors](#sectors)
+- How much an exchange's large perpetuals move like one market: `GET /v1/correlations`; see [Recorder](#recorder)
 - Hyperliquid's traders and vaults ranked, and the names they chose: `GET /v1/hyperliquid/traders`, `GET /v1/hyperliquid/vaults`, `GET /v1/hyperliquid/names`; see [Hyperliquid traders and vaults](#hyperliquid-traders-and-vaults)
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
@@ -1860,6 +1862,7 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | `asset.btc.korea-premium`, and of `eth` and `xrp`: how far Upbit's price in won is above Binance's in USDT at the exchange rate, since 2017; `asset.usdt.korea-premium`: the same of a USDT against the dollar, since 2024-06-07. `facts` has the rate and its day: there is none at weekends | Upbit, Binance, Frankfurter | 5 min; days before the last 200 for 24 h |
 | `asset.btc.` with `realized-price` (what all holders paid on average), `short-term-cost` (those of the last 155 days), `mvrv`; daily since 2011. `asset.eth.mvrv` is from Coin Metrics | Explore21 | 6 h |
 | `market.open-interest`, `exchange.{id}.open-interest`; for coins that had $10M open since the start `asset.{coin}.` with `open-interest`, `open-interest-share`, `funding`. Hourly | the [recorder](#recorder); without it they are not listed | 1 min |
+| `market.breadth-above-50d.{exchange}`, `market.breadth-above-200d.{exchange}`, `market.breadth-up.{exchange}` for `binance`, `bybit` and `hyperliquid`: the share of its coins that closed above the average of their last 50 or 200 daily closes, or higher than the day before. A coin counts once, on days with every close it needs; a day with fewer than 30 coins has no point, nor has the newest one until nine tenths of the coins are in. No stocks, indexes or commodities. Coins delisted before recording began are missing. `503` with `Retry-After` until the first closes are loaded | the [recorder](#recorder)'s daily closes; without it they are not listed | 5 min |
 
 A source named in `SOURCES_OFF` is left out, and so is every figure computed from it.
 
@@ -2001,6 +2004,25 @@ Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVA
 
 `GET /v1/capabilities` lists the same for each exchange under `history`, by metric: `{state, reason, from, intervals, products}`. `from` is the earliest time of the exchange or the recorder, not of a market. `intervals` has only those that are really filled and is empty for `funding`.
 
+### Sectors
+
+`GET /v1/sectors?exchange=bybit`
+
+```json
+{
+  "exchange": "bybit", "listVersion": 2873410125, "fetchedAt": 1798344466107, "stale": false,
+  "sectors": [{"id": "layer1", "name": "Layer 1"}, {"id": "defi", "name": "DeFi"},
+    {"id": "ai", "name": "AI"}, {"id": "stocks", "name": "Stocks"}],
+  "markets": {"[\"bybit\",\"perp\",\"linear\",null,\"CVXSTOCKUSDT\"]": "stocks"}
+}
+```
+
+- `assetClass` decides first: `stock` and `preIpo` are in `stocks`, and only a `crypto` market is looked up by its coin in `src/data/coins.json`, where `sector` is kept by hand. Every other market is absent.
+- The markets are the active ones of the catalog without `params`, on Binance also those of COIN-M. Kept for 6 hours, Hyperliquid's for one.
+- `listVersion` is a number that changes with every edit of the table.
+- While Hyperliquid's categories cannot be read and none are known, its builder markets are absent, `stale` is `true`, and the next try is a minute later.
+- Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `502` when the catalog cannot be read.
+
 #### `GET /v1/funding-summary/{exchange}`
 
 What every perpetual of an exchange paid, read from the table the job `funding` of the [recorder](#recorder) fills. No parameters. Kept for 5 minutes; no exchange is asked.
@@ -2071,6 +2093,8 @@ A day's file also holds what other modules keep of that day and cannot fetch aga
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
 Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+
+**Daily closes** (job `closes`). 1,000 daily closes of every dollar perpetual of a coin on Binance USD-M, Bybit and Hyperliquid itself, for the series `market.breadth-…`; and for each exchange somebody asked `GET /v1/correlations` about in the last 7 days, 366 of its 150 most traded perpetuals, which go first. All fetched through `fetchOHLCV`: once, and from then on the new day at 00:10 UTC. New listings are looked for every hour. One request at a time and at most 5 a second: Binance 96 a minute for 1,000 closes each (a fifth of its limit, about 9 minutes for all), Bitfinex 6 a minute, Lighter 12, Nado and Phoenix 24, TxFlow 60, Apex 120, Extended 200. Hyperliquid's come out of what its weight leaves for one-time loads, about 19 minutes for 150 markets of 366 closes and 90 for all of 1,000. The backups leave them out.
 
 **Settled funding** (job `funding`). Nine exchanges publish what perpetuals paid. A task for each fetches 90 days of every one, the most traded first and the last weeks of all before anything older, and then each settlement a few minutes after it, Hyperliquid's and Lighter's once a day. Binance USD-M and Aster answer for all markets at once. The requests share the budgets of `/v1/market-history` and go after its users', Hyperliquid's first fill within 240 weight a minute: it takes about 6 hours for 391 markets, the others up to two. A restart goes on where it stopped. A few minutes after every full hour the job also notes the rate the rounds saw in the ten minutes before, for Hyperliquid, Lighter, Bitfinex, Nado, Variational and TxFlow.
 
@@ -2196,6 +2220,31 @@ How much of a market's open interest was added and removed at each price. Worked
 - `price` is the market's mark price of the recorded minute nearest to the close, at most 10 minutes away. Markets without one are left out.
 - `closedAt` is `null`, and `prices` empty, when nothing was recorded around the close or the table does not cover the year. `nextCloseAt` is `null` where the table ends.
 
+#### `GET /v1/correlations`
+
+How much an exchange's 150 most traded perpetuals moved like one of its markets. A request asks no exchange and waits for none; it makes the job `closes` load what is missing, the asked market first.
+
+| Parameter | Meaning |
+|---|---|
+| `exchange` | Required. |
+| `market` | Required: the `marketId` of a recorded perpetual or dated future. |
+| `days` | 30 to 365, default 90. |
+
+```json
+{
+  "exchange": "bybit", "days": 90, "through": 1798243200000, "loaded": 150, "of": 150,
+  "market": {"marketId": "[\"bybit\",\"perp\",\"linear\",null,\"BTCUSDT\"]", "symbol": "BTC/USDT", "base": "BTC"},
+  "rows": [
+    {"marketId": "[\"bybit\",\"perp\",\"linear\",null,\"ETHUSDT\"]", "symbol": "ETH/USDT", "base": "ETH",
+     "correlation": 0.87, "beta": 1.31, "samples": 90}
+  ]
+}
+```
+
+- `correlation` is Pearson's, of the daily returns ln(close / close the day before), matched by day. `beta` says how many percent the row's market moved when the asked one moved 1%. Both are `null` with fewer than 20 shared days, which `samples` counts.
+- `through` is the start of the newest day used, never the running one; `null` until the asked market has a close.
+- Of the `of` markets, the asked one included, `loaded` have all their days or were refused by the exchange, which is asked again an hour later. While `loaded` is smaller, ask again after 15 seconds. The 150 are chosen once a day.
+- Errors: `400 VALIDATION_ERROR` and `BAD_SYMBOL` (a market never recorded), `422 INVALID_EXCHANGE`, `501 UNSUPPORTED_FEATURE` for an exchange without candles or switched off, `503 RECORDER_OFF`.
 #### `GET /v1/liquidations`
 
 What the job `liquidations` stored, read from the database for each request. Query: `exchange`; `marketId` (default: all markets); `since` (ms, default 24 hours ago, at most 7 days ago); `until` (ms, exclusive, default now); `limit` (1 to 5,000, default 1,000, the newest).

@@ -1,6 +1,9 @@
+pub mod breadth;
 pub mod census;
 pub mod coins;
 pub mod config;
+pub mod correlations;
+pub mod daily_closes;
 pub mod defillama;
 pub mod dex_pools;
 pub mod errors;
@@ -21,6 +24,7 @@ pub mod orderbook;
 mod proxy_cache;
 pub mod realtime;
 pub mod recorder;
+pub mod sectors;
 pub mod series;
 pub mod sources;
 pub mod us_close;

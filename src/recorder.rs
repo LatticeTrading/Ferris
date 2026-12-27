@@ -54,6 +54,7 @@ mod writer;
 
 pub(crate) use block::six_digits;
 pub use figures::{DepthFigures, ExchangeState, Figures, MarketFigures, DEPTH_MIN_OI_USD, WINDOWS};
+pub(crate) use market::is_dollar;
 pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use oi_profile::{OiProfile, ProfileRow};
 pub use routes::router;
@@ -510,11 +511,14 @@ impl Recorder {
             .await
     }
 
-    /// Stores daily closes of one market, each with any time of its day in ms.
-    /// [`Recorder::closes`] reads them.
+    /// Stores daily closes of one market, each with any time of its day in ms,
+    /// and that the exchange was asked for the days from `asked.0` until
+    /// `asked.1`. Days asked before and these must leave no gap between them.
+    /// [`Recorder::closes`] reads both.
     pub async fn record_closes(
         &self,
         market_id: &str,
+        asked: (i64, i64),
         closes: Vec<(i64, f64)>,
     ) -> Result<(), StoreError> {
         let market = self.known(market_id)?.id;
@@ -526,6 +530,12 @@ impl Recorder {
                 for (day, close) in closes {
                     insert.execute((market, day_of(day), close))?;
                 }
+                db.prepare_cached(
+                    "INSERT INTO daily_close_asked (market, first, until) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (market) DO UPDATE
+                     SET first = min(first, excluded.first), until = max(until, excluded.until)",
+                )?
+                .execute((market, day_of(asked.0), day_of(asked.1)))?;
                 Ok(())
             })
             .await
