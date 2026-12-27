@@ -150,7 +150,7 @@ impl Normal {
 
 /// Reorders `values`, of which there is one at least.
 fn median(values: &mut [f32]) -> f64 {
-    let is_even = values.len() % 2 == 0;
+    let is_even = values.len().is_multiple_of(2);
     let middle = values.len() / 2;
     let (below, middle, _) = values.select_nth_unstable_by(middle, f32::total_cmp);
     let upper = f64::from(*middle);
