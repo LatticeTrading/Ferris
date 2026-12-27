@@ -40,7 +40,7 @@ fn user(profile_id: u64, name: &str, score: u32) -> Value {
         "id": profile_id * 10, "profileId": profile_id, "displayName": name,
         "username": name.to_lowercase(), "avatarUrl": "https://example.com/a.jpg",
         "score": score, "status": "ACTIVE",
-        "userkeys": [format!("profileId:{profile_id}"), "service:x.com:123"],
+        "userkeys": [format!("profileId:{profile_id}"), format!("service:x.com:{profile_id}")],
         "xpTotal": 7039, "xpStreakDays": 5, "influenceFactor": 6,
         "influenceFactorPercentile": 1, "humanVerificationStatus": "VERIFIED",
         "links": {
@@ -57,6 +57,24 @@ fn user(profile_id: u64, name: &str, score: u32) -> Value {
             }]
         }
     })
+}
+
+/// Somebody Ethos knows only by these keys.
+fn without_profile(mut person: Value, userkeys: &[&str]) -> Value {
+    person["profileId"] = Value::Null;
+    person["userkeys"] = json!(userkeys);
+    person
+}
+
+/// The market about the X account 77, which has no Ethos profile.
+fn market_without_profile() -> Value {
+    let mut market = market(13, 0, "Jeff", "1000000000000000000", "99000000000000000000");
+    market["userkey"] = json!("service:x.com:77");
+    market["subject"] = without_profile(
+        user(0, "Jeff", 1997),
+        &["service:x.com:77", "address:0xAbCd"],
+    );
+    market
 }
 
 fn market(id: u64, profile_id: u64, name: &str, volume_24h: &str, backing: &str) -> Value {
@@ -83,7 +101,10 @@ fn markets_page(cursor: Option<u64>) -> Value {
         }),
         Some(_) => json!({
             "nextCursor": null,
-            "values": [market(19, 28398, "Biti", "37354346503700088355", "33659789766109280989")]
+            "values": [
+                market(19, 28398, "Biti", "37354346503700088355", "33659789766109280989"),
+                market_without_profile(),
+            ]
         }),
     }
 }
@@ -150,6 +171,17 @@ async fn mock(
             "totals": {"totalUsers": 3522, "totalProfiles": 1631, "totalNonProfiles": 1891}
         }),
         "user/by/x/Brandon" | "user/by/profile-id/21086" => user(21086, "Brandon", 1406),
+        "user/by/x/Jeff" => without_profile(user(0, "Jeff", 1997), &["service:x.com:77"]),
+        "user/by/address/0xabcd" => without_profile(user(0, "Jeff", 1997), &["address:0xabcd"]),
+        "user/by/x/Stranger" => without_profile(
+            user(0, "Stranger", 1200),
+            &["service:x.com:78", "address:0xef"],
+        ),
+        "user/by/profile-id/28398" => {
+            let mut biti = user(28398, "Biti", 1406);
+            biti["userkeys"] = json!([]);
+            biti
+        }
         "user/by/x/nobody" => return not_found("User not found", "USER_NOT_FOUND"),
         "score/history" => json!([
             {"date": "2026-12-13T06:00:00.000Z", "score": 1481},
@@ -164,6 +196,12 @@ async fn mock(
                 ),
             )
                 .into_response();
+        }
+        "users/search" if param("query").as_deref() == Some("jeff") => {
+            json!({"total": 2, "values": [
+                without_profile(user(0, "Jeff", 1997), &["service:x.com:77"]),
+                without_profile(user(0, "Stranger", 1200), &["service:x.com:78"]),
+            ]})
         }
         "users/search" => json!({"total": 1, "values": [user(21086, "Brandon", 1406)]}),
         "markets" => json!({"values": [], "total": 243, "limit": 1, "offset": 0}),
@@ -250,15 +288,15 @@ async fn markets_are_paged_projected_sorted_and_cached() {
     assert_eq!(body["source"], "ethos");
     assert_eq!(body["stale"], false);
     assert_eq!(body["whufUsd"], 0.643);
-    assert_eq!(body["total"], 3);
-    assert_eq!(body["summary"]["markets"], 3);
+    assert_eq!(body["total"], 4);
+    assert_eq!(body["summary"]["markets"], 4);
     let ids: Vec<u64> = body["markets"]
         .as_array()
         .unwrap()
         .iter()
         .map(|m| m["id"].as_u64().unwrap())
         .collect();
-    assert_eq!(ids, [19, 20, 28], "largest 24h volume first");
+    assert_eq!(ids, [19, 20, 13, 28], "largest 24h volume first");
 
     let first = &body["markets"][1];
     assert!(close(&first["volume24h"], 28.990352557441974));
@@ -272,7 +310,7 @@ async fn markets_are_paged_projected_sorted_and_cached() {
         .body("/v1/ethos/markets?sort=backing&order=asc&limit=1")
         .await;
     assert_eq!(sorted["markets"][0]["id"], 19);
-    assert_eq!(sorted["total"], 3);
+    assert_eq!(sorted["total"], 4);
     let searched = harness.body("/v1/ethos/markets?search=BAT").await;
     assert_eq!(searched["total"], 1);
     assert_eq!(searched["markets"][0]["id"], 28);
@@ -390,11 +428,36 @@ async fn users_resolve_handles_and_link_their_market() {
 }
 
 #[tokio::test]
+async fn a_market_is_matched_by_any_shared_userkey() {
+    let harness = Harness::start().await;
+    // Neither the market's subject nor the user has a profile id.
+    for userkey in ["x:Jeff", "address:0xabcd"] {
+        let body = harness.body(&format!("/v1/ethos/users/{userkey}")).await;
+        assert_eq!(body["market"]["id"], 13, "{userkey}");
+        assert_eq!(body["market"]["subject"]["profileId"], Value::Null);
+    }
+    // The profile id still matches when no key does.
+    let biti = harness.body("/v1/ethos/users/profileId:28398").await;
+    assert_eq!(biti["market"]["id"], 19);
+}
+
+#[tokio::test]
+async fn people_who_share_nothing_get_no_market() {
+    let harness = Harness::start().await;
+    // Both lack a profile id, which must not count as the same one.
+    let stranger = harness.body("/v1/ethos/users/x:Stranger").await;
+    assert_eq!(stranger["market"], Value::Null);
+    let search = harness.body("/v1/ethos/users?search=jeff").await;
+    assert_eq!(search["users"][0]["marketId"], 13);
+    assert_eq!(search["users"][1]["marketId"], Value::Null);
+}
+
+#[tokio::test]
 async fn overview_combines_markets_prices_and_distribution() {
     let harness = Harness::start().await;
     let overview = harness.body("/v1/ethos/overview").await;
     assert_eq!(overview["prices"]["ethUsd"], 1551.7);
-    assert_eq!(overview["markets"]["count"], 3);
+    assert_eq!(overview["markets"]["count"], 4);
     assert_eq!(overview["users"]["totalProfiles"], 1631);
     assert_eq!(
         overview["scoreDistribution"][0],
