@@ -100,6 +100,7 @@ impl Setup {
         let settings = [
             "CFTC_BASE_URL",
             "COINGECKO_BASE_URL",
+            "COINMETRICS_BASE_URL",
             "ETHBEAT_BASE_URL",
             "FEDERALRESERVE_BASE_URL",
             "FISCALDATA_BASE_URL",
