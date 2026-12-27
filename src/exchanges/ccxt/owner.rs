@@ -14,7 +14,7 @@ use tokio::{
 
 use crate::{
     config::Config,
-    exchanges::traits::ExchangeError,
+    exchanges::{open_interest::Sweep, traits::ExchangeError},
     hyperliquid::Contexts,
     market_stats::MarketStatsSourceSnapshot,
     models::FetchMarketStatsParams,
@@ -30,6 +30,7 @@ use super::{
     statistics::{fetch_statistics, report_catalog_failure},
     statistics_profile,
     stream::{live_scope, prepare_live, statistics::StatisticsFeed, PreparedTopic},
+    sweeps::Sweeps,
     venue::{CatalogScope, Provider, ProviderConfig, Venue},
     venues::hyperliquid,
 };
@@ -59,6 +60,7 @@ struct ServiceInner {
     owners: HashMap<Venue, Owner>,
     live: LiveHub,
     contexts: Contexts,
+    sweeps: Sweeps,
 }
 
 struct Owner {
@@ -135,15 +137,17 @@ impl CcxtService {
             &config.hyperliquid_base_url,
             crate::hyperliquid::budget().clone(),
         )?;
+        let sweeps = Sweeps::new(config)?;
         let mut owners = HashMap::with_capacity(Venue::ALL.len());
         for (venue, config) in configs {
-            owners.insert(venue, Owner::start(venue, config)?);
+            owners.insert(venue, Owner::start(venue, config, sweeps.clone())?);
         }
         Ok(Self {
             inner: Arc::new(ServiceInner {
                 owners,
                 live: LiveHub::new(linger),
                 contexts,
+                sweeps,
             }),
         })
     }
@@ -290,6 +294,10 @@ impl CcxtService {
         response.await.map_err(|_| owner_stopped(venue))?
     }
 
+    pub(super) fn open_interest_sweep(&self, venue: Venue, scope: CatalogScope) -> Option<&Sweep> {
+        self.inner.sweeps.get(venue, scope)
+    }
+
     pub(super) async fn subscribe_statistics(
         &self,
         venue: Venue,
@@ -364,7 +372,7 @@ impl CcxtService {
 }
 
 impl Owner {
-    fn start(venue: Venue, config: ProviderConfig) -> Result<Self, ExchangeError> {
+    fn start(venue: Venue, config: ProviderConfig, sweeps: Sweeps) -> Result<Self, ExchangeError> {
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (stop, stopping) = watch::channel(false);
         let (finished_tx, finished) = watch::channel(false);
@@ -375,7 +383,7 @@ impl Owner {
         let thread = thread::Builder::new()
             .name(format!("ccxt-{}-catalog", venue.public_id()))
             .spawn(move || {
-                runtime.block_on(run_owner(venue, config, receiver, stopping));
+                runtime.block_on(run_owner(venue, config, sweeps, receiver, stopping));
                 drop(runtime);
                 finished_tx.send_replace(true);
             })
@@ -403,6 +411,7 @@ impl Drop for Owner {
 async fn run_owner(
     venue: Venue,
     config: ProviderConfig,
+    sweeps: Sweeps,
     mut commands: mpsc::Receiver<Command>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -414,6 +423,7 @@ async fn run_owner(
         catalogs: Catalogs::new(venue, config.clone()),
         snapshots: SnapshotPool::new(venue, &config),
         config,
+        sweeps,
     };
     // Commands whose catalog load just ended go before newer ones.
     let mut released = VecDeque::new();
@@ -460,6 +470,7 @@ struct OwnerLoop {
     /// the load has ended, so no arm waits for a load itself.
     catalogs: Catalogs<Command>,
     snapshots: SnapshotPool,
+    sweeps: Sweeps,
 }
 
 impl OwnerLoop {
@@ -636,9 +647,16 @@ impl OwnerLoop {
                 let catalog_failure = loaded.failed.clone();
                 // A failed call drops this fork, never the loaded catalog.
                 let mut provider = loaded.provider.fork();
+                let sweep = self.sweeps.get(venue, scope).cloned();
                 tokio::spawn(async move {
-                    let mut result =
-                        isolated(fetch_statistics(venue, &mut provider, &snapshot, &params)).await;
+                    let mut result = isolated(fetch_statistics(
+                        venue,
+                        &mut provider,
+                        &snapshot,
+                        &params,
+                        sweep,
+                    ))
+                    .await;
                     if let (Ok(statistics), Some(error)) = (&mut result, &catalog_failure) {
                         report_catalog_failure(venue, statistics, error);
                     }

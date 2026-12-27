@@ -69,10 +69,7 @@ async fn live_cold() {
             let cold = started.elapsed();
             let outcome = match result {
                 Ok(Ok(snapshot)) => format!("markets={}", snapshot.catalog.entries().len()),
-                Ok(Err(error)) => format!(
-                    "error={}",
-                    error.to_string().chars().take(90).collect::<String>()
-                ),
+                Ok(Err(error)) => format!("error={}", error.to_string().chars().take(90).collect::<String>()),
                 Err(_) => "timeout".into(),
             };
             let started = Instant::now();
@@ -94,21 +91,12 @@ async fn live_cold() {
     }
     let realtime = RealtimeService::new(service.clone());
     for (exchange, symbols) in [
-        (
-            "hyperliquid",
-            ["BTC/USDC:USDC", "ETH/USDC:USDC", "SOL/USDC:USDC"],
-        ),
+        ("hyperliquid", ["BTC/USDC:USDC", "ETH/USDC:USDC", "SOL/USDC:USDC"]),
         ("bybit", ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]),
-        (
-            "binance",
-            ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"],
-        ),
+        ("binance", ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]),
     ] {
         for symbol in symbols {
-            println!(
-                "BOOK {exchange} {symbol} {}",
-                first_book(&realtime, exchange, symbol).await
-            );
+            println!("BOOK {exchange} {symbol} {}", first_book(&realtime, exchange, symbol).await);
         }
     }
     let started = Instant::now();

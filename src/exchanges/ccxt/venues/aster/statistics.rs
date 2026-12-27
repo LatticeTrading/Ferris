@@ -196,9 +196,8 @@ pub(in crate::exchanges::ccxt) fn observe(
                 false,
             )
         }
-        MarketStatsFieldName::OpenInterest | MarketStatsFieldName::LastSettledFunding => {
-            not_requested_pair()
-        }
+        MarketStatsFieldName::OpenInterest => data.swept_open_interest(entry),
+        MarketStatsFieldName::LastSettledFunding => not_requested_pair(),
     }
 }
 
@@ -207,16 +206,10 @@ use crate::models::UnifiedMarketType::{Perp, Spot};
 pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     catalog_source: "aster:ccxt:loadMarkets",
     products: &[Spot, Perp],
-    unsupported: &[
-        (
-            MarketStatsFieldName::LastSettledFunding,
-            "last-settlement-not-provided",
-        ),
-        (
-            MarketStatsFieldName::OpenInterest,
-            "stock-method-not-supported",
-        ),
-    ],
+    unsupported: &[(
+        MarketStatsFieldName::LastSettledFunding,
+        "last-settlement-not-provided",
+    )],
     unsupported_products: &[],
     funding_kinds: &[FundingKind::Estimate],
     hourly: false,
@@ -227,7 +220,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     live_perp_fields: &[],
     limitations: &[
         "funding-intervals-per-market",
-        "open-interest-stock-method-not-supported",
+        "open-interest-read-per-market-within-five-minutes",
     ],
 };
 

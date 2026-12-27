@@ -17,6 +17,7 @@ use crate::{
     errors::ApiError,
     exchanges::{
         ccxt::{statistics_profile, Venue},
+        open_interest,
         registry::ExchangeRegistry,
         traits::{ExchangeError, MarketDataExchange},
     },
@@ -42,6 +43,12 @@ const RETURN_GRACE: Duration = Duration::from_secs(1);
 /// Oldest observation served to a returning viewer. Its fields are stale by
 /// then and say when they were received; past this a request waits.
 const RETAINED_FOR: Duration = Duration::from_secs(900);
+
+/// How long an HTTP request keeps its source running.
+const HTTP_LEASE: Duration = Duration::from_secs(90);
+/// The same where open interest is read market after market: long enough that
+/// asking once and again after a full round finds every market.
+const SWEEP_LEASE: Duration = Duration::from_secs(open_interest::EVERY.as_secs() + 60);
 
 fn retained(snapshot: &MarketStatsSourceSnapshot, now: Instant) -> bool {
     snapshot.catalog_known
@@ -97,6 +104,7 @@ struct ProjectionLease {
     acquisition_key: String,
     subscribers: usize,
     interest_ids: Vec<String>,
+    open_interest: bool,
 }
 
 struct SourceState {
@@ -112,6 +120,8 @@ struct SourceState {
     subscribers: usize,
     http_until: Option<Instant>,
     interest: HashMap<String, InterestDemand>,
+    /// Who asked for open interest at all: they keep the sweep running.
+    open_interest: InterestDemand,
 }
 
 impl SourceState {
@@ -155,6 +165,7 @@ struct PendingDemand {
     acquisition_key: String,
     armed: bool,
     interest_ids: Vec<String>,
+    open_interest: bool,
 }
 
 impl Drop for PendingDemand {
@@ -165,10 +176,14 @@ impl Drop for PendingDemand {
         let inner = self.inner.clone();
         let key = self.acquisition_key.clone();
         let interest_ids = std::mem::take(&mut self.interest_ids);
+        let open_interest = self.open_interest;
         tokio::spawn(async move {
             let mut state = inner.state.lock().await;
             if let Some(source) = state.sources.get_mut(&key) {
                 source.pending = source.pending.saturating_sub(1);
+                if open_interest {
+                    source.open_interest.pending = source.open_interest.pending.saturating_sub(1);
+                }
                 for id in interest_ids {
                     if let Some(demand) = source.interest.get_mut(&id) {
                         demand.pending = demand.pending.saturating_sub(1);
@@ -269,11 +284,25 @@ impl MarketStatsCoordinator {
             })?
             .acquisition(topic);
         let venue = Venue::from_public_id(&topic.exchange);
+        let open_interest = topic.fields.contains(&MarketStatsFieldName::OpenInterest);
+        let http_lease = if open_interest
+            && exchange
+                .market_stats_source()
+                .is_some_and(|source| source.open_interest_sweep(&params).is_some())
+        {
+            SWEEP_LEASE
+        } else {
+            HTTP_LEASE
+        };
         let acquisition_key = serde_json::to_string(&(&topic.exchange, &params))
             .map_err(|error| ApiError::Exchange(ExchangeError::Internal(error.to_string())))?;
         let interest_ids = if venue
-            .is_some_and(|venue| statistics_profile::selected_open_interest(venue).is_some())
-            && topic.fields.contains(&MarketStatsFieldName::OpenInterest)
+            .and_then(|venue| {
+                let product = statistics_profile::all_market_product(&topic.params);
+                statistics_profile::selected_open_interest(venue, product)
+            })
+            .is_some()
+            && open_interest
         {
             topic
                 .market_ids
@@ -315,6 +344,7 @@ impl MarketStatsCoordinator {
                         subscribers: 0,
                         http_until: None,
                         interest: HashMap::new(),
+                        open_interest: InterestDemand::default(),
                     }
                 });
             if !source.has_demand(Instant::now()) {
@@ -328,6 +358,9 @@ impl MarketStatsCoordinator {
                 }
             }
             source.pending += 1;
+            if open_interest {
+                source.open_interest.pending += 1;
+            }
             for id in &interest_ids {
                 let demand = source.interest.entry(id.clone()).or_default();
                 if !demand.has_demand(Instant::now())
@@ -371,6 +404,7 @@ impl MarketStatsCoordinator {
             acquisition_key: acquisition_key.clone(),
             armed: true,
             interest_ids: interest_ids.clone(),
+            open_interest,
         };
         let grace = Instant::now() + RETURN_GRACE;
         loop {
@@ -423,17 +457,26 @@ impl MarketStatsCoordinator {
                         if persistent {
                             demand.subscribers += 1;
                         } else {
-                            demand.http_until = Some(Instant::now() + Duration::from_secs(90));
+                            demand.http_until = Some(Instant::now() + HTTP_LEASE);
                         }
                     }
                 }
                 source.pending -= 1;
+                if open_interest {
+                    source.open_interest.pending -= 1;
+                }
                 demand.armed = false;
                 if valid.is_ok() {
                     if persistent {
                         source.subscribers += 1;
+                        source.open_interest.subscribers += usize::from(open_interest);
                     } else {
-                        source.http_until = Some(Instant::now() + Duration::from_secs(90));
+                        // Never shorten what an earlier request was given.
+                        let until = Some(Instant::now() + http_lease);
+                        source.http_until = source.http_until.max(until);
+                        if open_interest {
+                            source.open_interest.http_until = until;
+                        }
                     }
                 }
                 source.wake.notify_one();
@@ -444,6 +487,7 @@ impl MarketStatsCoordinator {
                             acquisition_key,
                             subscribers: 0,
                             interest_ids,
+                            open_interest,
                         }
                     });
                     lease.subscribers += 1;
@@ -466,12 +510,17 @@ impl MarketStatsCoordinator {
         };
         let acquisition_key = lease.acquisition_key.clone();
         let interest_ids = lease.interest_ids.clone();
+        let open_interest = lease.open_interest;
         lease.subscribers -= 1;
         if lease.subscribers == 0 {
             state.projections.remove(key);
         }
         if let Some(source) = state.sources.get_mut(&acquisition_key) {
             source.subscribers = source.subscribers.saturating_sub(1);
+            if open_interest {
+                source.open_interest.subscribers =
+                    source.open_interest.subscribers.saturating_sub(1);
+            }
             for id in interest_ids {
                 if let Some(demand) = source.interest.get_mut(&id) {
                     demand.subscribers = demand.subscribers.saturating_sub(1);
@@ -634,6 +683,7 @@ async fn run_source(
     let mut live_changed = false;
     let mut bulk_ready = current;
     let mut in_flight: Option<SourceCall> = None;
+    let mut sweep: Option<open_interest::Hold> = None;
     let mut outcome: Option<(
         Result<MarketStatsSourceSnapshot, ExchangeError>,
         Vec<String>,
@@ -659,6 +709,14 @@ async fn run_source(
                 }
                 source.worker = None;
                 return;
+            }
+            if !source.open_interest.has_demand(now) {
+                sweep = None;
+            } else if sweep.is_none() {
+                sweep = exchange
+                    .market_stats_source()
+                    .and_then(|source| source.open_interest_sweep(&params))
+                    .map(open_interest::Sweep::hold);
             }
             if maintained && !live_ready && now >= live_bootstrap {
                 live_error =

@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ccxt::{value::get_value_k, Params, Value};
+use ccxt::{
+    value::{get_value_k, set_value},
+    Params, Value,
+};
 use serde_json::{json, Map, Value as JsonValue};
 use tokio::time::Instant;
 
@@ -236,7 +239,14 @@ async fn acquire_bybit_open_interest(
         let Some(ticker) = acquired.row(BYBIT_TICKERS, entry).row else {
             continue;
         };
-        let raw = get_value_k(ticker, "info");
+        let mut raw = get_value_k(ticker, "info");
+        if entry.market.market_type != UnifiedMarketType::Option {
+            // `openInterest` adds longs and shorts; the single count has a
+            // field of its own. Without it the open interest is unknown.
+            // Option tickers have only `openInterest`, and it counts one side.
+            let single = get_value_k(&raw, "singleOpenInterest");
+            set_value(&mut raw, &Value::from("openInterest"), single);
+        }
         let market = Value::from_json(&entry.raw);
         let result = run_call(
             provider,

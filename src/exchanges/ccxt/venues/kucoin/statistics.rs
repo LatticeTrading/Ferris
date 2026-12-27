@@ -8,7 +8,7 @@ use crate::{
             acquisition::{finish, run_call, Acquired},
             fields::{
                 funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
-                price_value, volume_field,
+                price_value, unavailable, volume_field,
             },
             scalars::{nonneg_number, positive_integer, raw_lexical},
             Receipt,
@@ -179,22 +179,36 @@ pub(in crate::exchanges::ccxt) fn observe(
                 return missing_pair(OPEN_INTEREST, interest.error);
             };
             let info = get_value_k(row, "info");
-            match nonneg_number(&get_value_k(&info, "openInterest")) {
-                Err(()) => invalid_pair(OPEN_INTEREST, interest.receipt),
-                Ok(None) => missing_pair(OPEN_INTEREST, interest.error),
-                Ok(Some(amount)) => (
-                    observed(
-                        OPEN_INTEREST,
-                        MarketStatsValue::OpenInterest(OpenInterestValue {
-                            open_interest_amount: Some(amount),
-                            open_interest_value: None,
-                        }),
-                        positive_integer(&get_value_k(row, "timestamp")),
-                        interest.receipt,
-                    ),
-                    interest.receipt.map(|receipt| receipt.at),
+            // Lots. The multiplier of a lot is coins, on an inverse contract USD.
+            let contracts = match nonneg_number(&get_value_k(&info, "openInterest")) {
+                Err(()) => return invalid_pair(OPEN_INTEREST, interest.receipt),
+                Ok(None) => return missing_pair(OPEN_INTEREST, interest.error),
+                Ok(Some(contracts)) => contracts,
+            };
+            let Some(size) = entry.market.contract_size else {
+                return (unavailable("contract-size-not-provided"), None);
+            };
+            let open = Some(contracts * size);
+            let value = if entry.inverse == Some(true) {
+                OpenInterestValue {
+                    open_interest_amount: None,
+                    open_interest_value: open,
+                }
+            } else {
+                OpenInterestValue {
+                    open_interest_amount: open,
+                    open_interest_value: None,
+                }
+            };
+            (
+                observed(
+                    OPEN_INTEREST,
+                    MarketStatsValue::OpenInterest(value),
+                    positive_integer(&get_value_k(row, "timestamp")),
+                    interest.receipt,
                 ),
-            }
+                interest.receipt.map(|receipt| receipt.at),
+            )
         }
         MarketStatsFieldName::PriceChange24h => {
             crate::exchanges::ccxt::statistics::fields::change_field(
@@ -279,7 +293,7 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     limitations: &[
         "price-change-24h-contracts-no-open-price",
         "funding-next-period-estimate",
-        "open-interest-amount-is-native-contracts",
+        "open-interest-inverse-value-is-USD",
         "contract-volume-in-native-units",
         "contract-acquisition-includes-all-contract-types",
     ],

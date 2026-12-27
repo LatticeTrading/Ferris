@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    exchanges::traits::ExchangeError,
+    exchanges::{open_interest, traits::ExchangeError},
     models::{
         CapabilityState, FeatureCapability, FundingKind, MarketStatsAllMarketsCapability,
         MarketStatsCapabilities, MarketStatsFieldName, MarketStatsScope,
@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    catalog::catalog_scope, stream::statistics::StatisticsFeed, venues, CatalogScope, Venue,
+    catalog::catalog_scope, stream::statistics::StatisticsFeed, sweeps, venues, CatalogScope, Venue,
 };
 
 pub(super) const FIELDS: [MarketStatsFieldName; 8] = [
@@ -44,7 +44,7 @@ pub(in crate::exchanges::ccxt) struct Profile {
     /// Fields deliberately excluded from perpetual bulk polls, not all live output.
     pub live_perp_fields: &'static [MarketStatsFieldName],
     pub live: Option<&'static LiveStatisticsPolicy>,
-    /// Selected OI is the only demand acquisition supported by the request API.
+    /// Options whose OI is asked for one by one need selected markets.
     /// The value is the venue's validation message when selection is absent.
     pub selected_open_interest: Option<&'static str>,
     pub expire_funding_at_payment: bool,
@@ -69,8 +69,28 @@ pub(crate) fn live_statistics(venue: Venue) -> Option<&'static LiveStatisticsPol
     venues::statistics_profile(venue).live
 }
 
-pub(crate) fn selected_open_interest(venue: Venue) -> Option<&'static str> {
-    venues::statistics_profile(venue).selected_open_interest
+/// The complaint about a request for the open interest of all these markets,
+/// where only selected ones are asked for.
+pub(crate) fn selected_open_interest(
+    venue: Venue,
+    product: UnifiedMarketType,
+) -> Option<&'static str> {
+    venues::statistics_profile(venue)
+        .selected_open_interest
+        .filter(|_| product == UnifiedMarketType::Option)
+}
+
+/// How old an observation may be before it says that it is stale.
+pub(crate) fn stale_after(
+    venue: Venue,
+    product: UnifiedMarketType,
+    field: MarketStatsFieldName,
+) -> Duration {
+    if field == MarketStatsFieldName::OpenInterest && sweeps::covers(venue, product) {
+        open_interest::STALE_AFTER
+    } else {
+        STALE_AFTER
+    }
 }
 
 pub(crate) fn expire_funding_at_payment(venue: Venue) -> bool {
@@ -289,6 +309,12 @@ pub(super) fn capabilities(venue: Venue) -> MarketStatsCapabilities {
         .into(),
         poll_interval_ms: POLL_INTERVAL.as_millis() as u64,
         stale_after_ms: STALE_AFTER.as_millis() as u64,
+        field_stale_after_ms: products
+            .iter()
+            .flat_map(|&product| FIELDS.map(|field| (field, stale_after(venue, product, field))))
+            .filter(|(_, after)| *after != STALE_AFTER)
+            .map(|(field, after)| (field, after.as_millis() as u64))
+            .collect(),
         ws: MarketStatsWsCapability {
             snapshot: true,
             delta: true,

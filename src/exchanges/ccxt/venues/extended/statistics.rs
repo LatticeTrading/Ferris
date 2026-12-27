@@ -14,7 +14,7 @@ use crate::{
                 funding_field, invalid_pair, missing_pair, not_requested_pair, observed,
                 price_field, volume_field,
             },
-            scalars::{exchange_time, nonneg_number},
+            scalars::{exchange_time, nonneg_number, one_side},
         },
         statistics_profile::Profile,
         venue::{CatalogScope, Provider, Venue},
@@ -111,8 +111,9 @@ pub(in crate::exchanges::ccxt) fn observe(
                 (Err(()), _) | (_, Err(())) => invalid_pair(EXTENDED_TICKERS, ticker.receipt),
                 (Ok(None), Ok(None)) => missing_pair(EXTENDED_TICKERS, ticker.error),
                 (amount, value) => {
-                    let amount = amount.ok().flatten();
-                    let value = value.ok().flatten();
+                    // Extended adds longs and shorts together, in both members.
+                    let amount = amount.ok().flatten().map(one_side);
+                    let value = value.ok().flatten().map(one_side);
                     (
                         observed(
                             EXTENDED_TICKERS,

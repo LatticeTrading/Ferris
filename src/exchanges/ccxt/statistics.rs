@@ -19,18 +19,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio::time::Instant;
 
 use crate::{
-    exchanges::traits::ExchangeError,
+    exchanges::{
+        open_interest::{Market, Sweep},
+        traits::ExchangeError,
+    },
     market_stats::MarketStatsSourceSnapshot,
     models::{
         CapabilityState, FetchMarketStatsParams, MarketStatsField, MarketStatsFieldName,
-        MarketStatsFieldState, MarketStatsRow, MarketStatsSourceFailure, UnifiedMarketType,
+        MarketStatsFieldState, MarketStatsRow, MarketStatsSourceFailure, MarketStatsValue,
+        UnifiedMarketType,
     },
 };
 
 use super::{
     catalog::CatalogMarket,
     owner::CatalogSnapshot,
-    statistics_profile::{catalog_products, field_support, FIELDS, POLL_INTERVAL},
+    statistics_profile::{
+        catalog_products, field_support, selected_open_interest, FIELDS, POLL_INTERVAL,
+    },
+    sweeps,
     venue::{Provider, Venue},
     venues,
 };
@@ -70,6 +77,7 @@ pub(super) async fn fetch_statistics(
     provider: &mut Provider,
     snapshot: &CatalogSnapshot,
     params: &FetchMarketStatsParams,
+    sweep: Option<Sweep>,
 ) -> Result<MarketStatsSourceSnapshot, ExchangeError> {
     let scope = snapshot.scope;
     let catalog = &snapshot.catalog;
@@ -82,6 +90,18 @@ pub(super) async fn fetch_statistics(
     venues::dispatch!(venue, exchange => exchange::statistics::acquire(
         provider, scope, snapshot, params, &mut acquired, &mut failures
     ).await);
+
+    if let Some(sweep) = sweep.filter(|_| params.include_bulk) {
+        list_markets(venue, &sweep, catalog.entries(), &acquired);
+        if let Some(message) = sweep.failure() {
+            failures.push(MarketStatsSourceFailure {
+                source: sweep.source().into(),
+                reason: "upstream-failure".into(),
+                message,
+            });
+        }
+        acquired.sweep = Some(sweep);
+    }
 
     let mut rows = Vec::new();
     let mut field_received_at = HashMap::new();
@@ -148,6 +168,40 @@ pub(super) async fn fetch_statistics(
     })
 }
 
+/// Tells the sweep which markets trade, and how much.
+fn list_markets(venue: Venue, sweep: &Sweep, entries: &[CatalogMarket], acquired: &Acquired) {
+    let mut ranked = false;
+    let markets = entries
+        .iter()
+        .filter(|entry| entry.market.active && sweeps::covers(venue, entry.market.market_type))
+        .filter(|entry| entry.inverse != Some(true) || entry.market.contract_size.is_some())
+        .filter_map(|entry| {
+            let (field, _) = venues::dispatch!(venue, exchange => exchange::statistics::observe(
+                entry, MarketStatsFieldName::Volume24h, acquired
+            ));
+            let volume = match field.value {
+                Some(MarketStatsValue::Volume24h(volume)) => {
+                    ranked = true;
+                    volume.quote_volume.or(volume.base_volume)
+                }
+                _ => None,
+            };
+            Some(Market {
+                id: entry.market.identity.as_ref()?.exchange_market_id.clone(),
+                volume: volume.unwrap_or(0.0),
+                usd_per_contract: entry
+                    .market
+                    .contract_size
+                    .filter(|_| entry.inverse == Some(true)),
+            })
+        })
+        .collect();
+    // Without tickers the order would be arbitrary: keep the list there is.
+    if ranked {
+        sweep.list(markets);
+    }
+}
+
 /// The values are new but the catalog they are listed by could not be reloaded:
 /// say so, and stop vouching that the list is complete.
 pub(super) fn report_catalog_failure(
@@ -195,7 +249,7 @@ pub(in crate::exchanges::ccxt) fn build_fields(
                 let profile = venues::statistics_profile(venue);
                 if !bulk
                     && !(name == MarketStatsFieldName::OpenInterest
-                        && profile.selected_open_interest.is_some())
+                        && selected_open_interest(venue, product).is_some())
                 {
                     (not_requested(), None)
                 } else if !entry.market.active {

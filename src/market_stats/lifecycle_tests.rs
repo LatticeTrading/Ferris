@@ -23,6 +23,7 @@ use super::{
 use crate::{
     errors::ApiError,
     exchanges::{
+        open_interest::{Plan, Sweep},
         registry::ExchangeRegistry,
         traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
     },
@@ -75,6 +76,7 @@ impl SourceCall {
 struct FakeExchange {
     venue: &'static str,
     live: Option<mpsc::UnboundedSender<policy::LiveCall>>,
+    sweep: Option<Sweep>,
     started: mpsc::UnboundedSender<SourceCall>,
     calls: AtomicUsize,
     active: AtomicUsize,
@@ -133,6 +135,7 @@ impl MarketStatsSource for FakeExchange {
             upstream_mode: "sharedPolling".into(),
             poll_interval_ms: 30_000,
             stale_after_ms: 90_000,
+            field_stale_after_ms: BTreeMap::new(),
             ws: MarketStatsWsCapability {
                 snapshot: true,
                 delta: true,
@@ -143,6 +146,10 @@ impl MarketStatsSource for FakeExchange {
             payment_interval_ms: Some(3_600_000),
             limitations: vec![],
         })
+    }
+
+    fn open_interest_sweep(&self, _: &serde_json::Value) -> Option<&Sweep> {
+        self.sweep.as_ref()
     }
 
     async fn fetch_market_stats(
@@ -277,6 +284,7 @@ fn fixture() -> (Arc<MarketStatsCoordinator>, SourceController) {
     let exchange = Arc::new(FakeExchange {
         venue: VENUE,
         live: None,
+        sweep: None,
         started,
         calls: AtomicUsize::new(0),
         active: AtomicUsize::new(0),
