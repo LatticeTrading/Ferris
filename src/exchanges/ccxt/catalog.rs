@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use serde_json::Value as JsonValue;
 
 use crate::exchanges::traits::ExchangeError;
-use crate::models::{FetchMarketsParams, UnifiedMarket, UnifiedMarketType};
+use crate::models::{AssetClass, FetchMarketsParams, UnifiedMarket, UnifiedMarketType};
 
 use super::convert::convert_market;
 use super::venue::Venue;
@@ -108,6 +108,16 @@ impl Catalog {
             market_ids: by_market_id,
             ccxt_symbols: by_ccxt_symbol,
         })
+    }
+
+    /// Give a class, by native id, to the markets whose own metadata names none.
+    pub(super) fn classify(&mut self, classes: &HashMap<String, AssetClass>) {
+        for entry in &mut self.entries {
+            let market = &mut entry.market;
+            if let (None, Some(identity)) = (market.asset_class, &market.identity) {
+                market.asset_class = classes.get(&identity.exchange_market_id).copied();
+            }
+        }
     }
 
     pub fn entries(&self) -> &[CatalogMarket] {

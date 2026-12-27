@@ -51,6 +51,7 @@ fn live_failure_is_not_the_polling_exclusion_list_or_all_emitted_fields() {
             base: "BTC".into(),
             quote: "USDC".into(),
             market_type: UnifiedMarketType::Perp,
+            asset_class: None,
             active: true,
             min_order_size: None,
             tick_size: None,

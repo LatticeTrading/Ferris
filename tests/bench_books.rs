@@ -78,6 +78,7 @@ async fn info(State(upstream): State<Upstream>, Json(request): Json<Value>) -> J
         Some("spotMeta") => spot_meta(),
         Some("spotMetaAndAssetCtxs") => json!([spot_meta(), [context("0.14")]]),
         Some("perpDexs") => json!([null]),
+        Some("perpCategories") => json!([]),
         Some("metaAndAssetCtxs") => {
             let universe: Vec<Value> = (0..upstream.markets)
                 .map(|i| json!({"name": coin(i), "szDecimals": 5, "maxLeverage": 50, "onlyIsolated": false}))
@@ -101,7 +102,9 @@ async fn serve(socket: WebSocket, upstream: Upstream) {
     tokio::spawn(async move {
         while let Some(Ok(message)) = receiver.next().await {
             if let AxumWsMessage::Text(text) = message {
-                let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
                 match frame["method"].as_str() {
                     Some("subscribe") => {
                         subscribed.fetch_add(1, Ordering::AcqRel);
@@ -244,7 +247,9 @@ async fn run(feeds: usize, frames: usize, levels: usize, markets: usize) -> Run 
         tasks.push(tokio::spawn(async move {
             loop {
                 match receiver.recv().await {
-                    Ok(RealtimeUpdate::OrderBook(book)) if book.timestamp == Some(last) => return receiver,
+                    Ok(RealtimeUpdate::OrderBook(book)) if book.timestamp == Some(last) => {
+                        return receiver
+                    }
                     Ok(RealtimeUpdate::Error(error)) => eprintln!("upstream error: {error}"),
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
@@ -256,10 +261,17 @@ async fn run(feeds: usize, frames: usize, levels: usize, markets: usize) -> Run 
     upstream.blast.send_replace((feeds, 20, BASE_TIME));
     tokio::time::sleep(Duration::from_millis(500)).await;
     let go = Instant::now();
-    upstream.blast.send_replace((feeds, rounds, BASE_TIME + 1_000_000));
+    upstream
+        .blast
+        .send_replace((feeds, rounds, BASE_TIME + 1_000_000));
     let mut kept = Vec::new();
     for task in tasks {
-        kept.push(tokio::time::timeout(Duration::from_secs(600), task).await.expect("blast timed out").unwrap());
+        kept.push(
+            tokio::time::timeout(Duration::from_secs(600), task)
+                .await
+                .expect("blast timed out")
+                .unwrap(),
+        );
     }
     let blast = go.elapsed();
     drop(kept);
@@ -313,7 +325,9 @@ fn bench_store_ops() {
         let url = format!("ws://bench.invalid/{subs}");
         let _ = ws_client::client_value(&url);
         let client = ws_client::get_client(&url).expect("slot");
-        let hashes: Vec<String> = (0..subs).map(|i| format!("orderbook:{}", coin(i))).collect();
+        let hashes: Vec<String> = (0..subs)
+            .map(|i| format!("orderbook:{}", coin(i)))
+            .collect();
         for hash in &hashes {
             client.subscribe_once(hash, ccxt::Value::Bool(true));
         }

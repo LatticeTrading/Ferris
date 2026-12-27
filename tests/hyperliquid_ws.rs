@@ -341,6 +341,7 @@ async fn info_handler(State(upstream): State<Upstream>, Json(request): Json<Valu
         Some("spotMeta") => spot_meta(),
         Some("spotMetaAndAssetCtxs") => json!([spot_meta(), [context("0.14")]]),
         Some("perpDexs") => json!([null, perp_dex("xyz"), perp_dex("abc")]),
+        Some("perpCategories") => json!([]),
         Some("metaAndAssetCtxs") => match request["dex"].as_str() {
             None => swap_meta(),
             Some("xyz") => hip3_meta("xyz:BTC", 0, "200"),

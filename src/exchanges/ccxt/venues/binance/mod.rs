@@ -13,7 +13,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{AssetClass, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -92,6 +92,23 @@ pub(in crate::exchanges::ccxt) fn identity(
         parts.settlement_asset_id = parts.settle.clone();
     }
     Ok(())
+}
+
+/// `underlyingType`, which only the futures metadata carries. Stocks are filed
+/// by their market: `EQUITY`, `HK_EQUITY`, `KR_EQUITY` and so on.
+pub(in crate::exchanges::ccxt) fn asset_class(
+    _market: &Market,
+    info: &JsonValue,
+) -> Option<AssetClass> {
+    match json_string(info, "underlyingType")?.as_str() {
+        "COIN" => Some(AssetClass::Crypto),
+        "INDEX" => Some(AssetClass::Index),
+        "COMMODITY" => Some(AssetClass::Commodity),
+        "FX" => Some(AssetClass::Fx),
+        "PREMARKET" => Some(AssetClass::PreIpo),
+        kind if kind == "EQUITY" || kind.ends_with("_EQUITY") => Some(AssetClass::Stock),
+        _ => None,
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn aliases(

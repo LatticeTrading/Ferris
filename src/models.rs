@@ -314,6 +314,20 @@ pub enum UnifiedMarketType {
     Option,
 }
 
+/// What kind of thing a market is priced on, as its venue files it. ETFs and
+/// tokenized shares are stocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AssetClass {
+    Crypto,
+    Stock,
+    Index,
+    Commodity,
+    Fx,
+    PreIpo,
+    Rates,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedMarketInfo {
@@ -342,6 +356,8 @@ pub struct UnifiedMarket {
     pub quote: String,
     #[serde(rename = "type")]
     pub market_type: UnifiedMarketType,
+    /// `None`, sent as null, where the venue does not say.
+    pub asset_class: Option<AssetClass>,
     pub active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_order_size: Option<f64>,
@@ -950,6 +966,7 @@ mod tests {
             base: "BTC".to_string(),
             quote: "USDC".to_string(),
             market_type: UnifiedMarketType::Perp,
+            asset_class: None,
             active: true,
             min_order_size: None,
             tick_size: None,
@@ -970,7 +987,7 @@ mod tests {
             encoded,
             json!({
                 "exchange": "hyperliquid", "symbol": "BTC/USDC", "base": "BTC",
-                "quote": "USDC", "type": "perp", "active": true, "info": {},
+                "quote": "USDC", "type": "perp", "assetClass": null, "active": true, "info": {},
                 "marketId": "[\"hyperliquid\",\"perp\",null,\"\",\"BTC\"]",
                 "exchangeMarketId": "BTC", "category": null, "dex": "",
                 "contractType": null, "settle": null, "settlementAssetId": null,
@@ -982,12 +999,13 @@ mod tests {
         );
 
         market.identity = None;
+        market.asset_class = Some(AssetClass::PreIpo);
         let encoded = serde_json::to_value(&market).unwrap();
         assert_eq!(
             encoded,
             json!({
                 "exchange": "hyperliquid", "symbol": "BTC/USDC", "base": "BTC",
-                "quote": "USDC", "type": "perp", "active": true, "info": {},
+                "quote": "USDC", "type": "perp", "assetClass": "preIpo", "active": true, "info": {},
             })
         );
         assert_eq!(

@@ -62,6 +62,7 @@ pub(super) fn convert_market(
         base,
         quote: display_quote,
         market_type,
+        asset_class: super::venues::dispatch!(venue, exchange => exchange::asset_class(market, raw_info)),
         active: metadata.active,
         min_order_size,
         tick_size,

@@ -583,6 +583,7 @@ fn market_from_listing(listing: &Listing) -> Result<UnifiedMarket, ExchangeError
         base: base.into(),
         quote: "USDC".into(),
         market_type: UnifiedMarketType::Perp,
+        asset_class: None,
         active: true,
         min_order_size: None,
         tick_size: None,

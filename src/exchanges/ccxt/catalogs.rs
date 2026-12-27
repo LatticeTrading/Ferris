@@ -31,6 +31,7 @@ use super::{
     owner::{panic_message, CatalogSnapshot},
     statistics::now_millis,
     venue::{exchange_error, CatalogScope, Provider, ProviderConfig, Venue},
+    venues::hyperliquid::categories::{self, Categories},
 };
 
 /// Oldest copy a request may still get while the venue does not answer.
@@ -54,6 +55,8 @@ pub(super) struct Loaded {
     /// The stock core that loaded it. It sends no further requests itself:
     /// callers fork it, so a failed call cannot damage the loaded metadata.
     pub provider: Provider,
+    /// The classes of Hyperliquid's builder markets, for the next load.
+    categories: Option<Arc<Categories>>,
     /// Why the latest reload failed; `None` once one succeeds.
     pub failed: Option<ExchangeError>,
 }
@@ -88,6 +91,7 @@ impl<W> Default for Slot<W> {
 pub(super) struct Received {
     provider: Provider,
     catalog: Catalog,
+    categories: Option<Arc<Categories>>,
     at: Instant,
     timestamp: u64,
 }
@@ -210,7 +214,10 @@ impl<W> Catalogs<W> {
             return;
         }
         slot.loading = true;
-        let current = slot.loaded.as_ref().map(|loaded| loaded.provider.fork());
+        let current = slot
+            .loaded
+            .as_ref()
+            .map(|loaded| (loaded.provider.fork(), loaded.categories.clone()));
         let (venue, config) = (self.venue, self.config.clone());
         self.loads
             .spawn(async move { (scope, load(venue, scope, &config, current).await) });
@@ -251,6 +258,7 @@ impl<W> Catalogs<W> {
                 slot.loaded = Some(Loaded {
                     snapshot,
                     provider: received.provider,
+                    categories: received.categories,
                     failed: None,
                 });
                 if slot.failures > 0 {
@@ -299,15 +307,20 @@ async fn load(
     venue: Venue,
     scope: CatalogScope,
     config: &ProviderConfig,
-    current: Option<Provider>,
+    current: Option<(Provider, Option<Arc<Categories>>)>,
 ) -> Result<Received, ExchangeError> {
     std::panic::AssertUnwindSafe(async {
         let reload = current.is_some();
-        let mut provider = current.unwrap_or_else(|| Provider::new(venue, scope, config));
-        let markets = provider
-            .load_markets(reload)
-            .await
-            .map_err(|error| exchange_error(venue, error))?;
+        let (mut provider, known) =
+            current.unwrap_or_else(|| (Provider::new(venue, scope, config), None));
+        let classify = (venue == Venue::Hyperliquid)
+            .then(|| categories::refresh(provider.fork(), known, config.catalog_ttl()));
+        let (markets, categories) = tokio::join!(
+            provider.load_markets(reload),
+            futures_util::future::OptionFuture::from(classify)
+        );
+        let markets = markets.map_err(|error| exchange_error(venue, error))?;
+        let categories = categories.flatten();
         if markets.is_empty() {
             return Err(ExchangeError::UpstreamData(format!(
                 "{} returned an empty catalog for {scope:?}",
@@ -315,10 +328,14 @@ async fn load(
             )));
         }
         let (at, timestamp) = (Instant::now(), now_millis());
-        let catalog = Catalog::from_markets(venue, markets, provider.precision_mode()?)?;
+        let mut catalog = Catalog::from_markets(venue, markets, provider.precision_mode()?)?;
+        if let Some(categories) = &categories {
+            catalog.classify(&categories.classes);
+        }
         Ok(Received {
             provider,
             catalog,
+            categories,
             at,
             timestamp,
         })
