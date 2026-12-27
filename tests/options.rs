@@ -18,6 +18,7 @@ use ferris_market_data_backend::options::{self, OptionsConfig, OptionsService, V
 use serde_json::{json, Value};
 
 const CACHED: Duration = Duration::from_secs(3_600);
+const PATIENCE: Duration = Duration::from_millis(500);
 /// 2060-01-29, 08:00
 const EXPIRY: u64 = 2_842_588_800_000;
 
@@ -33,6 +34,8 @@ struct Upstream {
     calls: Mutex<Vec<String>>,
     /// Status of every request whose address contains the text.
     fails: Mutex<HashMap<&'static str, u16>>,
+    /// Requests whose address contains one of these wait.
+    held: Mutex<Vec<&'static str>>,
 }
 
 impl Upstream {
@@ -45,14 +48,27 @@ impl Upstream {
         self.fails.lock().unwrap().insert(part, status);
     }
 
+    fn hold(&self, part: &'static str) {
+        self.held.lock().unwrap().push(part);
+    }
+
+    /// Ends every failure and lets go of what is held.
     fn mend(&self) {
         self.fails.lock().unwrap().clear();
+        self.held.lock().unwrap().clear();
     }
 }
 
 async fn play(State(upstream): State<Arc<Upstream>>, request: Request) -> Response {
     let call = request.uri().to_string();
     upstream.calls.lock().unwrap().push(call.clone());
+    let is_held = || {
+        let held = upstream.held.lock().unwrap();
+        held.iter().any(|part| call.contains(part))
+    };
+    while is_held() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let fails = upstream.fails.lock().unwrap().clone();
     if let Some((_, status)) = fails.iter().find(|(part, _)| call.contains(**part)) {
         let status = StatusCode::from_u16(*status).unwrap();
@@ -106,6 +122,7 @@ impl Harness {
             list_ttl: CACHED,
             failure_backoff: ttl,
             request_timeout: Duration::from_secs(10),
+            patience: PATIENCE,
             off: off.to_vec(),
         });
         let base = serve(options::router(service.unwrap())).await;
@@ -294,6 +311,106 @@ async fn a_refusal_stops_every_request_to_that_venue() {
     assert_eq!(harness.upstream.calls.lock().unwrap().len(), asked);
     // Bybit has nothing to do with it.
     harness.body("/v1/options/bybit/BTC").await;
+}
+
+fn retry_after(headers: &HeaderMap) -> u64 {
+    let wait = headers[header::RETRY_AFTER].to_str().unwrap();
+    wait.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_ban_stops_every_request_to_that_venue_for_ten_minutes() {
+    let harness = Harness::start(Duration::ZERO, &[]).await;
+    harness.body("/v1/options").await;
+    harness.upstream.fail("tickers", 403);
+    let (body, headers) = harness.get("/v1/options/bybit/BTC", 503).await;
+    assert_eq!(body["code"], "UPSTREAM_RATE_LIMITED");
+    // The 7 seconds the reply names are not enough.
+    assert!((590..=600).contains(&retry_after(&headers)));
+    harness.upstream.mend();
+    let asked = harness.upstream.count("/v5/");
+    let code = harness.code("/v1/options/bybit/ETH", 503).await;
+    assert_eq!(code, "UPSTREAM_RATE_LIMITED");
+    assert_eq!(harness.upstream.count("/v5/"), asked);
+}
+
+#[tokio::test]
+async fn a_later_refusal_does_not_shorten_a_ban() {
+    let harness = Harness::start(Duration::ZERO, &[]).await;
+    harness.upstream.fail("currency=BTC", 429);
+    harness.upstream.fail("currency=USDC", 403);
+    harness.upstream.hold("currency=BTC");
+    let refused = harness.get("/v1/options/deribit/BTC", 503);
+    let banned = async {
+        while harness.upstream.count("currency=BTC") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        harness.get("/v1/options/deribit/BTC_USDC", 503).await;
+        harness.upstream.held.lock().unwrap().clear();
+    };
+    let ((_, headers), ()) = tokio::join!(refused, banned);
+    assert!(retry_after(&headers) > 590);
+    // ETH was never asked for, so this is the ban itself.
+    let (_, headers) = harness.get("/v1/options/deribit/ETH", 503).await;
+    assert!(retry_after(&headers) > 590);
+    assert_eq!(harness.upstream.count("currency=ETH"), 0);
+}
+
+#[tokio::test]
+async fn a_venue_that_hangs_does_not_hold_up_the_others() {
+    let harness = Harness::start(CACHED, &[]).await;
+    harness.upstream.hold("option-base-coins");
+    let (body, headers) = harness.get("/v1/options", 200).await;
+    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    assert_eq!(body["venues"][1]["underlyings"], Value::Null);
+    assert!(!ids(&body["venues"][0]).is_empty() && !ids(&body["venues"][2]).is_empty());
+
+    // It was read on, and is there for the next one.
+    harness.upstream.mend();
+    let body = harness.body("/v1/options").await;
+    assert!(!ids(&body["venues"][1]).is_empty());
+    assert_eq!(harness.upstream.count("option-base-coins"), 1);
+}
+
+#[tokio::test]
+async fn binances_quotes_do_not_wait_for_what_goes_with_them() {
+    let harness = Harness::start(CACHED, &[]).await;
+    harness.upstream.hold("/eapi/v1/index");
+    harness.upstream.hold("/eapi/v1/openInterest");
+    let body = harness.body("/v1/options/binance/BTC").await;
+    assert_eq!(body["indexPrice"], Value::Null);
+    assert_eq!(body["openInterestAt"], Value::Null);
+    assert!(body["expiries"][0]["atmIv"].is_number());
+
+    harness.upstream.mend();
+    let body = harness.body("/v1/options/binance/BTC").await;
+    assert_eq!(body["indexPrice"], 49_782.57543478);
+    assert_eq!(body["openInterestAt"], 1_798_366_860_000u64);
+    assert_eq!(harness.upstream.count("/eapi/v1/index"), 1);
+    assert_eq!(harness.upstream.count("/eapi/v1/openInterest"), 1);
+}
+
+#[tokio::test]
+async fn an_old_index_makes_binances_chain_stale() {
+    let harness = Harness::start(Duration::ZERO, &[]).await;
+    let first = harness.body("/v1/options/binance/BTC").await;
+    assert_eq!(first["stale"], false);
+    let is_stale = || async {
+        let (body, headers) = harness.get("/v1/options/binance/BTC", 200).await;
+        assert_eq!(body["indexPrice"], first["indexPrice"]);
+        assert_eq!(
+            headers[header::CACHE_CONTROL] == "no-cache",
+            body["stale"] == true
+        );
+        body["stale"] == true
+    };
+    harness.upstream.fail("/eapi/v1/index", 500);
+    assert!(is_stale().await);
+    harness.upstream.mend();
+    assert!(!is_stale().await);
+    // The same when it hangs.
+    harness.upstream.hold("/eapi/v1/index");
+    assert!(is_stale().await);
 }
 
 #[tokio::test]
