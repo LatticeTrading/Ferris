@@ -55,7 +55,7 @@ pub use figures::{DepthFigures, ExchangeState, Figures, MarketFigures, DEPTH_MIN
 pub use market::{Amount, Identity, Market, Sides, Unit};
 pub use routes::router;
 pub(crate) use routes::RouteError;
-pub use store::{Store, StoreError};
+pub use store::{Keep, Store, StoreError};
 pub use totals::{Funding, Group, MarketTotals};
 
 use follower::Follower;
@@ -536,6 +536,11 @@ impl Recorder {
             .await
             .map_err(|_| StoreError::Stopped)?;
         latest.clone().ok_or(StoreError::Stopped)
+    }
+
+    /// The same without waiting: `None` before the first round.
+    pub fn latest_figures(&self) -> Option<Arc<Figures>> {
+        self.recorded().ok()?.figures.borrow().clone()
     }
 
     fn known(&self, market_id: &str) -> Result<Arc<Market>, StoreError> {

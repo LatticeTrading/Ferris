@@ -945,6 +945,113 @@ fn a_short_book_makes_a_depth_a_lower_bound_only_where_it_counts() {
     assert_eq!((depth.bids, depth.complete), (17.5, false));
 }
 
+/// No market is recorded here: a module's rows alone make a day due.
+#[test]
+fn a_modules_tables_are_in_the_day_files_and_come_back() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let schema = "
+        CREATE TABLE IF NOT EXISTS settled (
+            market INTEGER NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, -- (ms)
+            rate REAL, PRIMARY KEY (market, kind, time)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS by_hour (hour INTEGER PRIMARY KEY, value REAL);
+        CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER);
+        CREATE TABLE IF NOT EXISTS fetched (value INTEGER);";
+    let settled = Keep::Daily {
+        column: "time",
+        unit: 1,
+    };
+    let by_hour = Keep::Daily {
+        column: "hour",
+        unit: HOUR,
+    };
+    let conn = bench.engine.database();
+    conn.execute_batch(schema).unwrap();
+    for (table, what) in [
+        ("settled", settled),
+        ("by_hour", by_hour),
+        ("state", Keep::Whole),
+    ] {
+        backup::keep(conn, table, what, MONDAY).unwrap();
+    }
+    assert!(backup::keep(conn, "nowhere", Keep::Whole, MONDAY).is_err());
+    assert!(backup::keep(conn, "state", by_hour, MONDAY).is_err());
+
+    let last = MONDAY + DAY - 1;
+    let insert = |bench: &mut Bench<Writer>, time: i64, value: i64| {
+        let conn = bench.engine.database();
+        for market in [3, 700] {
+            for kind in ["a", "b"] {
+                let row = (market, kind, time, value);
+                conn.execute("INSERT INTO settled VALUES (?1, ?2, ?3, ?4)", row)
+                    .unwrap();
+            }
+        }
+        let hour = (time.div_euclid(HOUR), value);
+        conn.execute("INSERT INTO by_hour VALUES (?1, ?2)", hour)
+            .unwrap();
+        conn.execute("INSERT OR REPLACE INTO state VALUES ('last', ?1)", [value])
+            .unwrap();
+        conn.execute("INSERT INTO fetched VALUES (?1)", [value])
+            .unwrap();
+    };
+    insert(&mut bench, MONDAY, 1);
+    insert(&mut bench, last, 2);
+    bench.engine.tick(PACKED - MINUTE);
+    let backups = folder.join(backup::FOLDER);
+    assert!(!backups.exists());
+    insert(&mut bench, MONDAY + DAY, 3);
+    // Off at midnight, and for a day after: the file is written all the same.
+    drop(bench);
+    let mut bench = writer(&folder, PACKED + DAY);
+    bench.engine.tick(PACKED + DAY);
+    bench.engine.tick(PACKED + DAY + MINUTE);
+    let count = |path: &Path, table: &str| -> i64 {
+        let conn = open_read_only(path).unwrap();
+        let query = format!("SELECT COUNT(*) FROM {table}");
+        conn.query_row(&query, [], |row| row.get(0)).unwrap()
+    };
+    let monday = backups.join("2026-12-28.sqlite");
+    assert_eq!(
+        (count(&monday, "settled"), count(&monday, "by_hour")),
+        (8, 2)
+    );
+    let tuesday = backups.join("2026-12-29.sqlite");
+    assert_eq!(
+        (count(&tuesday, "settled"), count(&tuesday, "by_hour")),
+        (4, 1)
+    );
+
+    let other = Folder::new();
+    assert_eq!(restore(&other, &backups).unwrap(), 2);
+    let content = |folder: &Path| -> Vec<(i64, String, i64, f64)> {
+        let conn = open_read_only(&folder.join(DATABASE)).unwrap();
+        let mut rows = conn.prepare("SELECT * FROM settled").unwrap();
+        let rows = rows.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        });
+        rows.unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(content(&other).len(), 12);
+    assert_eq!(content(&other), content(&folder));
+    let restored = other.join(DATABASE);
+    assert_eq!(count(&restored, "by_hour"), 3);
+    let conn = open_read_only(&restored).unwrap();
+    let state = conn.query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0));
+    assert_eq!(state.unwrap(), 3);
+    // What was not kept can be fetched again.
+    assert!(conn.prepare("SELECT * FROM fetched").is_err());
+    // The module finds its tables as it would have made them.
+    let mut module = writer(&other, PACKED + DAY);
+    module.engine.database().execute_batch(schema).unwrap();
+    let again = module
+        .engine
+        .database()
+        .execute("INSERT INTO settled VALUES (3, 'a', ?1, 0)", [MONDAY]);
+    assert!(again.is_err(), "the key came back too");
+}
+
 #[test]
 fn a_ticker_of_two_assets_keeps_its_key_while_the_class_is_missing() {
     use crate::models::AssetClass;
