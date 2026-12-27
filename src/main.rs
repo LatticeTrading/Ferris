@@ -100,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("failed to bind tcp listener")?;
-    hyperliquid::budget().configure(Limits::from_env()?);
+    hyperliquid::budget().start(Limits::from_env()?);
     let ccxt = CcxtService::start(&config).context("failed to start CCXT owners")?;
     // Held until the server ends: what records has no viewer to keep it open.
     let _contexts = hyperliquid::runs_without_viewers()

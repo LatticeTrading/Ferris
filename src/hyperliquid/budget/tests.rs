@@ -17,26 +17,52 @@ fn seconds(seconds: u64) -> Result<(), Refused> {
 const NEVER: Result<(), Refused> = Err(Refused { retry_after: None });
 
 #[tokio::test(start_paused = true)]
-async fn background_work_is_refused_above_the_limit_and_viewers_never() {
+async fn background_work_leaves_viewers_a_part_and_they_are_never_refused() {
     let budget = budget_of(100);
     drop(budget.viewer("l2Book", 40));
     advance(Duration::from_secs(10)).await;
-    assert!(budget.ask("census", 60).is_ok());
-    assert_eq!(budget.last_minute(), 100);
+    assert!(budget.ask("census", 30).is_ok());
+    assert_eq!(budget.last_minute(), 70);
 
-    // The viewer's 40 are a minute old in 50 seconds, the census's 60 in 60.
+    // The viewer's 40 are a minute old in 50 seconds, the census's 30 in 60.
     assert_eq!(budget.ask("census", 2).map(drop), seconds(50));
     assert_eq!(budget.ask("census", 41).map(drop), seconds(60));
-    assert_eq!(budget.ask("census", 101).map(drop), NEVER);
-    assert_eq!(budget.last_minute(), 100, "a refusal costs nothing");
+    assert_eq!(budget.ask("census", 71).map(drop), NEVER);
+    assert_eq!(budget.last_minute(), 70, "a refusal costs nothing");
 
+    assert!(budget.ask_for_viewer("marketHistory", 30).is_ok());
+    let full = budget.ask_for_viewer("marketHistory", 1);
+    assert_eq!(full.map(drop), seconds(50));
     drop(budget.viewer("candleSnapshot", 104));
     assert_eq!(budget.last_minute(), 204);
-    assert_eq!(budget.last_minute_of("census"), 60);
+    assert_eq!(budget.last_minute_of("census"), 30);
 
     advance(Duration::from_secs(60)).await;
     assert_eq!(budget.last_minute(), 0);
-    assert!(budget.ask("census", 100).is_ok());
+    assert!(budget.ask("census", 70).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_catalog_load_and_an_unknown_symbol_fit_beside_background_work() {
+    let budget = budget_of(DEFAULT_WEIGHT);
+    while budget.ask("census", 2).is_ok() {}
+    drop(budget.viewer_requests("metaAndAssetCtxs", 20, 15));
+    advance(Duration::from_secs(30)).await;
+    drop(budget.viewer_requests("metaAndAssetCtxs", 20, 10));
+    assert!(budget.last_minute() <= 1_200);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_start_background_work_waits_a_minute_and_viewers_do_not() {
+    let budget = budget_of(1_000);
+    let limits = budget.limits();
+    budget.start(limits);
+    assert_eq!(budget.ask("census", 2).map(drop), seconds(60));
+    assert!(budget.ask_once("closes", 2).is_err());
+    drop(budget.viewer("l2Book", 2));
+    assert!(budget.ask_for_viewer("marketHistory", 45).is_ok());
+    advance(Duration::from_secs(60)).await;
+    assert!(budget.ask("census", 2).is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -65,7 +91,7 @@ async fn one_time_loads_have_a_share_of_their_own() {
     let budget = budget_of(1_000);
     assert!(budget.ask_once("closes", 240).is_ok());
     assert_eq!(budget.ask_once("closes", 1).map(drop), seconds(60));
-    assert!(budget.ask("census", 700).is_ok());
+    assert!(budget.ask("census", 460).is_ok());
     advance(Duration::from_secs(60)).await;
     assert!(budget.ask_once("closes", 100).is_ok());
 
@@ -78,13 +104,13 @@ async fn one_time_loads_have_a_share_of_their_own() {
 #[tokio::test(start_paused = true)]
 async fn one_time_loads_stand_back_for_refused_work() {
     let budget = budget_of(100);
-    drop(budget.viewer("l2Book", 60));
+    drop(budget.viewer("l2Book", 40));
     advance(Duration::from_secs(30)).await;
-    assert_eq!(budget.ask("census", 50).map(drop), seconds(30));
+    assert_eq!(budget.ask("census", 40).map(drop), seconds(30));
     // It would fit, but the census has been waiting for the room.
     assert_eq!(budget.ask_once("closes", 20).map(drop), seconds(35));
     advance(Duration::from_secs(30)).await;
-    assert!(budget.ask("census", 50).is_ok());
+    assert!(budget.ask("census", 40).is_ok());
     advance(Duration::from_secs(5)).await;
     assert!(budget.ask_once("closes", 20).is_ok());
 }
