@@ -11,7 +11,7 @@ use axum::{
 };
 use ferris_market_data_backend::events::{
     record::Record,
-    sources::{forkcast::Forkcast, snapshot::Snapshot, SourceError},
+    sources::{forkcast::Forkcast, snapshot::Snapshot, Reader, SourceError},
 };
 use serde_json::{json, Value};
 
@@ -73,7 +73,7 @@ async fn upgrades_are_dates_and_only_shipped_ones_are_certain() {
     assert_eq!(
         by_id(&records, "forkcast:glamsterdam"),
         json!({
-            "id": "forkcast:glamsterdam", "source": "forkcast", "kind": "upgrade",
+            "id": "forkcast:glamsterdam", "source": "forkcast", "kind": "upgrade", "topic": null, "exchange": null,
             "importance": "high", "title": "Glamsterdam Upgrade",
             "detail": "The date is Forkcast's estimate, not an announced one. \
                 ePBS (EIP-7732) and Block-Level Access Lists (EIP-7928)",
@@ -133,7 +133,7 @@ async fn a_vote_runs_from_its_start_to_its_end_and_names_its_coin() {
     assert_eq!(
         by_id(&records, &format!("snapshot:{id}")),
         json!({
-            "id": format!("snapshot:{id}"), "source": "snapshot", "kind": "vote",
+            "id": format!("snapshot:{id}"), "source": "snapshot", "kind": "vote", "topic": null, "exchange": null,
             "importance": "low",
             "title": "Do you support Starknet L1's approach to consensus and finality?",
             "detail": null,

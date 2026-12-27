@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use axum::{extract::State, http::StatusCode, Json, Router};
 use ferris_market_data_backend::events::{
     record::{Kind, Record},
-    sources::{stablecoins::Stablecoins, SourceError},
+    sources::{stablecoins::Stablecoins, Reader, SourceError},
 };
 use serde_json::{json, Value};
 
@@ -106,7 +106,7 @@ async fn slices_of_an_hour_are_one_event_and_the_bridge_is_none() {
         serde_json::to_value(&records).unwrap(),
         json!([{
             "id": format!("ethereum:usdc:issued:{HOUR}"), "source": "ethereum",
-            "kind": "stablecoin", "importance": "low",
+            "kind": "stablecoin", "topic": null, "exchange": null, "importance": "low",
             "title": "Circle issued $118M USDC on Ethereum",
             "detail": "In 2 transactions within an hour. \
                 Only Ethereum is covered, not Tron or other chains.",

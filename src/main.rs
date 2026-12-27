@@ -10,6 +10,7 @@ use ferris_market_data_backend::{
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
+    events::{self, Events},
     exchanges::{
         ccxt::{CcxtExchange, CcxtService, Venue},
         phoenix::PhoenixExchange,
@@ -160,6 +161,10 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's outcome markets")?;
 
+    let events = Events::from_env(&recorder, registry.clone())
+        .await
+        .context("failed to start the events")?;
+
     let app = Router::new()
         .route("/healthz", get(web::health))
         .route("/v1/fetchTrades", post(web::fetch_trades))
@@ -181,6 +186,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
         .merge(series::router(series))
+        .merge(events::router(events.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(
             recorder.clone(),
@@ -231,6 +237,7 @@ async fn main() -> anyhow::Result<()> {
     state.shutdown_websockets().await;
     past.stop().await;
     rounds.stop().await;
+    events.stop().await;
     recorder.stop().await;
     state
         .shutdown_realtime()
