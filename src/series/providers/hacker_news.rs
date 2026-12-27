@@ -48,8 +48,11 @@ pub struct HackerNews {
     /// When the stories of a year that is over were posted, by word and the
     /// year's start. They are read once, so a refresh asks for one year only,
     /// and a load that failed goes on where it was.
-    past: Mutex<HashMap<(String, i64), Arc<[i64]>>>,
+    past: Mutex<HashMap<(String, i64), Times>>,
 }
+
+/// Seconds, of each story.
+type Times = Arc<[i64]>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,13 +109,13 @@ impl HackerNews {
         from: i64,
         now: i64,
         ctx: &Context,
-    ) -> Result<Arc<[i64]>, SeriesError> {
+    ) -> Result<Times, SeriesError> {
         let key = (word.to_string(), from);
         if let Some(times) = self.past.lock().get(&key) {
             return Ok(times.clone());
         }
         let last = from + YEAR - 1;
-        let times: Arc<[i64]> = self.times(word, from, last.min(now), ctx).await?.into();
+        let times: Times = self.times(word, from, last.min(now), ctx).await?.into();
         // The search takes a while to have the newest.
         if last + DAY < now {
             self.past.lock().insert(key, times.clone());
@@ -198,7 +201,7 @@ impl Provider for HackerNews {
         let years = (start..now)
             .step_by(YEAR as usize)
             .map(|from| self.year(word, from, now, ctx));
-        let years: Vec<Arc<[i64]>> = stream::iter(years)
+        let years: Vec<Times> = stream::iter(years)
             .buffer_unordered(AT_ONCE)
             .try_collect()
             .await?;
@@ -212,7 +215,7 @@ impl Provider for HackerNews {
 
 /// How many of the times are in each week, from the first one's to the last
 /// one's. A week between them without a story is 0: every story was read.
-fn weeks(years: &[Arc<[i64]>]) -> Vec<Point> {
+fn weeks(years: &[Times]) -> Vec<Point> {
     let mut counts: BTreeMap<i64, u32> = BTreeMap::new();
     for time in years.iter().flat_map(|times| times.iter()) {
         *counts
