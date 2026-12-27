@@ -59,18 +59,19 @@ struct Row {
 impl From<Twap> for Row {
     fn from(twap: Twap) -> Self {
         let notional = twap.notional();
+        let filled = twap.filled().map(|it| (it.size, it.notional));
         let order = twap.order;
-        let filled = order.filled;
-        let average = |size: f64, notional: f64| (size > 0.0).then(|| notional / size);
         Self {
             id: order.id,
             address: twap.wallet,
             coin: order.coin,
             side: order.side,
             size: order.size,
-            average_price: filled.as_ref().and_then(|it| average(it.size, it.notional)),
+            average_price: filled
+                .filter(|(size, _)| *size > 0.0)
+                .map(|(size, notional)| notional / size),
             // Sums of thousands of slices end in a 0000000001.
-            filled_size: filled.map(|it| (it.size * 1e8).round() / 1e8),
+            filled_size: filled.map(|(size, _)| (size * 1e8).round() / 1e8),
             notional,
             reduce_only: order.reduce_only,
             randomize: order.randomize,

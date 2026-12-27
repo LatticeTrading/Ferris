@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
 use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
-use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
+use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, recorder::DAY, sources};
 
 pub mod hyperliquid;
 pub mod jupiter;
@@ -43,6 +43,7 @@ use state::{Market, State, VenueState, Weight};
 pub(crate) const JOB: &str = "census";
 const TIDY_EVERY: Duration = Duration::from_secs(60);
 const SAVE_EVERY: Duration = Duration::from_secs(300);
+/// At another process's file, and at which positions the marks have passed.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How long a venue may take to end by itself.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -60,6 +61,11 @@ pub trait Venue: Send + Sync + 'static {
     /// reading with the last.
     fn exact_changes(&self) -> bool {
         false
+    }
+
+    /// Positions nobody confirmed for this long are dropped.
+    fn max_age(&self) -> i64 {
+        DAY
     }
 
     /// What it wants to find in [`Restored::memory`] after a restart. Asked
@@ -165,12 +171,16 @@ impl Handle {
     }
 
     fn set_market(&self, id: &str, market: Market) {
-        self.with(|venue| match venue.markets.get_mut(id) {
-            Some(known) => *known = market,
-            None => {
-                venue.markets.insert(id.into(), market);
-            }
-        });
+        self.with(|venue| venue.market(id, market, now()));
+    }
+
+    /// The accounts with a position whose liquidation price a mark has passed
+    /// since it was read: the ones to read next.
+    pub fn passed(&self) -> Vec<String> {
+        self.with(|venue| {
+            venue.look_through();
+            venue.passed().map(String::from).collect()
+        })
     }
 
     pub fn first_pass_done(&self) {
@@ -195,6 +205,16 @@ impl Handle {
                 memory,
             }
         })
+    }
+
+    /// Writes a memory its venue cannot read to a file of its own beside the
+    /// census's, which the next save replaces. Another version of the program
+    /// may still read it.
+    pub fn set_aside(&self, memory: &serde_json::Value) -> std::io::Result<PathBuf> {
+        let path = self.inner.path.as_ref().expect("a running census");
+        let path = state::beside(path, &format!(".{}", self.venue));
+        std::fs::write(&path, serde_json::to_vec(memory)?)?;
+        state::set_aside(&path, now())
     }
 
     fn with<T>(&self, change: impl FnOnce(&mut VenueState) -> T) -> T {
@@ -249,6 +269,9 @@ struct Inner {
     budget: Budget,
     stop: watch::Sender<bool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Held while the file is written. A save goes on when its task is ended,
+    /// and the next one has to come after it.
+    saving: Mutex<()>,
 }
 
 fn now() -> i64 {
@@ -257,7 +280,7 @@ fn now() -> i64 {
 
 impl Census {
     /// `venues` are asked only if the census runs here. Nothing here stops the
-    /// server: a file that cannot be read is logged and replaced, one that
+    /// server: a file that cannot be read is logged and set aside, one that
     /// cannot be written is logged.
     pub async fn start(config: CensusConfig, venues: Vec<Arc<dyn Venue>>, budget: Budget) -> Self {
         let venues = match config.path {
@@ -284,6 +307,7 @@ impl Census {
                 budget,
                 stop: watch::channel(false).0,
                 tasks: Mutex::default(),
+                saving: Mutex::default(),
             }),
         };
         let mut tasks = Vec::new();
@@ -346,7 +370,16 @@ fn restored(path: &Path, venues: &[Arc<dyn Venue>], now: i64) -> State {
         Ok(state) => state,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::new(),
         Err(error) => {
-            tracing::error!(path = %path.display(), %error, "the census starts empty: its file cannot be read");
+            match state::set_aside(path, now) {
+                Ok(kept) => tracing::error!(
+                    path = %path.display(), %error, kept = %kept.display(),
+                    "the census starts empty: its file cannot be read and is kept under another name"
+                ),
+                Err(refused) => tracing::error!(
+                    path = %path.display(), %error, %refused,
+                    "the census starts empty: its file cannot be read nor renamed"
+                ),
+            }
             State::new()
         }
     };
@@ -356,7 +389,7 @@ fn restored(path: &Path, venues: &[Arc<dyn Venue>], now: i64) -> State {
         let mut found = known
             .remove(venue.id())
             .unwrap_or_else(|| VenueState::new(source, url, now));
-        found.tidy(now);
+        found.tidy(now, venue.max_age());
         // With nothing left it is a first pass again.
         found.ready &= found.accounts.values().any(|it| it.reading.is_some());
         state.venues.insert(venue.id().into(), found);
@@ -382,12 +415,22 @@ impl Inner {
         for timer in [&mut tidy, &mut save] {
             timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         }
+        let mut look = tokio::time::interval(LOOK_EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = stop.stopped() => return,
+                _ = look.tick() => {
+                    if let Some(state) = self.state.write().as_mut() {
+                        state.venues.values_mut().for_each(VenueState::look_through);
+                    }
+                }
                 _ = tidy.tick() => {
                     if let Some(state) = self.state.write().as_mut() {
-                        state.venues.values_mut().for_each(|venue| venue.tidy(now()));
+                        for venue in &self.venues {
+                            let of_venue = state.venues.get_mut(venue.id());
+                            of_venue.expect("a known venue").tidy(now(), venue.max_age());
+                        }
                     }
                 }
                 _ = save.tick() => self.clone().save().await,
@@ -397,6 +440,7 @@ impl Inner {
 
     async fn save(self: Arc<Self>) {
         let saving = tokio::task::spawn_blocking(move || {
+            let _saving = self.saving.lock();
             let (Some(path), Some(mut state)) = (&self.path, self.state.read().clone()) else {
                 return;
             };
@@ -448,6 +492,9 @@ impl Inner {
                 }
                 let mut state = State::read(path)?;
                 state.venues.retain(|venue, _| !sources::is_off(venue));
+                // It is written every so often, and that takes some time.
+                let venues = state.venues.values_mut();
+                venues.for_each(|venue| venue.lag = (SAVE_EVERY + TIDY_EVERY).as_millis() as i64);
                 *self.state.write() = Some(state);
                 Ok(Some(written))
             });

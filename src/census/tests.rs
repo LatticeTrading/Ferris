@@ -262,14 +262,44 @@ async fn a_restart_drops_what_was_not_confirmed_for_a_day() {
 }
 
 #[tokio::test]
-async fn a_torn_file_is_replaced() {
+async fn an_unreadable_file_is_kept_under_another_name() {
     let file = File::new("torn");
     let feed = |census: &Handle| feed_two(census, now());
     run(&file, made_up(feed)).await.stop().await;
     let whole = std::fs::read(&file.0).unwrap();
-    std::fs::write(&file.0, &whole[..whole.len() / 2]).unwrap();
+    let folder = file.0.parent().unwrap();
+    let aside = || {
+        let files = std::fs::read_dir(folder).unwrap();
+        let paths = files.map(|file| file.unwrap().path());
+        let mut aside: Vec<_> = paths.filter(|path| *path != file.0).collect();
+        aside.sort();
+        aside
+    };
+    // Set aside long ago; the newest two of all stay.
+    for time in [100, 200] {
+        std::fs::write(folder.join(format!("census.json.unreadable-{time}")), "").unwrap();
+    }
+    // What a later version wrote: this one is no better than a torn file.
+    let mut later: Value = serde_json::from_slice(&whole).unwrap();
+    later["version"] = json!(99);
+    let later = later.to_string().into_bytes();
+    std::fs::write(&file.0, &later).unwrap();
+    run(&file, made_up(|_| {})).await.stop().await;
+    let kept = aside();
+    assert_eq!(kept.len(), 2);
+    assert!(kept
+        .iter()
+        .any(|path| std::fs::read(path).unwrap() == later));
 
+    let torn = &whole[..whole.len() / 2];
+    std::fs::write(&file.0, torn).unwrap();
     let census = run(&file, made_up(|_| {})).await;
+    let kept: Vec<_> = aside()
+        .iter()
+        .map(|it| std::fs::read(it).unwrap())
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.contains(&later) && kept.contains(&torn.to_vec()));
     let (status, overview) = get(&census, "/v1/census").await;
     let venue = &overview["venues"][0];
     assert_eq!((status, &venue["wallets"]), (200, &json!(0)));
@@ -277,6 +307,34 @@ async fn a_torn_file_is_replaced() {
     assert_eq!(venue["fetchedAt"], Value::Null);
     census.stop().await;
     assert!(State::read(&file.0).is_ok());
+}
+
+/// `stop` ends the task of a save, not the save.
+#[tokio::test]
+async fn a_save_waits_for_the_one_before_it() {
+    let file = File::new("saves");
+    let census = run(&file, made_up(|census| feed_two(census, now()))).await;
+    // An earlier one that is still writing.
+    let (inner, (release, released)) = (census.inner.clone(), std::sync::mpsc::channel::<()>());
+    let (hold, held) = tokio::sync::oneshot::channel();
+    let earlier = std::thread::spawn(move || {
+        let _saving = inner.saving.lock();
+        hold.send(()).unwrap();
+        let _ = released.recv();
+    });
+    held.await.unwrap();
+    let mut save = Box::pin(census.inner.clone().save());
+    let waits = tokio::time::timeout(Duration::from_millis(100), &mut save).await;
+    assert!(waits.is_err() && !file.0.exists());
+    // The later one writes what is known by then.
+    census.set_part("late", json!(1));
+    drop(release);
+    save.await;
+    earlier.join().unwrap();
+    assert_eq!(State::read(&file.0).unwrap().parts["late"], json!(1));
+    census.stop().await;
+    let files = std::fs::read_dir(file.0.parent().unwrap()).unwrap();
+    assert_eq!(files.count(), 1, "nothing unfinished is left");
 }
 
 #[tokio::test]
@@ -462,8 +520,108 @@ fn readings_become_changes() {
     assert_eq!(read(60, 900.0).last(), Some(&("open", 0.0, 900.0, 40)));
     assert_eq!(read(80, 300.0).last(), Some(&("reduce", 900.0, 300.0, 60)));
 
-    venue.tidy(start + 20 * MINUTE + DAY);
+    venue.tidy(start + 20 * MINUTE + DAY, DAY);
     assert_eq!(venue.changes().count(), 4);
-    venue.tidy(start + 70 * MINUTE + DAY);
+    venue.tidy(start + 70 * MINUTE + DAY, DAY);
     assert_eq!(venue.changes().count(), 1);
+}
+
+fn btc(mark: f64) -> Market {
+    Market {
+        base: "BTC".into(),
+        mark,
+        open_interest: 1e9,
+        sides: None,
+    }
+}
+
+#[test]
+fn a_position_whose_price_was_passed_is_off_the_map_until_it_is_read_again() {
+    let start = 1_798_344_600_000;
+    let mut venue = VenueState::new("Made Up", "", start);
+    let long = || vec![position("BTC", 1.0, Liquidation::Price(80.0))];
+    let short = vec![position("BTC", -1.0, Liquidation::Price(120.0))];
+    venue.market("BTC", btc(100.0), start);
+    venue.positions(WHALE, start + 1, long(), false);
+    venue.positions(OTHER, start + 1, short, false);
+    let mapped = |venue: &VenueState| {
+        let sides = venue.tallies().0["BTC"].mapped;
+        (sides.long > 0.0, sides.short > 0.0)
+    };
+    let passed = |venue: &mut VenueState| -> Vec<String> {
+        venue.look_through();
+        venue.passed().map(String::from).collect()
+    };
+    assert_eq!(
+        (mapped(&venue), passed(&mut venue).len()),
+        ((true, true), 0)
+    );
+
+    // Down to its price and back again, between two looks.
+    venue.market("BTC", btc(80.0), start + 2);
+    assert_eq!(mapped(&venue), (false, true), "at once");
+    venue.market("BTC", btc(95.0), start + 3);
+    assert_eq!(passed(&mut venue), [WHALE]);
+    assert_eq!(mapped(&venue), (false, true), "it may be gone all the same");
+    // Kept over a restart.
+    let file = serde_json::to_string(&venue).unwrap();
+    let mut venue: VenueState = serde_json::from_str(&file).unwrap();
+    assert_eq!(mapped(&venue), (false, true));
+    // Its account says that it still stands: only later marks count.
+    venue.positions(WHALE, start + 4, long(), false);
+    assert_eq!(
+        (mapped(&venue), passed(&mut venue).len()),
+        ((true, true), 0)
+    );
+    venue.market("BTC", btc(121.0), start + 5);
+    assert_eq!(passed(&mut venue), [OTHER]);
+    assert_eq!(mapped(&venue), (true, false));
+
+    // Where trades say what changed, an account is given again for a trade in
+    // another market: that is no new price.
+    venue.market("BTC", btc(70.0), start + 6);
+    assert_eq!(passed(&mut venue).len(), 2);
+    let eth = position("ETH", 1.0, Liquidation::NotRead);
+    let again = [vec![eth], long()].concat();
+    venue.positions(WHALE, start + 7, again, true);
+    venue.market("BTC", btc(100.0), start + 8);
+    assert_eq!(mapped(&venue), (false, false));
+    let new = vec![position("BTC", 1.0, Liquidation::Price(60.0))];
+    venue.positions(WHALE, start + 9, new, true);
+    assert_eq!(mapped(&venue), (true, false));
+}
+
+#[tokio::test]
+async fn a_passed_price_is_not_served() {
+    let file = File::new("passed");
+    let feed = |census: &Handle| {
+        feed_two(census, now());
+        census.market("BTC", "BTC", 84.0, 10_000_000.0);
+    };
+    let census = run(&file, made_up(feed)).await;
+    let (_, answer) = get(&census, "/v1/census/madeup/positions?market=BTC").await;
+    let whale = &answer["positions"][0];
+    assert_eq!((&whale[1], &whale[8]), (&json!(WHALE), &Value::Null));
+    assert_eq!(whale[9], "notRead");
+    assert_eq!(answer["coverage"]["mappedLong"], 0.0);
+    assert!(answer["coverage"]["long"].as_f64().unwrap() > 0.2);
+    census.stop().await;
+}
+
+#[test]
+fn old_marks_are_stale_though_accounts_are_read() {
+    let start = 1_798_344_600_000;
+    let mut venue = VenueState::new("Made Up", "", start);
+    venue.market("BTC", btc(100.0), start);
+    let later = start + 90_000;
+    let held = || vec![position("BTC", 1.0, Liquidation::None)];
+    venue.positions(WHALE, later, held(), false);
+    assert!(!venue.is_stale(later));
+    assert!(venue.is_stale(later + 1));
+    venue.market("BTC", btc(101.0), later);
+    assert!(!venue.is_stale(later + 1));
+    // Whoever follows a file has it minutes later.
+    venue.lag = 6 * MINUTE;
+    assert!(!venue.is_stale(later + 7 * MINUTE));
+    assert!(venue.is_stale(later + 8 * MINUTE));
 }

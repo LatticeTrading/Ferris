@@ -5,7 +5,10 @@ use ccxt::{exchange::ThrottleHandle, exchanges, types::Market, TypedExchange};
 use crate::exchanges::traits::ExchangeError;
 
 use super::{CatalogScope, ProviderConfig, Venue};
-use crate::exchanges::ccxt::venues::hyperliquid::spending;
+use crate::exchanges::ccxt::venues::{
+    hyperliquid::spending,
+    lighter::limit::{Turn, OF_A_LOAD},
+};
 
 // These typed wrappers own their cores. This enum never leaves its OS thread.
 // No derived Binance ID is used: USD-M is selected explicitly in the options.
@@ -131,7 +134,11 @@ impl Provider {
         // Stock's fallible inherent method preserves acquisition errors rather
         // than presenting a failed load as an empty metadata snapshot.
         let spending = matches!(self, Self::Hyperliquid(_)).then(spending::Load::begin);
+        let turn = self.turn(OF_A_LOAD).await?;
         let result = dispatch!(self, exchange => exchange.try_load_markets(reload).await);
+        if let Some(turn) = turn {
+            turn.end(&result);
+        }
         if let Some(spending) = spending {
             spending.end(&result);
         }
@@ -150,6 +157,18 @@ impl Provider {
             }
         }
         Ok(markets)
+    }
+
+    /// A place for `requests` at Lighter, the only exchange whose limit is so
+    /// low that everything in Ferris has to share it.
+    async fn turn(&self, requests: u32) -> ccxt::Result<Option<Turn>> {
+        let Self::Lighter(exchange) = self else {
+            return Ok(None);
+        };
+        let api = ccxt::value::get_value_k(&exchange.urls, "api");
+        let base_url = ccxt::value::get_value_k(&api, "public");
+        let base_url = base_url.as_str().unwrap_or_default().to_string();
+        Turn::take(&base_url, requests).await.map(Some)
     }
 
     pub(in crate::exchanges::ccxt) fn precision_mode(&self) -> Result<i64, ExchangeError> {
@@ -236,6 +255,11 @@ impl Provider {
         let spending = matches!(self, Self::Hyperliquid(_))
             .then(|| spending::Call::begin(method, &args))
             .flatten();
+        // Stock parses through the same door.
+        let turn = match method.starts_with("parse_") {
+            true => None,
+            false => self.turn(1).await?,
+        };
         let for_rows = spending.as_ref().map_or(0, spending::Call::for_rows);
         let mut result = if for_rows > 0 {
             let limiter = self.fork();
@@ -264,6 +288,9 @@ impl Provider {
         }
         if let Some(spending) = spending {
             spending.end(&result);
+        }
+        if let Some(turn) = turn {
+            turn.end(&result);
         }
         result
     }

@@ -212,6 +212,56 @@ fn the_largest_holders_come_round_most_often() {
 }
 
 #[test]
+fn a_wallet_that_may_be_liquidated_goes_first() {
+    let mut wallets = Wallets::default();
+    for (number, open) in [(1, 1_000.0), (2, 5_000.0), (3, 9e9)] {
+        wallets.restore(address(number), open, START);
+    }
+    wallets.rank();
+    let mut now = START + 2 * MINUTE;
+    assert_eq!(wallets.next(now), None, "nobody's time has come");
+    // Also before those never read, the larger first.
+    let passed = [1, 2, 77].map(|number| address(number).to_string());
+    wallets.passed(&passed);
+    wallets.known.insert(address(4), Wallet::default());
+    for (number, open) in [(2, 5_000.0), (1, 0.0), (4, 0.0)] {
+        assert_eq!(wallets.next(now), Some(address(number)));
+        assert!(wallets.settle(address(number), Some(open), now));
+    }
+    // It still stands though the mark is past its price: not every minute.
+    now += 2 * MINUTE;
+    wallets.passed(&passed[1..2]);
+    assert_eq!(wallets.next(now), None);
+    wallets.passed(&[address(3).to_string()]);
+    assert_eq!(wallets.next(now), Some(address(3)), "others are");
+    wallets.not_read(address(3));
+    wallets.passed(&passed[1..2]);
+    assert_eq!(wallets.next(now + 8 * MINUTE), Some(address(2)));
+}
+
+#[test]
+fn who_traded_all_it_held_waits_for_no_market_maker() {
+    let mut wallets = Wallets {
+        first_pass_over: true,
+        ..Wallets::default()
+    };
+    // Ten that turn their positions over twenty times, read later.
+    for number in 1..=10 {
+        wallets.restore(address(number), 1e6, START + 4 * MINUTE);
+        wallets.traded(&trade(address(number), 2e7, START));
+    }
+    wallets.restore(address(20), 1.5e5, START);
+    wallets.traded(&trade(address(20), 1.5e5, START));
+    // And one that traded more, but little of what it holds.
+    wallets.restore(address(21), 1e9, START);
+    wallets.traded(&trade(address(21), 1e6, START));
+    let traded = |wallet: &Wallet| wallet.urgency(Reason::Traded, START + 6 * MINUTE);
+    let of = |number: usize| traded(&wallets.known[&address(number)]).unwrap();
+    assert!(of(20) > of(1) && of(1) > of(21));
+    assert_eq!(wallets.next(START + 6 * MINUTE), Some(address(20)));
+}
+
+#[test]
 fn a_wallet_that_cannot_be_read_does_not_hold_up_the_others() {
     let mut wallets = Wallets::default();
     let rows = (0..2).map(|at| row(&address(at).to_string(), None, "1", "1"));

@@ -32,6 +32,10 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(60);
 /// A subscription that was not answered is sent again.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// A subscription brings all positions of an account, what comes later only the
+/// one that changed. So each is made again after this time, or the liquidation
+/// prices of the others would never move: 13 messages a minute.
+const RENEW_EVERY: Duration = Duration::from_secs(1_800);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy)]
@@ -42,12 +46,12 @@ struct Subscription {
     is_leaving: bool,
 }
 
-struct Session {
+pub(super) struct Session {
     asked_trades: bool,
     asked_stats: bool,
     /// The first trades arrived. Before that nobody knows how old a position
     /// is beside them.
-    has_trades: bool,
+    pub(super) has_trades: bool,
     owes_pong: bool,
     pinged_at: Instant,
     traded_at: Instant,
@@ -123,7 +127,12 @@ impl Lighter {
         }
     }
 
-    fn message(&self, text: &str, session: &mut Session, census: &Handle) -> anyhow::Result<()> {
+    pub(super) fn message(
+        &self,
+        text: &str,
+        session: &mut Session,
+        census: &Handle,
+    ) -> anyhow::Result<()> {
         let message: Message = serde_json::from_str(text).context("an unreadable message")?;
         if let Some(error) = message.error {
             // What it was about, it doesn't say. Subscriptions without an
@@ -149,11 +158,8 @@ impl Lighter {
             let Some(raw) = message.positions else {
                 return Ok(());
             };
-            if is_all {
-                if let Some(subscription) = session.accounts.get_mut(&account) {
-                    subscription.is_answered = true;
-                    book.set_live(account, true);
-                }
+            if is_all && session.answered(account) {
+                book.set_live(account, true);
             }
             if book.is_live(account) {
                 let positions = wire::positions(&mut book, raw.values());
@@ -191,7 +197,7 @@ impl Lighter {
 }
 
 impl Session {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let now = Instant::now();
         Self {
             asked_trades: false,
@@ -206,7 +212,7 @@ impl Session {
 
     /// The next message to send, at most one per turn. An account's place is
     /// free only once the venue has confirmed that it is.
-    fn next(&mut self, watched: &[i64]) -> Option<String> {
+    pub(super) fn next(&mut self, watched: &[i64]) -> Option<String> {
         let now = Instant::now();
         let subscribe = |channel: &str| json!({"type": "subscribe", "channel": channel});
         let message = if std::mem::take(&mut self.owes_pong) {
@@ -232,19 +238,26 @@ impl Session {
         self.accounts
             .retain(|_, it| !it.is_leaving || now - it.since < PATIENCE);
         let wanted: HashSet<i64> = watched.iter().copied().collect();
-        let mut current = self.accounts.iter_mut();
+        let mut current = self.accounts.iter();
         let left = current.find(|(id, it)| !it.is_leaving && !wanted.contains(id));
-        if let Some((account, subscription)) = left {
-            subscription.is_leaving = true;
-            subscription.since = now;
-            let channel = format!("{POSITIONS}/{account}");
-            return Some(json!({"type": "unsubscribe", "channel": channel}));
+        if let Some(account) = left.map(|(id, _)| *id) {
+            return self.leave(account, now);
         }
         let has_room = self.accounts.len() < WATCHED;
         let account = watched.iter().find(|id| match self.accounts.get(id) {
             Some(it) => !it.is_answered && !it.is_leaving && now - it.since >= PATIENCE,
             None => has_room,
-        })?;
+        });
+        let Some(account) = account else {
+            let current = self.accounts.iter();
+            let oldest = current
+                .filter(|(_, it)| it.is_answered && !it.is_leaving)
+                .min_by_key(|(_, it)| it.since)
+                .filter(|(_, it)| now - it.since >= RENEW_EVERY);
+            return oldest
+                .map(|(id, _)| *id)
+                .and_then(|account| self.leave(account, now));
+        };
         let subscription = Subscription {
             since: now,
             is_answered: false,
@@ -252,5 +265,20 @@ impl Session {
         };
         self.accounts.insert(*account, subscription);
         Some(json!({"type": "subscribe", "channel": format!("{POSITIONS}/{account}")}))
+    }
+
+    /// Whether anybody asked.
+    pub(super) fn answered(&mut self, account: i64) -> bool {
+        let subscription = self.accounts.get_mut(&account);
+        subscription.map(|it| it.is_answered = true).is_some()
+    }
+
+    /// Its place is free once the venue has confirmed it.
+    fn leave(&mut self, account: i64, now: Instant) -> Option<serde_json::Value> {
+        let subscription = self.accounts.get_mut(&account)?;
+        subscription.is_leaving = true;
+        subscription.since = now;
+        let channel = format!("{POSITIONS}/{account}");
+        Some(json!({"type": "unsubscribe", "channel": channel}))
     }
 }

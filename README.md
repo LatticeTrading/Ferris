@@ -59,6 +59,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; what is far from a market's own last 30 days: `GET /v1/recorder/unusual`; what was added and removed at each price: `GET /v1/recorder/oi-profile`; the markets added up by exchange and by coin: `GET /v1/market-totals`; the exchanges compared: `GET /v1/exchanges`; see [Recorder](#recorder)
 - The past of a market's figures, and the funding every perpetual of an exchange paid: `GET /v1/market-history`, `GET /v1/funding-summary/{exchange}`, `GET /v1/funding-grid/{exchange}`; see [Market history](#market-history)
+- The terms of one market, its leverage tiers and index among them: `GET /v1/contract`; see [Market history](#market-history)
 - Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
 - Large TWAPs running on Hyperliquid: `GET /v1/hyperliquid/twaps`; see [Census](#census)
 - Dated events, and what each exchange says of its own state: `GET /v1/events`, `GET /v1/exchange-status`; see [Events](#events)
@@ -124,7 +125,7 @@ Book display depth uses top-level `limit`, then `params.levels`, `depth`, `limit
 - CCXT catalogs are loaded at start (venues side by side, each within its rate limit, without delaying start-up; one that fails is asked again after a growing pause of 5 seconds to 5 minutes) and shared per acquisition profile by every request. A copy older than 30 seconds is still served at once while one reload runs behind it. After a failed reload the copy is kept (statistics then report `enumerationComplete: false` and the failure in `sourceFailures`) and further reloads wait out the same growing pause. A copy older than one hour is no longer served: requests then wait for the venue and get its error if it is down. A symbol that is unknown to a copy at least 30 seconds old waits for one reload before it is rejected (at most one such extra reload per reuse period), so new listings are found on first request. Nothing reloads without a request, so an idle venue costs no upstream calls. The `timestamp` of a `fetchMarkets` response is when its rows were received from the venue, not when the request was answered; only Variational reports the answer's time, over its own 30-second cache.
 - Hyperliquid loads one catalog for every product: `spotMeta`, both context lists, `perpDexs` and one request per deployer DEX, at the default `info` weight against a 1,200-per-minute IP budget. It is reloaded once it is five minutes old (`HYPERLIQUID_CATALOG_TTL_MS`), whether or not somebody watches statistics, which come from [elsewhere](#hyperliquid-market-statistics). The classes of builder markets (`perpCategories`, one more request) are read at most once per `HYPERLIQUID_CATALOG_TTL_MS`; if that fails, the catalog loads all the same with the classes known before, or `null`.
 - One process counts the weight of all its Hyperliquid requests over 60 seconds. What a client asks for is always sent. Ferris's own background work is sent only while the total stays within 70% of `HYPERLIQUID_WEIGHT`, so that a catalog load and clients' requests fit beside it. It waits for the first 60 seconds after a start, because the process before may have spent that minute, and for 60 seconds after a rate refusal, doubling to 10 minutes. Candles and trades are spaced by the weight they really cost: after a chart of 5,000 candles the next request waits 5 seconds. The count is per process, the limit per IP address: processes that share an address have to share it out through that setting and `HYPERLIQUID_CONNECTIONS`.
-- Trades, candles and books of one CCXT exchange are fetched side by side, at most 16 calls of each kind at a time, within one stock CCXT rate limit. Catalog loads and statistics polls share another, so no request waits for the cost of those, or for a call of another kind that the exchange leaves unanswered. Hyperliquid snapshots and all Lighter, KuCoin and Nado requests are spaced wider than stock CCXT spaces them, to keep the exchange's total within its budget. After an upstream rate refusal the exchange gets one call at a time until it answers one otherwise, or leaves one unanswered for the whole request timeout. A failed call does not reload the exchange's metadata.
+- Trades, candles and books of one CCXT exchange are fetched side by side, at most 16 calls of each kind at a time, within one stock CCXT rate limit. Catalog loads and statistics polls share another, so no request waits for the cost of those, or for a call of another kind that the exchange leaves unanswered. Hyperliquid snapshots and all Lighter, KuCoin and Nado requests are spaced wider than stock CCXT spaces them, to keep the exchange's total within its budget. Lighter allows an address 60 requests a minute for everything: charts and books, market history, the census and the notices share one count of them, a refusal of one stops all, and a snapshot that would have to wait over 20 seconds for its turn fails like a refused one. After an upstream rate refusal the exchange gets one call at a time until it answers one otherwise, or leaves one unanswered for the whole request timeout. A failed call does not reload the exchange's metadata.
 - Equal CCXT `fetchTrades`, `fetchOHLCV`, and `fetchOrderBook` requests that are pending at the same time share one upstream call, and every caller receives its result or its error. If the connection to the exchange is lost before a complete answer and at least two callers are still waiting, the call is made once more before the error is returned; timeouts are not retried, and of the exchange's own answers only a Bybit rate-limit refusal is (next item). Equal means the same exchange, `symbol` spelling, `limit`, `since`, `timeframe`, and `params`, where only the key order inside `params` is ignored. This is not a cache: once the answer is delivered, the next request makes its own call. A queued request whose callers have all disconnected is not sent upstream.
 - When Bybit refuses a `fetchTrades`, `fetchOHLCV`, or `fetchOrderBook` call for its rate (`retCode` 10006, or HTTP 429 without a JSON body), the call is made again after a pause of half a second, at most four times, only while a caller is still waiting, and not once the request is eight seconds old. That adds at most two seconds plus the time of the repeated calls, and more only if several are refused at once, which then also wait for each other's pauses; if the last one is refused too, its error is returned as `UPSTREAM_REQUEST_FAILED`. No other Bybit trades, candles or book request is sent during a pause, not even one that was waiting for the rate limit already, and the refused one then goes first. Statistics polls, metadata loads and other exchanges are neither delayed nor retried.
 
@@ -2125,6 +2126,51 @@ Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVA
 
 `GET /v1/capabilities` lists the same for each exchange under `history`, by metric: `{state, reason, from, intervals, products}`. `from` is the earliest time of the exchange or the recorder, not of a market. `intervals` has only those that are really filled and is empty for `funding`.
 
+#### `GET /v1/contract`
+
+The terms of one market: smallest order, funding, leverage tiers with their maintenance margin, what its index is made of, the insurance fund. Query: `exchange` and `marketId`, both required, as `fetchMarkets` gives them. Kept for 10 minutes per market, for one minute when a part failed or is an old one. At most three requests to the exchange per market.
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/trade/BTC", "fetchedAt": 1798368305171, "stale": false,
+  "exchange": "hyperliquid", "marketId": "[\"hyperliquid\",\"perp\",null,\"\",\"BTC\"]", "assetClass": "crypto",
+  "tickSize": null, "minOrderSize": null, "contractSize": 1.0, "contractUnit": "base",
+  "fundingIntervalMs": 3600000, "fundingCap": 0.005, "listedAt": null, "delistsAt": null,
+  "tiers": [
+    {"from": 0.0, "to": 150000000.0, "maxLeverage": 40.0, "initialRate": 0.025, "maintenanceRate": 0.0125, "deduction": 0.0},
+    {"from": 150000000.0, "to": null, "maxLeverage": 20.0, "initialRate": 0.05, "maintenanceRate": 0.025, "deduction": 1875000.0}
+  ],
+  "tierUnit": "quote", "tierBy": "value", "liquidationFeeRate": null,
+  "index": null, "insuranceFund": null, "failed": [], "reasons": {}
+}
+```
+
+- **Rates are fractions here:** `0.0125` is 1.25%. `fundingCap` is a fraction per funding interval.
+- `contractUnit` is what `contractSize` counts: `base`, or `quote` where the margin is in the coin (Bybit's BTCUSD is 1 USD). `minOrderSize` is in contracts. Hyperliquid's `tickSize` is `null`, because its prices have five significant digits.
+- `from` and `to` are position values in the quote (`tierUnit` `quote`) or sizes in the base (`base`: inverse contracts, Bitfinex, Phoenix). `to` is `null` when a tier has no end. A last tier with an end is where the exchange's table stops: beyond it nothing is known.
+- The maintenance margin of a position of value `N` is `N × maintenanceRate − deduction`. On Hyperliquid and Bybit each part of a position pays the rate of its own tier, which the deduction accounts for. The others charge the whole position the rate of the tier it is in, and the deduction is 0.
+- `tierBy` says which value of a position picks its tier: `value` at the price asked about, `entry` when it was opened (KuCoin). `null` without `tiers`. `liquidationFeeRate` is what the exchange adds to the maintenance rate in its own formula of the liquidation price: 0.0006 on KuCoin, `null` where it adds none or does not say.
+- `fetchedAt` is the time of the oldest thing in the answer: the market's row in the catalog, a list all markets share, or a part from before. `stale` is true when one of them is older than it should be. A part that cannot be read keeps its last value for up to 6 hours; only then, or if there is none, is it `null` and named in `failed`.
+- `index` is a list of `{exchange, symbol, weight}`; KuCoin only names the exchanges. `insuranceFund` covers the exchange or a pool of markets, not this one.
+- `null` means nobody publishes it, unless the part is named in `failed`: then a request failed. `reasons` says more about some of them, by the name of the part, and why the `tiers` of Bitfinex and Extended end where they do. Spot markets have only what the catalog has.
+
+| Exchange | Tiers | Index | Insurance fund | Funding cap |
+|---|---|---|---|---|
+| Hyperliquid | from `meta`; maintenance is half the initial rate | | | 0.5% an hour, not on builders' exchanges |
+| Binance | only for an account's key | with weights | USD-M | where Binance changed it |
+| Bybit | yes | with weights | yes | yes |
+| KuCoin | for isolated margin; `null` for coin-margined contracts, whose limits have no documented unit | names | yes | yes |
+| Aster | only for an account's key | with weights | | yes |
+| Extended | yes; maintenance is half the initial rate | | | yes |
+| Lighter, Nado | one tier | | Nado | yes |
+| Apex | yes | | | yes |
+| Bitfinex | the first; how the rates rise after it is not documented | | | yes |
+| Phoenix | yes | | | yes |
+| TxFlow | `null`: it does not say what the limits are measured in | | | |
+| Variational | only as a page of text | | | 2% an hour |
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 BAD_SYMBOL` for a market the exchange does not have, `422 INVALID_EXCHANGE`, `503 SOURCE_OFF`, and `502` or `503` when the exchange's list of markets cannot be read.
+
 #### `GET /v1/funding-summary/{exchange}`
 
 What every perpetual of an exchange paid, read from the table the job `funding` of the [recorder](#recorder) fills. No parameters. Kept for 5 minutes; no exchange is asked.
@@ -2471,7 +2517,7 @@ Who holds which positions on an exchange that lets anybody ask. Ferris reads the
 
 | Setting | Effect |
 |---|---|
-| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to `<file>.tmp` first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours are dropped. A file that cannot be read is logged, and the census starts empty. Only one process per IP address should do this. |
+| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to a file beside it first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours (Lighter's: 48) are dropped. A file that cannot be read, also one of another version, is logged and renamed to `<file>.unreadable-<time>`, of which the newest two stay, and the census starts empty. Lighter's own notes, where only those cannot be read, are kept as `<file>.lighterxyz.unreadable-<time>`. Only one process per IP address should do this. |
 | `CENSUS_READ=<file>` | Reads the file of another process on this machine whenever it changes, within 10 seconds, and asks nobody. `503 CENSUS_OFF` until it could be read once. |
 | `CENSUS_LIGHTER_DAYS` (default 90, 1 to 365) | Days of Lighter's trades to begin with. Asking for more days than were read reads all of them again. |
 | `SOLANA_RPC_URL=<address>` | Where Jupiter's positions are read, by default the public `https://api.mainnet-beta.solana.com`. It has to answer `getProgramAccounts`. |
@@ -2482,13 +2528,14 @@ Setting both of the first two stops the start. Dollar values are at the current 
 
 - **The past** comes from the public daily files of trades on Amazon S3, newest first. 90 days find 96% of longs and 97% of shorts, 7 days 61% and 75%. Only eight columns are fetched, into one unnamed temporary file at a time in the state file's folder, at 10 MB a second at most. What was read is kept in the state, so a restart fetches only days with trades it missed.
 - **Now** comes from a socket with all trades, all markets' marks and open interest, and the positions of the 200 largest accounts. They are ranked every 10 minutes, and one gives its place up below rank 250. 200 is all Lighter allows an IP address, so nothing else may subscribe to an account there.
-- **Missed trades** show in the trade ids, which count up by one. REST fills gaps of up to 1,000 trades; the file of the day, there by about 07:04 UTC of the next, fills longer ones. Until then `readAt` stays at the beginning of the gap for every account not read since.
-- **Ranks 201 to 500** are read by REST once an hour, about 7 requests a minute with everything else the census asks there. Accounts beyond them have a size but no liquidation price, entry, leverage or address. A liquidation price of these ranks is up to an hour old, also where `readAt`, which speaks of the size, is newer.
+- **Missed trades** show in the trade ids, which count up by one. REST fills gaps of up to 1,000 trades; the file of the day, there by about 07:04 UTC of the next, fills longer ones. A file that cannot be read is tried again after 10 minutes, then twice as long each time, while the other days are read. Until then `readAt` stays at the beginning of the gap for every account not read since.
+- **Ranks 201 to 500** are read by REST once an hour, about 7 requests a minute with everything else the census asks there. Accounts beyond them have a size but no liquidation price, entry, leverage or address. A liquidation price of these ranks is up to an hour old, one of the 200 largest up to half an hour, also where `readAt`, which speaks of the size, is newer.
 - `pnl30d` is that of the address, all its accounts together, for the 2,000 addresses with the largest account value, read once a day.
+- While no trades are missing, each new one is compared with the positions known before it. The log says when they differ, and when a market's longs or shorts add up to over 101% of its open interest.
 - `liquidated` marks the account whose position a liquidation reduced or closed, not the one on the other side.
-**Hyperliquid** (`hyperliquid`): up to 5,000 wallets of the main exchange, read one after the other, 115 a minute for a request weight of 230. They are HLP's own wallets, everybody known to hold a position, everybody who traded $250,000 or more today or yesterday (UTC), and then the richest of the leaderboard that traded this month. The 600 with the largest positions are read every 10 minutes, the next 1,600 every 40, the others with what is left. A wallet that traded $100,000 or more since is read sooner, once a minute at most; a quarter of the readings may go to these. After an empty start the first pass takes about 45 minutes. When the process's total would pass `HYPERLIQUID_WEIGHT`, the census waits. Names, account values (of the whole account) and 30-day profits are the leaderboard's and the vault list's, read again every hour; a wallet in neither has `null`. Markets of builder exchanges (`xyz:…`) are not followed. One more connection to Hyperliquid carries all trades of the main exchange and `xyz` with buyer and seller.
+**Hyperliquid** (`hyperliquid`): up to 5,000 wallets of the main exchange, read one after the other, 115 a minute for a request weight of 230. They are HLP's own wallets, everybody known to hold a position, everybody who traded $250,000 or more today or yesterday (UTC), and then the richest of the leaderboard that traded this month. The 600 with the largest positions are read every 10 minutes, the next 1,600 every 40, the others with what is left. First of all come wallets with a position whose liquidation price the mark has passed. A wallet that traded $100,000 or more since is read sooner, once a minute at most, by how much that is of what it held; a quarter of the readings may go to these. After an empty start the first pass takes about 45 minutes. When the process's total would pass `HYPERLIQUID_WEIGHT`, the census waits. Names, account values (of the whole account) and 30-day profits are the leaderboard's and the vault list's, read again every hour; a wallet in neither has `null`. Markets of builder exchanges (`xyz:…`) are not followed. One more connection to Hyperliquid carries all trades of the main exchange and `xyz` with buyer and seller.
 
-**Jupiter** (`jupiter`): every open position on Jupiter Perps: `SOL`, `BTC` and `ETH`, read from Solana every 28 minutes (41 MB each time, 2 GB a day), and marks and open interest every minute.
+**Jupiter** (`jupiter`): every open position on Jupiter Perps: `SOL`, `BTC` and `ETH`, read from Solana every 28 minutes (41 MB each time, 2 GB a day), and marks and open interest every 40 seconds.
 
 - Traders there trade against a pool, so longs and shorts are not equal: `openInterest` is the larger side, and each share in `coverage` is of its own side.
 - Jupiter publishes no list of liquidation prices. Ferris works them out from size, collateral, entry, the borrow fee so far and the fee for closing; they were within 0.02% of the ones Jupiter's own API gives for 145 positions.
@@ -2523,7 +2570,7 @@ No parameters. Per venue and per market: the dollars the followed wallets are lo
 
 - `coverage.long` and `short` count every position, `mappedLong` and `mappedShort` those with a liquidation price. Accounts are read some minutes before the open interest, so in a small market they can add up to more than all of it; a share stops at 1.
 - `wallets` are those with a position. In a venue's own `lean` each counts once.
-- `state` is `filling` until every account to follow was read once, then `ready`. `stale` is true when nothing was read for 30 minutes. `fetchedAt` is the last reading, `null` before the first.
+- `state` is `filling` until every account to follow was read once, then `ready`. `stale` is true when nothing was read for 30 minutes, or the marks are over 90 seconds old (with `CENSUS_READ`, seven and a half minutes: the file is written every five). `fetchedAt` is the last reading, `null` before the first.
 - `hyperliquidWeight` is what the process that takes the census spent of Hyperliquid's request weight in the last 60 seconds, all of it and the census alone; `limit` is its `HYPERLIQUID_WEIGHT`.
 
 #### `GET /v1/census/{exchange}/positions`
@@ -2545,7 +2592,7 @@ curl 'http://127.0.0.1:8787/v1/census/hyperliquid/positions?market=BTC&limit=1'
 }
 ```
 
-- `liquidation` is `price`, `none` (the exchange says the position has none) or `notRead` (nobody asked). A cross-margin price moves with the wallet's other positions.
+- `liquidation` is `price`, `none` (the exchange says the position has none) or `notRead`: nobody asked, or the mark has passed the price since. Such a position may have been liquidated, so its price is withheld and it counts in no `mapped…` until its account is read again, also if the mark comes back. A cross-margin price moves with the wallet's other positions.
 - `rest` adds up what `minNotional` and `limit` left out.
 - Without `market`, `markPrice` and `coverage` are `null`. A market the census does not follow answers with `tracked: false`.
 
@@ -2585,7 +2632,7 @@ Every large TWAP running on Hyperliquid's main exchange and on `xyz`, whoever's 
 ```
 
 - Hyperliquid has no list of them. Each slice trades in public with the wallet's address, and a wallet whose slices of one market reach $1,000 within five minutes is asked what it runs. A smaller TWAP is listed only if its wallet has a larger one too.
-- `size` and `filledSize` are in the coin, `notional` is `size` at the last price. `filledSize` and `averagePrice` are `null` until they were read: at once on the main exchange, while on `xyz` thousands of slices may have to be added up first, which can take minutes. Of two alike of one wallet they are up to five minutes old.
+- `size` and `filledSize` are in the coin, `notional` is `size` at the last price. `filledSize` and `averagePrice` are `null` until they were read: at once on the main exchange, while on `xyz` thousands of slices may have to be added up first, which can take minutes. Of two alike of one wallet they are up to five minutes old. After a restart or an interruption they are `null` again until what was missed is read.
 - `watchingSince` is since when the trades are read, interruptions of under ten minutes not counted. `stale` is true while the socket is down.
 - It takes at most 240 of Hyperliquid's request weight a minute, beside the census's 230. A TWAP leaves the list when Hyperliquid no longer has it: it is asked when time is up, everything is filled, or no slice came for three minutes.
 
@@ -2713,6 +2760,7 @@ Defaults:
 - `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute this process may spend at Hyperliquid, 1 to 1200. Background requests stop at 70% of it. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
 - `SOLANA_RPC_URL` (default: `https://api.mainnet-beta.solana.com`; asked only with `CENSUS_STATE_PATH`); see [Census](#census)
+- `CENSUS_LIGHTER_DAYS` (default: `90`; days of Lighter's trades the census begins with, 1 to 365); see [Census](#census)
 - `CENSUS_STATE_PATH`, `CENSUS_READ` (default: unset, no census is taken); see [Census](#census). Like `RECORDER_PATH`, the first keeps the socket of Hyperliquid's perpetuals open without viewers
 - `BINANCE_BASE_URL` (default: `https://fapi.binance.com`; default leaves other stock product hosts intact, custom gateways override all public product paths)
 - `BYBIT_BASE_URL` (default: `https://api.bybit.com`)
@@ -3022,6 +3070,7 @@ Hyperliquid public trades use CCXT's shipped `recentTrades` request and trade pa
 Binance live books are owned by the stock CCXT Pro watcher per actual URL, at a fixed 1,000-level contract profile (5,000 for spot). There is no Ferris partial-depth selection (`5`/`10`/`20`) and no Ferris-built REST seed/diff synchronizer; display depth is a per-viewer top-N slice of the owned book and never limits the backing state. Requests with `levels`, `depth`, or `limit` up to 1,000 contracts / 5,000 spot are served from that owner; over-depth requests fail. The `nonce` field carries the stock update ID (`u`) and the timestamp is stock event time `E`, not the former native `T`. The accepted post-bridge `pu` continuity defect applies; see [CCXT_KNOWN_ISSUES.md](CCXT_KNOWN_ISSUES.md).
 
 ### Aster futures realtime streams
+
 Aster live market data uses stock CCXT Pro through the same shared-URL owner and fanout as every other venue. The subscription requests are Ferris's own, because stock 4.5.93 sends them without stream names: `<id>@depth@100ms`, `<id>@aggTrade` and `<id>@kline_<timeframe>`, for perpetuals and spot. Changes that come in within 250 ms are sent as one request, which keeps a connection below Aster's limit of 10 messages a second. Ferris keeps the books itself (see [delivery and lifecycle](#delivery-and-lifecycle)), with 20 levels per side by default and at most 1,000. Realtime `params.levels`, `depth`, or `limit` select the displayed top-N view of the owned book; the `nonce` field carries stock provenance and is not proof of synchronization. Candles are read by the stock Pro parser like on the other supported venues; see the [depth table](#channels-and-book-depth) and the [realtime contract](#ccxt-realtime-contract).
 
 REST defaults: trades 100 rows (maximum 1,000) and candles 200 (maximum 1,500), both capped per the venue limits above; `since` filters trades/candles and `params.until` or `endTime` supplies an upper bound. The catalog defaults to perpetuals and supports explicit stock product selection; `includeInactive` includes inactive rows of the selected product.

@@ -12,7 +12,7 @@
 //!   for the open ones whole, 100 at a time.
 //! - The pool's custody accounts hold what is needed beside that: how much is
 //!   open on either side, what borrowing has cost so far, and the fees. They
-//!   and the prices are one small request, repeated every minute.
+//!   and the prices are one small request, repeated every 40 seconds.
 //!
 //! No liquidation price is on chain. It is worked out as Jupiter's program
 //! does it ([`liquidation_price`]; the layouts and the formula are from
@@ -84,7 +84,7 @@ const TRIES: usize = 3;
 const TRY_AGAIN: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// A price older than this, by Solana's clock, is none.
-const MAX_PRICE_AGE: i64 = 300;
+const MAX_PRICE_AGE: i64 = 60;
 /// How far the positions read may be from what the pool counts, as a part of
 /// it. More is no trading meanwhile but a layout that has changed.
 const MAX_GAP: f64 = 0.1;
@@ -102,7 +102,8 @@ pub struct JupiterConfig {
     /// From the start of one sweep to the start of the next: less than the 30
     /// minutes after which a census without a reading counts as stale.
     pub sweep_every: Duration,
-    /// How often marks and open interest are read.
+    /// How often marks and open interest are read, also while a sweep runs: one
+    /// failure must not make them count as stale, which they do at 90 seconds.
     pub marks_every: Duration,
     /// Between two small requests of a sweep.
     pub pause: Duration,
@@ -116,7 +117,7 @@ impl Default for JupiterConfig {
         Self {
             rpc_url: "https://api.mainnet-beta.solana.com".into(),
             sweep_every: Duration::from_secs(28 * 60),
-            marks_every: Duration::from_secs(60),
+            marks_every: Duration::from_secs(40),
             pause: Duration::from_millis(300),
             failure_backoff: Duration::from_secs(300),
         }
@@ -240,7 +241,17 @@ impl Jupiter {
         loop {
             let started = Instant::now();
             if started >= sweep_at {
-                match self.sweep(census, held.as_ref()).await {
+                let marks = async {
+                    loop {
+                        tokio::time::sleep(self.config.marks_every).await;
+                        self.read_marks(census, held.as_ref()).await;
+                    }
+                };
+                let swept = tokio::select! {
+                    swept = self.sweep(census, held.as_ref()) => swept,
+                    never = marks => never,
+                };
+                match swept {
                     Ok(found) => {
                         held = Some(found);
                         backoff = self.config.failure_backoff;
@@ -252,14 +263,22 @@ impl Jupiter {
                         backoff = (backoff * 2).min(self.config.sweep_every);
                     }
                 }
-            } else if let Some(held) = &held {
-                match self.pool().await {
-                    Ok(pool) => pool.feed(census, held),
-                    Err(error) => tracing::warn!(%error, "Jupiter's marks were not read"),
-                }
+            } else {
+                self.read_marks(census, held.as_ref()).await;
             }
             let marks_at = Instant::now() + self.config.marks_every;
             tokio::time::sleep_until(marks_at.min(sweep_at)).await;
+        }
+    }
+
+    /// Before the first sweep there is nothing they are of.
+    async fn read_marks(&self, census: &Handle, held: Option<&Held>) {
+        let Some(held) = held else {
+            return;
+        };
+        match self.pool().await {
+            Ok(pool) => pool.feed(census, held),
+            Err(error) => tracing::warn!(%error, "Jupiter's marks were not read"),
         }
     }
 

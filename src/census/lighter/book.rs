@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     census::{Account, ExactChange, Liquidation, MarginMode, Position},
-    recorder::{DAY, HOUR},
+    recorder::{DAY, HOUR, MINUTE},
 };
 
 /// Accounts on the socket. All the venue allows one address.
@@ -24,6 +24,11 @@ const KEPT_TO: usize = 250;
 /// Accounts read at all. Those not on the socket are asked for in turn.
 const READ: usize = 500;
 const SWEEP_EVERY: i64 = HOUR;
+/// Trades up to a reading have arrived by then.
+const SETTLED_AFTER: i64 = MINUTE;
+/// Longs or shorts may add up to this share of the open interest, which comes a
+/// little earlier or later than the trades.
+const MOST_SHARE: f64 = 1.01;
 /// Accounts on the socket are asked for their address and value only.
 const VALUE_EVERY: i64 = 3 * HOUR;
 /// Trades in one answer, and answers one gap may take.
@@ -149,6 +154,10 @@ struct Missing {
     until: i64,
     /// Asked of REST so far.
     pages: u32,
+    /// A day of the seed whose file could not be read when its turn came. It
+    /// delays nothing: older days are read, and the seed ends without it.
+    #[serde(default)]
+    of_seed: bool,
 }
 
 impl Missing {
@@ -158,7 +167,7 @@ impl Missing {
 
     fn fits_rest(&self) -> bool {
         let left = PAGE * i64::from(MAX_PAGES.saturating_sub(self.pages));
-        !self.is_past() && self.to - self.from - 1 <= left
+        !self.is_past() && !self.of_seed && self.to - self.from - 1 <= left
     }
 }
 
@@ -195,6 +204,17 @@ pub(super) struct Book {
     traded: HashSet<i64>,
     /// Accounts the census has positions of.
     shown: HashSet<i64>,
+    drift: Drift,
+}
+
+/// How often a new trade spoke of another position than the one that was known,
+/// while none were missing. Never, unless something is wrong here or there.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Drift {
+    pub compared: u64,
+    pub wrong: u64,
+    /// Account, market and trade of the last one.
+    pub last: Option<(i64, u32, i64)>,
 }
 
 /// What a restart needs. Markets come again by themselves.
@@ -262,11 +282,11 @@ impl Book {
     /// nothing was seen for longer than that.
     pub fn restore(
         seed_days: i64,
-        memory: Value,
+        memory: &Value,
         shown: impl Iterator<Item = i64>,
         now: i64,
     ) -> anyhow::Result<Self> {
-        let memory: Memory = serde_json::from_value(memory)?;
+        let memory: Memory = Memory::deserialize(memory)?;
         let mut book = Self::new(seed_days);
         book.shown = shown.collect();
         book.known = memory.known;
@@ -338,12 +358,48 @@ impl Book {
         if before != side.after {
             self.changed.insert(side.account);
         }
-        // What was read of a position ends with it. On the socket the venue
-        // says so itself, in either order with the trade.
-        if side.after.signum() != before.signum() && !self.live.contains(&side.account) {
-            if let Some(details) = self.details.get_mut(&side.account) {
-                details.remove(&market);
+        // On the socket the venue speaks of each change itself, in either order
+        // with the trade.
+        if self.live.contains(&side.account) {
+            return;
+        }
+        let Some(details) = self.details.get_mut(&side.account) else {
+            return;
+        };
+        if side.after.signum() != before.signum() {
+            // What was read of a position ends with it.
+            details.remove(&market);
+        } else if let Some(detail) = details.get_mut(&market) {
+            // The entry price is that of what is left: adding to it later makes
+            // another one.
+            if side.after.abs() < detail.size.abs() {
+                detail.size = side.after;
             }
+        }
+    }
+
+    /// Compares what a new trade says of a side with what is known of it. A
+    /// position nobody knew is older than the seed and no mistake.
+    fn check(&mut self, print: &Print, side: Side) {
+        // What was read of an account can be ahead of the trades.
+        let read_at = self.known.get(&side.account).map_or(0, |it| it.read_at);
+        if self.live.contains(&side.account) || print.at - read_at < SETTLED_AFTER {
+            return;
+        }
+        let Some(rows) = self.rows.get(&side.account) else {
+            return;
+        };
+        let market = print.trade.market;
+        let Ok(place) = rows.binary_search_by_key(&market, |row| row.market) else {
+            return;
+        };
+        if rows[place].trade >= print.trade.id {
+            return;
+        }
+        self.drift.compared += 1;
+        if rows[place].size != side.before {
+            self.drift.wrong += 1;
+            self.drift.last = Some((side.account, market, print.trade.id));
         }
     }
 
@@ -356,6 +412,9 @@ impl Book {
             let trade = &print.trade;
             let decimals = self.markets.get(&trade.market).and_then(|it| it.decimals);
             for (side, is_taker) in [(trade.maker(), false), (trade.taker(), true)] {
+                if self.missing.is_empty() && is_new(trade.id) {
+                    self.check(print, side);
+                }
                 self.apply(trade.id, trade.market, side);
                 let Some(decimals) = decimals.filter(|_| is_new(trade.id)) else {
                     continue;
@@ -395,6 +454,7 @@ impl Book {
                     since: self.head_at,
                     until: at,
                     pages: 0,
+                    of_seed: false,
                 });
             }
             if id > self.head {
@@ -446,6 +506,8 @@ impl Book {
                 self.missing.push(Missing {
                     from: last,
                     since: gap.since.max(since),
+                    // Behind the newest file there is only what came since.
+                    of_seed: gap.of_seed || (gap.is_past() && self.has_past),
                     ..gap
                 });
             }
@@ -456,8 +518,8 @@ impl Book {
     // Daily files.
 
     /// The newest day up to `newest` whose file holds missing trades. A gap
-    /// that REST can fill needs none.
-    pub fn next_day(&self, newest: i64) -> Option<i64> {
+    /// that REST can fill needs none, and `put_off` says which have to wait.
+    pub fn next_day(&self, newest: i64, put_off: impl Fn(i64) -> bool) -> Option<i64> {
         let gaps = self.missing.iter().filter(|gap| !gap.fits_rest());
         let days = gaps.filter_map(|gap| {
             let first = match gap.is_past() {
@@ -465,7 +527,7 @@ impl Book {
                 false => day_of(gap.since).max(self.seed_from),
             };
             let last = day_of(gap.until).min(newest);
-            (last >= first).then_some(last)
+            (first..=last).rev().find(|day| !put_off(*day))
         });
         days.max()
     }
@@ -492,10 +554,11 @@ impl Book {
     /// venue has no such file and never will.
     pub fn file_done(&mut self, day: i64, ids: Option<(i64, i64)>) {
         let (start, end) = (day * DAY, (day + 1) * DAY);
+        let before = self.confirmed_at();
         match ids {
             Some((first, last)) => {
-                self.has_past = true;
                 self.seen(first, last, end, start - 1);
+                self.has_past = true;
             }
             None => {
                 for gap in &mut self.missing {
@@ -512,6 +575,11 @@ impl Book {
         let seed_from = self.seed_from * DAY;
         self.missing
             .retain(|gap| gap.until >= gap.since && gap.until >= seed_from);
+        // Positions the census dropped, because nobody could say for too long
+        // whether they still stood, stand again.
+        if self.confirmed_at() != before {
+            self.changed.extend(self.rows.keys());
+        }
     }
 
     pub fn is_seeding(&self) -> bool {
@@ -520,7 +588,7 @@ impl Book {
 
     /// Up to when every trade was seen, so that every position still stands.
     pub fn confirmed_at(&self) -> Option<i64> {
-        let gaps = self.missing.iter().filter(|gap| !gap.is_past());
+        let gaps = (self.missing.iter()).filter(|gap| !gap.is_past() && !gap.of_seed);
         let first = gaps.map(|gap| gap.since).min();
         self.has_past.then(|| first.unwrap_or(self.head_at))
     }
@@ -627,6 +695,53 @@ impl Book {
         }
         self.known.entry(account).or_default().read_at = at;
         self.changed.insert(account);
+    }
+
+    /// What REST says of an account on the socket. The socket's own word is
+    /// newer, but it speaks only of a market whose position changed, while a
+    /// liquidation price moves with everything the account holds.
+    pub fn refresh(&mut self, account: i64, positions: &[(u32, Detail)]) {
+        let Some(rows) = self.rows.get(&account) else {
+            return;
+        };
+        let details = self.details.entry(account).or_default();
+        for (market, detail) in positions.iter().filter(|(_, detail)| detail.size != 0) {
+            let place = rows.binary_search_by_key(market, |row| row.market);
+            if place.is_ok_and(|place| rows[place].size == detail.size) {
+                details.insert(*market, *detail);
+            }
+        }
+        self.changed.insert(account);
+    }
+
+    /// Since the last time it was asked for.
+    pub fn take_drift(&mut self) -> Drift {
+        std::mem::take(&mut self.drift)
+    }
+
+    /// Markets whose longs or shorts add up to more than there is, with their
+    /// share of the open interest. The routes cap it, so nobody sees it there.
+    /// Nothing can be said while trades are missing.
+    pub fn too_much(&self) -> Vec<(String, f64)> {
+        if !self.missing.is_empty() {
+            return Vec::new();
+        }
+        let mut sides: HashMap<u32, (f64, f64)> = HashMap::new();
+        for row in self.rows.values().flatten() {
+            let (long, short) = sides.entry(row.market).or_default();
+            let side = if row.size < 0 { short } else { long };
+            *side += row.size.unsigned_abs() as f64;
+        }
+        let share = |(id, (long, short)): (u32, (f64, f64))| {
+            let market = self.markets.get(&id)?;
+            let worth = long.max(short) / 10_f64.powi(market.decimals? as i32) * market.mark;
+            let share = worth / market.open_interest;
+            let is_known = market.active == Some(true) && market.open_interest > 0.0;
+            (is_known && share > MOST_SHARE).then(|| (market.base.clone(), share))
+        };
+        let mut markets: Vec<_> = sides.into_iter().filter_map(share).collect();
+        markets.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        markets
     }
 
     pub fn head(&self) -> i64 {

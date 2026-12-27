@@ -16,6 +16,7 @@
 //!   where addresses, names and account values are from.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -28,7 +29,7 @@ use parking_lot::Mutex;
 use super::{now, Handle, Stop, Venue};
 use crate::{
     config::Config,
-    exchanges::budget::Budget,
+    exchanges::budget::{self, Budget},
     recorder::{DAY, HOUR},
 };
 
@@ -47,13 +48,21 @@ const FILES: &str =
 const SEED_DAYS: i64 = 90;
 /// A day's file is there about four minutes later than this after its end.
 const POSTED_AFTER: i64 = 7 * HOUR;
-/// Until a file that is not there yet, or could not be read, is asked for
-/// again.
+/// Until a file that is not there yet is asked for again.
 const FILE_RETRY: Duration = Duration::from_secs(600);
-/// The venue's limit for an address, shared with everything else in Ferris that
-/// asks it, which takes up to 51.
-const REQUESTS: usize = 60;
-const REQUESTS_OF_THE_CENSUS: u32 = 7;
+/// After a file that could not be read, twice as long each time: they are 30 MB.
+const FILE_PAUSE: Duration = Duration::from_secs(600);
+const LONGEST_FILE_PAUSE: Duration = Duration::from_secs(6 * 3_600);
+/// So often a file is tried before it counts as one that will never be there,
+/// if it is older than [`NEWS_DAYS`].
+const FILE_TRIES: u32 = 6;
+/// The file of so recent a day may still come.
+const NEWS_DAYS: i64 = 3;
+/// A minute, of the 60 everything in Ferris shares.
+const REQUESTS: u32 = 7;
+/// The file of a day comes 7 hours after its end, so a gap at its beginning
+/// stays for 31 hours.
+const MAX_AGE: i64 = 2 * DAY;
 
 #[derive(Debug, Clone)]
 pub struct LighterConfig {
@@ -68,6 +77,8 @@ pub struct LighterConfig {
     pub seed_days: i64,
     /// A minute.
     pub requests: u32,
+    /// What everything that asks Lighter shares.
+    pub limit: Arc<Budget>,
     /// Between two messages on the socket: 96 a minute.
     pub message_every: Duration,
     /// Between two looks at what there is to do.
@@ -92,7 +103,8 @@ impl LighterConfig {
             files_url: FILES.into(),
             folder,
             seed_days,
-            requests: REQUESTS_OF_THE_CENSUS,
+            requests: REQUESTS,
+            limit: budget::lighter(&config.lighter_rest_base_url),
             message_every: Duration::from_millis(625),
             look_every: Duration::from_secs(2),
             rank_every: Duration::from_secs(600),
@@ -104,7 +116,8 @@ impl LighterConfig {
 pub struct Lighter {
     config: LighterConfig,
     http: reqwest::Client,
-    budget: Budget,
+    pace: Budget,
+    limit: Arc<Budget>,
     book: Arc<Mutex<Book>>,
 }
 
@@ -115,7 +128,8 @@ impl Lighter {
                 .user_agent("ferris-market-data-backend/census")
                 .connect_timeout(Duration::from_secs(10))
                 .build()?,
-            budget: Budget::new(REQUESTS, Duration::from_secs(60), config.requests),
+            pace: Budget::new(60, Duration::from_secs(60), config.requests),
+            limit: config.limit.clone(),
             book: Arc::new(Mutex::new(Book::new(config.seed_days))),
             config,
         })
@@ -127,46 +141,62 @@ impl Lighter {
             return;
         };
         let shown = restored.accounts.iter().filter_map(|it| it.account.id);
-        match Book::restore(self.config.seed_days, memory, shown, now()) {
+        match Book::restore(self.config.seed_days, &memory, shown, now()) {
             Ok(book) => *self.book.lock() = book,
-            Err(error) => {
-                tracing::error!(%error, "Lighter's census starts anew: its memory cannot be read");
-            }
+            Err(error) => match census.set_aside(&memory) {
+                Ok(kept) => tracing::error!(
+                    %error, kept = %kept.display(),
+                    "Lighter's census starts anew: its memory cannot be read and is kept in a file"
+                ),
+                Err(refused) => tracing::error!(
+                    %error, %refused,
+                    "Lighter's census starts anew: its memory can be neither read nor kept"
+                ),
+            },
         }
     }
 
     /// Reads the daily files that hold missing trades, one at a time.
     async fn read_files(&self, mut stop: Stop) {
-        let mut retry_at = None;
-        // A newer day that is not there yet doesn't hold up the others.
-        let mut absent = None;
+        // One that has to wait doesn't hold up the others.
+        let mut put_off: HashMap<i64, PutOff> = HashMap::new();
         loop {
             let mut rest = self.config.look_every;
             let day = {
-                if retry_at.is_some_and(|at| Instant::now() >= at) {
-                    (retry_at, absent) = (None, None);
-                }
-                let newest = absent.unwrap_or(day_of(now() - POSTED_AFTER)) - 1;
+                let newest = day_of(now() - POSTED_AFTER) - 1;
+                let clock = Instant::now();
+                let waits = |day| put_off.get(&day).is_some_and(|it| clock < it.until);
                 let book = self.book.lock();
                 // Marks give the order of the accounts, the list the units.
-                (book.has_list()).then(|| book.next_day(newest)).flatten()
+                (book.has_list())
+                    .then(|| book.next_day(newest, waits))
+                    .flatten()
             };
             if let Some(day) = day {
                 rest = self.config.rest_between;
                 match self.read_file(day, stop.clone()).await {
-                    Ok(true) => {}
-                    Ok(false) if day_of(now()) - day <= 3 => {
+                    Ok(true) => {
+                        put_off.remove(&day);
+                    }
+                    Ok(false) if day_of(now()) - day <= NEWS_DAYS => {
                         tracing::info!(day = %date(day), "Lighter's file is not there yet");
-                        retry_at = Some(Instant::now() + FILE_RETRY);
-                        absent = Some(day);
+                        put_off.entry(day).or_default().until = Instant::now() + FILE_RETRY;
                     }
                     Ok(false) => {
                         tracing::warn!(day = %date(day), "Lighter has no file of this day");
                         self.book.lock().file_done(day, None);
                     }
                     Err(error) => {
-                        tracing::warn!(day = %date(day), error = %format!("{error:#}"), "Lighter's file could not be read");
-                        rest = FILE_RETRY / 10;
+                        let wait = put_off.entry(day).or_default();
+                        let pause = wait.failed(Instant::now());
+                        tracing::warn!(
+                            day = %date(day), error = %format!("{error:#}"), ?pause,
+                            "Lighter's file could not be read"
+                        );
+                        if wait.failures >= FILE_TRIES && day_of(now()) - day > NEWS_DAYS {
+                            tracing::error!(day = %date(day), "Lighter's file is given up");
+                            self.book.lock().file_done(day, None);
+                        }
                     }
                 }
             }
@@ -255,6 +285,7 @@ impl Lighter {
                     if !book.is_seeding() {
                         book.tidy();
                     }
+                    report(&mut book);
                 }
             }
         }
@@ -279,6 +310,56 @@ impl Lighter {
     }
 }
 
+/// A file that is not to be asked for before `until`.
+#[derive(Debug, Clone, Copy)]
+struct PutOff {
+    until: Instant,
+    failures: u32,
+}
+
+impl Default for PutOff {
+    fn default() -> Self {
+        Self {
+            until: Instant::now(),
+            failures: 0,
+        }
+    }
+}
+
+impl PutOff {
+    /// Returns the pause.
+    fn failed(&mut self, now: Instant) -> Duration {
+        let pause = (FILE_PAUSE * (1 << self.failures.min(6))).min(LONGEST_FILE_PAUSE);
+        self.failures += 1;
+        self.until = now + pause;
+        pause
+    }
+}
+
+/// Says in the log what cannot be if every position is right.
+fn report(book: &mut Book) {
+    let drift = book.take_drift();
+    if let Some((account, market, trade)) = drift.last {
+        tracing::warn!(
+            wrong = drift.wrong,
+            compared = drift.compared,
+            account,
+            market,
+            trade,
+            "trades of Lighter spoke of other positions than the census had"
+        );
+    }
+    let markets = book.too_much();
+    if let Some((worst, share)) = markets.first() {
+        tracing::warn!(
+            markets = markets.len(),
+            worst,
+            share,
+            "positions on Lighter add up to more than its open interest"
+        );
+    }
+}
+
 fn date(day: i64) -> String {
     let date = chrono::DateTime::from_timestamp_millis(day * DAY).unwrap_or_default();
     date.format("%Y-%m-%d").to_string()
@@ -296,6 +377,10 @@ impl Venue for Lighter {
 
     fn exact_changes(&self) -> bool {
         true
+    }
+
+    fn max_age(&self) -> i64 {
+        MAX_AGE
     }
 
     fn memory(&self) -> Option<serde_json::Value> {

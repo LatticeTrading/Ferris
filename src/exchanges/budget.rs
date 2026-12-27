@@ -6,7 +6,7 @@
 //! ([`Budget::background`]).
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -22,12 +22,26 @@ use crate::proxy_cache::now_ms;
 pub static BINANCE_FUTURES_DATA: LazyLock<Arc<Budget>> =
     LazyLock::new(|| Arc::new(Budget::new(1_000, Duration::from_secs(300), 40)));
 
+/// Lighter's REST: 60 requests a minute for an address, whatever they are for.
+/// Charts and books, market history, the census and the notices take their turns
+/// here, each beside a pace of its own. One for each `base_url`, of which only
+/// tests have more than one.
+pub fn lighter(base_url: &str) -> Arc<Budget> {
+    static LIGHTER: LazyLock<Mutex<HashMap<String, Arc<Budget>>>> = LazyLock::new(Mutex::default);
+    let mut budgets = LIGHTER.lock();
+    let budget = budgets
+        .entry(base_url.trim_end_matches('/').into())
+        .or_insert_with(|| Arc::new(Budget::new(60, Duration::from_secs(60), 60)));
+    budget.clone()
+}
+
 /// After a refusal that doesn't say how long to wait. Doubles each time.
 const PAUSE: Duration = Duration::from_secs(60);
 const LONGEST_PAUSE: Duration = Duration::from_secs(3_600);
 /// Binance bans for up to three days.
 const LONGEST_ASKED_PAUSE: Duration = Duration::from_secs(7 * 86_400);
 
+#[derive(Debug)]
 pub struct Budget {
     limit: usize,
     window: Duration,
@@ -35,6 +49,7 @@ pub struct Budget {
     state: Mutex<State>,
 }
 
+#[derive(Debug)]
 struct State {
     /// Starts of the requests of the last `window`, oldest first.
     sent: VecDeque<Instant>,
@@ -68,6 +83,18 @@ impl Budget {
         let now = Instant::now();
         self.take(now, self.limit, None)
             .map_err(|at| at.saturating_duration_since(now))
+    }
+
+    /// [`Self::user`] for a request that rather comes late than not at all: it
+    /// waits, but no longer than `patience`.
+    pub async fn user_within(&self, patience: Duration) -> Result<(), Duration> {
+        let end = Instant::now() + patience;
+        loop {
+            match self.user() {
+                Err(wait) if Instant::now() + wait <= end => tokio::time::sleep(wait).await,
+                done => return done,
+            }
+        }
     }
 
     /// Waits for the turn of a request nobody waits for, and counts it. The
@@ -325,6 +352,27 @@ mod tests {
         tokio::time::advance(120 * SECOND).await;
         budget.answered();
         assert_eq!(budget.refused(None), 60 * SECOND);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn everything_that_asks_lighter_shares_60_requests_a_minute() {
+        let (charts, census) = (
+            lighter("http://lighter.test/"),
+            lighter("http://lighter.test"),
+        );
+        let start = Instant::now();
+        for _ in 0..60 {
+            charts.user().unwrap();
+        }
+        // A chart waits its turn if that comes soon enough.
+        assert_eq!(charts.user_within(20 * SECOND).await, Err(60 * SECOND));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        charts.user_within(60 * SECOND).await.unwrap();
+        assert_eq!(start.elapsed(), 60 * SECOND);
+        // A refusal of one stops the others.
+        census.refused(Some(9 * SECOND));
+        assert_eq!(charts.user(), Err(9 * SECOND));
+        assert!(lighter("http://other.test").user().is_ok());
     }
 
     #[test]

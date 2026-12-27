@@ -14,14 +14,14 @@ use super::{join::Row, HistoryError};
 use crate::{
     config::Config,
     exchanges::{
-        budget::{is_refusal, Budget, BINANCE_FUTURES_DATA},
+        budget::{self, is_refusal, Budget, BINANCE_FUTURES_DATA},
         phoenix,
     },
     hyperliquid::{self, budget::Refused},
 };
 
 /// What the body of a `200` can still say.
-pub(super) enum Verdict {
+pub(crate) enum Verdict {
     Fine,
     /// The rate limit.
     Refused,
@@ -30,7 +30,7 @@ pub(super) enum Verdict {
 
 /// Who waits for the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pace {
+pub(crate) enum Pace {
     /// Somebody: at once, or an error that says when.
     User,
     /// Nobody: in its turn, after the users'.
@@ -41,10 +41,12 @@ pub(super) enum Pace {
 
 /// Requests of one kind to one exchange, and what they may spend.
 #[derive(Clone)]
-pub(super) struct Lane {
+pub(crate) struct Lane {
     /// The exchange's name in messages.
     name: &'static str,
     budget: Arc<Budget>,
+    /// What other parts of Ferris ask this exchange for counts here as well.
+    shared: Option<Arc<Budget>>,
 }
 
 impl Lane {
@@ -55,13 +57,39 @@ impl Lane {
         Self {
             name,
             budget: Arc::new(Budget::new(requests, window, a_minute)),
+            shared: None,
         }
+    }
+
+    /// Its own budget goes first: what it refuses is not counted in the other.
+    fn budgets(&self) -> impl Iterator<Item = &Budget> {
+        std::iter::once(&*self.budget).chain(self.shared.as_deref())
+    }
+
+    fn user(&self) -> Result<(), Duration> {
+        self.budgets().try_for_each(Budget::user)
+    }
+
+    async fn background(&self) {
+        for budget in self.budgets() {
+            budget.background().await;
+        }
+    }
+
+    /// How long nothing may be asked.
+    fn refused(&self, retry_after: Option<Duration>) -> Duration {
+        let waits = self.budgets().map(|budget| budget.refused(retry_after));
+        waits.max().unwrap_or_default()
+    }
+
+    fn answered(&self) {
+        self.budgets().for_each(Budget::answered);
     }
 }
 
 /// Clones share the budgets.
 #[derive(Clone)]
-pub(super) struct Upstream {
+pub(crate) struct Upstream {
     pace: Pace,
     pub client: Client,
     pub bybit_url: String,
@@ -89,6 +117,8 @@ pub(super) struct Upstream {
     pub kucoin: Lane,
     pub nado_url: String,
     pub nado: Lane,
+    pub nado_gateway_url: String,
+    pub nado_gateway: Lane,
     pub phoenix_url: String,
     pub phoenix: Lane,
 }
@@ -117,6 +147,7 @@ impl Upstream {
             binance_data: Lane {
                 name: "Binance",
                 budget: BINANCE_FUTURES_DATA.clone(),
+                shared: None,
             },
             // A page of 1,000 candles costs 5 of 2,400 a minute, on Aster too.
             binance_candles: Lane::new("Binance", 96, 60),
@@ -128,7 +159,10 @@ impl Upstream {
             hyperliquid_url: url(&config.hyperliquid_base_url),
             lighter_url: url(&config.lighter_rest_base_url),
             // 60 a minute.
-            lighter: Lane::new("Lighter", 12, 60),
+            lighter: Lane {
+                shared: Some(budget::lighter(&config.lighter_rest_base_url)),
+                ..Lane::new("Lighter", 12, 60)
+            },
             extended_url: url(&config.extended_rest_base_url),
             // 1,000 a minute.
             extended: Lane::new("Extended", 200, 60),
@@ -145,6 +179,9 @@ impl Upstream {
             nado_url: url(&config.nado_archive_base_url),
             // A page costs up to 20 of 400 in 10 s.
             nado: Lane::new("Nado", 4, 10),
+            nado_gateway_url: url(&config.nado_gateway_base_url),
+            // 1,200 a minute, of which a question costs 2.
+            nado_gateway: Lane::new("Nado", 120, 60),
             phoenix_url: url(&phoenix::api_url()),
             // Its limit is not published; the recorder keeps to 120 a minute.
             phoenix: Lane::new("Phoenix", 24, 60),
@@ -165,25 +202,25 @@ impl Upstream {
         request: RequestBuilder,
         verdict: impl FnOnce(&T) -> Verdict,
     ) -> Result<T, HistoryError> {
-        let Lane { name, budget } = lane;
+        let name = lane.name;
         match self.pace {
-            Pace::User => budget.user().map_err(|wait| HistoryError::RateLimited {
+            Pace::User => lane.user().map_err(|wait| HistoryError::RateLimited {
                 exchange: name,
                 retry_after: Some(wait),
                 ours: true,
             })?,
-            Pace::Background | Pace::Once => budget.background().await,
+            Pace::Background | Pace::Once => lane.background().await,
         }
         let refused = |retry_after| HistoryError::RateLimited {
             exchange: name,
-            retry_after: Some(budget.refused(retry_after)),
+            retry_after: Some(lane.refused(retry_after)),
             ours: false,
         };
         let (status, wait, text) = self.send(name, request).await?;
         if is_refusal(status, &text) {
             return Err(refused(wait));
         }
-        budget.answered();
+        lane.answered();
         let body = parse(name, status, &text)?;
         match verdict(&body) {
             Verdict::Fine => Ok(body),
