@@ -11,7 +11,7 @@ use crate::{
         },
         traits::ExchangeError,
     },
-    models::{UnifiedMarket, UnifiedMarketType},
+    models::{Fees, UnifiedMarket, UnifiedMarketType},
 };
 
 pub(in crate::exchanges::ccxt) mod rest;
@@ -91,6 +91,8 @@ pub(in crate::exchanges::ccxt) fn trading_metadata(
         // 4.5.85 substitutes minOrderSize, which is NOT a contract multiplier.
         // Do not invent one or scale trades/volume/OI by the order minimum.
         contract_size: None,
+        // Stock has the two the wrong way round.
+        fees: Fees::bps(5.0, 2.0),
     }
 }
 

@@ -56,6 +56,7 @@ fn market(native_id: &str) -> UnifiedMarket {
         contract_size: None,
         asset_class: None,
         expiry: None,
+        fees: None,
         info: UnifiedMarketInfo::default(),
         identity: Some(MarketIdentity {
             market_id: format!("[\"phoenix\",\"perp\",null,null,\"{native_id}\"]"),

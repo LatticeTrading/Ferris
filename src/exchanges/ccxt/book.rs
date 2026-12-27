@@ -72,13 +72,16 @@ pub(super) fn policy(venue: Venue, market: &CatalogMarket, observed_at: u64) -> 
                 BookPolicy::base(base, "bybit:option_underlying_quantity")
             }
             Venue::Bybit if matches!(product, Perp | Future) && inverse => {
-                // Do not assume minOrderQty (stock contractSize) proves USD face
-                // size, even when it happens to equal one on today's listings.
-                BookPolicy::unavailable(
-                    AmountUnit::Contracts,
+                // A contract is one dollar, whatever minOrderQty (stock
+                // contractSize) says. Checked on 2026-12-27: volume24h divided by
+                // turnover24h (coins) was the price on all 22 markets, and the
+                // sizes of trades added up to the volume of their minute.
+                BookPolicy::contracts(
                     base,
-                    "bybit:inverse_book",
-                    "unverified_inverse_contract_face_size",
+                    quote,
+                    (quote == "USD").then_some(1.0),
+                    true,
+                    "bybit:inverse_usd_contract",
                 )
             }
             Venue::Bitfinex

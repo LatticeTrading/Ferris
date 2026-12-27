@@ -118,6 +118,7 @@ fn row(
             quote: "USDC".to_string(),
             market_type: product,
             expiry: None,
+            fees: None,
             asset_class: None,
             active,
             min_order_size: None,

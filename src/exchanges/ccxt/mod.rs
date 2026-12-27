@@ -28,6 +28,7 @@ use crate::exchanges::{
     open_interest::Sweep,
     traits::{ExchangeError, MarketDataExchange, MarketStatsSource},
 };
+use crate::impact::{self, Impact, ImpactError};
 use crate::models::{
     CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, FetchMarketStatsParams, FetchMarketsParams,
     FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, MarketCatalog,
@@ -52,6 +53,19 @@ impl CcxtExchange {
             service,
             timeframes: OnceLock::new(),
         }
+    }
+}
+
+/// Levels a side to read for the cost of an order. Binance and Aster charge a
+/// deeper book more of their limit; from the last ones it is all they give.
+fn impact_depth(venue: Venue) -> usize {
+    match venue {
+        Venue::Bybit | Venue::Extended => 1_000,
+        Venue::Binance | Venue::Aster => 500,
+        Venue::Bitfinex => 250,
+        Venue::Apex => 200,
+        Venue::Kucoin | Venue::Lighter | Venue::Nado => 100,
+        Venue::Hyperliquid => 20,
     }
 }
 
@@ -131,6 +145,26 @@ impl MarketDataExchange for CcxtExchange {
             SnapshotResponse::Book(book) => Ok(book),
             _ => unreachable!("owner returns the requested snapshot variant"),
         }
+    }
+
+    async fn fetch_impact(&self, symbol: &str, params: &Value) -> Result<Impact, ImpactError> {
+        let request = impact::book_request(symbol, params, Some(impact_depth(self.venue)));
+        let mut book = self.fetch_order_book(request.clone()).await?;
+        let mut impact = Impact::of_book(&book)?;
+        if self.venue == Venue::Hyperliquid {
+            // 20 levels of a tick each often end before the largest size does.
+            // With fewer digits each level is ten times as wide.
+            for figures in [4, 3] {
+                if impact.is_complete() {
+                    break;
+                }
+                let mut request = request.clone();
+                request.params["nSigFigs"] = figures.into();
+                impact::widen(&mut book, &self.fetch_order_book(request).await?)?;
+                impact = Impact::of_book(&book)?;
+            }
+        }
+        Ok(impact)
     }
     async fn fetch_tickers(
         &self,

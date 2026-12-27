@@ -25,15 +25,15 @@ use crate::{
     market_stats::{make_market_id, MarketStatsSourceSnapshot},
     models::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
-        ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
-        FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, FundingKind,
-        FundingRateUnit, FundingValue, MarketCatalog, MarketScope, MarketStatsAllMarketsCapability,
-        MarketStatsCapabilities, MarketStatsField, MarketStatsFieldName, MarketStatsFieldState,
-        MarketStatsRow, MarketStatsScope, MarketStatsSelectedMarketsCapability,
-        MarketStatsSupportedCapabilities, MarketStatsValue, MarketStatsWsCapability,
-        OpenInterestValue, PriceChange24hValue, PriceValue, RealtimeCapabilities,
-        RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
-        Volume24hValue,
+        ExchangeDataCapabilities, FeatureCapability, Fees, FetchMarketStatsParams,
+        FetchMarketsParams, FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams,
+        FetchTradesParams, FundingKind, FundingRateUnit, FundingValue, MarketCatalog, MarketScope,
+        MarketStatsAllMarketsCapability, MarketStatsCapabilities, MarketStatsField,
+        MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow, MarketStatsScope,
+        MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities, MarketStatsValue,
+        MarketStatsWsCapability, OpenInterestValue, PriceChange24hValue, PriceValue,
+        RealtimeCapabilities, RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo,
+        UnifiedMarketType, Volume24hValue,
     },
     realtime::{
         native::{PEER_SILENCE, PING_EVERY},
@@ -111,9 +111,7 @@ struct PhoenixMarket {
     market_status: String,
     tick_size: u64,
     base_lots_decimals: i32,
-    #[allow(dead_code)]
     maker_fee: f64,
-    #[allow(dead_code)]
     taker_fee: f64,
     #[serde(default)]
     funding_interval_seconds: Option<u64>,
@@ -1173,7 +1171,8 @@ impl MarketStatsSource for PhoenixExchange {
         let mut result = Vec::with_capacity(markets.len());
         let mut field_received_at = HashMap::new();
         for market in markets.iter().filter(|m| active(&m.market_status)) {
-            let unified = market_to_unified(market)?;
+            let mut unified = market_to_unified(market)?;
+            unified.fees = None;
             let market_id = unified
                 .identity
                 .as_ref()
@@ -1383,6 +1382,7 @@ fn market_to_unified(m: &PhoenixMarket) -> Result<UnifiedMarket, ExchangeError> 
         quote: "USD".into(),
         market_type: UnifiedMarketType::Perp,
         expiry: None,
+        fees: Some(Fees::of_fractions(Some(m.taker_fee), Some(m.maker_fee))),
         asset_class: None,
         active: active(&m.market_status),
         min_order_size: Some(min_order_size),
