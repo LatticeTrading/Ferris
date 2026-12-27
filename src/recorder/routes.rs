@@ -408,7 +408,7 @@ async fn get_totals(
                 .collect()
         }
     };
-    let stale = is_stale(figures.recorded_at);
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
     Ok(cached(
         json!({
             "source": SOURCE,
