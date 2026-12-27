@@ -51,7 +51,7 @@ const COLUMNS: [&str; 13] = [
 ];
 
 #[derive(Debug, thiserror::Error)]
-enum RouteError {
+pub(super) enum RouteError {
     #[error("{0}")]
     Validation(String),
     #[error("Exchange '{0}' has no census")]
@@ -75,11 +75,15 @@ impl IntoResponse for RouteError {
     }
 }
 
-fn valid<T, E: std::fmt::Display>(read: Result<T, E>) -> Result<T, RouteError> {
+pub(super) fn valid<T, E: std::fmt::Display>(read: Result<T, E>) -> Result<T, RouteError> {
     read.map_err(|error| RouteError::Validation(error.to_string()))
 }
 
-fn limit_of(limit: Option<usize>, default: usize, most: usize) -> Result<usize, RouteError> {
+pub(super) fn limit_of(
+    limit: Option<usize>,
+    default: usize,
+    most: usize,
+) -> Result<usize, RouteError> {
     let limit = limit.unwrap_or(default);
     if (1..=most).contains(&limit) {
         return Ok(limit);
@@ -90,7 +94,7 @@ fn limit_of(limit: Option<usize>, default: usize, most: usize) -> Result<usize, 
 }
 
 impl Inner {
-    fn serve<T>(
+    pub(super) fn serve<T>(
         &self,
         answer: impl FnOnce(&State) -> Result<T, RouteError>,
     ) -> Result<T, RouteError> {

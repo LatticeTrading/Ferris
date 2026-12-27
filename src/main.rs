@@ -11,6 +11,7 @@ use ferris_market_data_backend::{
         hyperliquid::HyperliquidWallets,
         jupiter::{Jupiter, JupiterConfig},
         trades::Trades,
+        twaps::{self, Twaps},
         Census, CensusConfig,
     },
     config::Config,
@@ -178,7 +179,7 @@ async fn main() -> anyhow::Result<()> {
         &config.hyperliquid_base_url,
         hyperliquid::budget().clone(),
         ccxt.hyperliquid_contexts().clone(),
-        trades,
+        trades.clone(),
         hyperliquid_stats.clone(),
     )
     .context("failed to prepare Hyperliquid's census")?;
@@ -188,6 +189,14 @@ async fn main() -> anyhow::Result<()> {
         hyperliquid::budget().clone(),
     )
     .await;
+    let twaps = Twaps::start(
+        &census,
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+    )
+    .context("failed to start watching TWAPs")?;
     let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
     apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
         .context("failed to start reading Hyperliquid's apps")?;
@@ -233,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(census::router(census.clone()))
+        .merge(twaps::router(twaps))
         .merge(events::router(events.clone()))
         .merge(exchange_status::router(exchange_status.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
