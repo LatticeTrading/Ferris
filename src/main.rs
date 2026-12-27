@@ -187,7 +187,6 @@ async fn main() -> anyhow::Result<()> {
         hyperliquid::budget().clone(),
     )
     .await;
-
     let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
     apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
         .context("failed to start reading Hyperliquid's apps")?;

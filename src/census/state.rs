@@ -436,9 +436,6 @@ impl VenueState {
                 .take_if(|reading| reading.read_at.max(confirmed_at) < too_old);
             entry.reading.is_some() || entry.touched_at >= too_old || named.contains(key.as_str())
         });
-        if self.accounts.values().all(|entry| entry.reading.is_none()) {
-            self.ready = false;
-        }
     }
 
     /// Of every market that has a position, and of the venue as a whole, where

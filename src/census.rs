@@ -355,6 +355,8 @@ fn restored(path: &Path, venues: &[Arc<dyn Venue>], now: i64) -> State {
             .remove(venue.id())
             .unwrap_or_else(|| VenueState::new(source, url, now));
         found.tidy(now);
+        // With nothing left it is a first pass again.
+        found.ready &= found.accounts.values().any(|it| it.reading.is_some());
         state.venues.insert(venue.id().into(), found);
     }
     state
