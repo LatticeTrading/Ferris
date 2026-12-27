@@ -1,0 +1,1484 @@
+[
+{
+"id": "0x",
+"symbol": "zrx",
+"name": "0x Protocol",
+"platforms": {
+"ethereum": "0xe41d2489571d322189246dafa5ebde1f4699f498"
+}
+},
+{
+"id": "aave",
+"symbol": "aave",
+"name": "Aave",
+"platforms": {
+"ethereum": "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+"near-protocol": "7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9.factory.bridge.near",
+"optimistic-ethereum": "0x76fb31fb4af56892a25e32cfc43de717950c9278",
+"hydration": "asset_registry%2F1000624",
+"polygon-pos": "0xd6df932a45c0f255f85145f286ea0b292b21c90b",
+"harmony-shard-0": "0xcf323aad9e522b93f11c352caa519ad0e14eb40f",
+"sora": "0x0091bd8d8295b25cab5a7b8b0e44498e678cfc15d872ede3215f7d4c7635ba36",
+"fantom": "0x6a07a792ab2965c72a5b8088d3a069a7ac3a993b",
+"energi": "0xa7f2f790355e0c32cab03f92f6eb7f488e6f049a",
+"arbitrum-one": "0xba5ddd1f9d7f570dc94a51479a000e3bce967196",
+"base": "0x63706e401c06ac8513145b7687a14804d17f814b",
+"avalanche": "0x63a72806098bd3d9520cc43356dd78afe5d386d9",
+"solana": "AavE1kKKnesPw4MuRJmJ9jZs9QzEE8CPxQ3ViczUDfc1",
+"huobi-token": "0x202b4936fe1a82a4965220860ae46d7d3939bb25",
+"binance-smart-chain": "0xfb6115445bff7b52feb98650c87f44907e58f802"
+}
+},
+{
+"id": "aptos",
+"symbol": "apt",
+"name": "Aptos",
+"platforms": {
+"aptos": "0x1::aptos_coin::AptosCoin"
+}
+},
+{
+"id": "arbitrum",
+"symbol": "arb",
+"name": "Arbitrum",
+"platforms": {
+"arbitrum-one": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+"ethereum": "0xb50721bcf8d664c30412cfbc6cf7a15145234ad1",
+"arbitrum-nova": "0xf823c3cd3cebe0a1fa952ba88dc9eef8e0bf46ad"
+}
+},
+{
+"id": "arbitrum-bridged-wbtc-arbitrum-one",
+"symbol": "wbtc",
+"name": "Arbitrum Bridged WBTC (Arbitrum One)",
+"platforms": {
+"arbitrum-one": "0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f"
+}
+},
+{
+"id": "arbitrum-bridged-weth-arbitrum-one",
+"symbol": "weth",
+"name": "Arbitrum Bridged WETH (Arbitrum One)",
+"platforms": {
+"arbitrum-one": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1"
+}
+},
+{
+"id": "arbitrum-bridged-wrapped-eeth",
+"symbol": "weeth",
+"name": "Arbitrum Bridged Wrapped eETH (Arbitrum)",
+"platforms": {
+"arbitrum-one": "0x35751007a407ca6feffe80b3cb397736d2cf4dbe"
+}
+},
+{
+"id": "arbitrum-bridged-wsteth-arbitrum",
+"symbol": "wsteth",
+"name": "Arbitrum Bridged wstETH (Arbitrum)",
+"platforms": {
+"arbitrum-one": "0x5979d7b546e38e414f7e9822514be443a4800529"
+}
+},
+{
+"id": "arc",
+"symbol": "arc",
+"name": "ARC",
+"platforms": {
+"ethereum": "0x672fdba7055bddfa8fd6bd45b1455ce5eb97f499"
+}
+},
+{
+"id": "avalanche-2",
+"symbol": "avax",
+"name": "Avalanche",
+"platforms": {}
+},
+{
+"id": "avalanche-bridged-weth-avalanche",
+"symbol": "weth",
+"name": "Avalanche Bridged WETH (Avalanche)",
+"platforms": {
+"avalanche": "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab"
+}
+},
+{
+"id": "base",
+"symbol": "base",
+"name": "Base",
+"platforms": {
+"base": "0xd07379a755a8f11b57610154861d694b2a0f615a"
+}
+},
+{
+"id": "benqi-liquid-staked-avax",
+"symbol": "savax",
+"name": "BENQI Liquid Staked AVAX",
+"platforms": {
+"avalanche": "0x2b2c81e08f1af8835a78bb2a90ae924ace0ea4be"
+}
+},
+{
+"id": "berachain-bera",
+"symbol": "bera",
+"name": "Berachain",
+"platforms": {}
+},
+{
+"id": "binance-bitcoin",
+"symbol": "btcb",
+"name": "Binance Bitcoin",
+"platforms": {
+"binance-smart-chain": "0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c",
+"harmony-shard-0": "0x34224dcf981da7488fdd01c7fdd64e74cd55dcf7"
+}
+},
+{
+"id": "binance-bridged-usdc-bnb-smart-chain",
+"symbol": "usdc",
+"name": "Binance Bridged USDC (BNB Smart Chain)",
+"platforms": {
+"binance-smart-chain": "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+}
+},
+{
+"id": "binance-bridged-usdt-bnb-smart-chain",
+"symbol": "bsc-usd",
+"name": "Binance Bridged USDT (BNB Smart Chain)",
+"platforms": {
+"binance-smart-chain": "0x55d398326f99059ff775485246999027b3197955"
+}
+},
+{
+"id": "binancecoin",
+"symbol": "bnb",
+"name": "BNB",
+"platforms": {
+"ethereum": "0xb8c77482e45f1f44de1745f52c74426c631bdd52"
+}
+},
+{
+"id": "binance-peg-dogecoin",
+"symbol": "doge",
+"name": "Binance-Peg Dogecoin",
+"platforms": {
+"binance-smart-chain": "0xba2ae424d960c26247dd6c32edc70b295c744c43",
+"avalanche": "0x846e52d0dd71c2fdc891538b2d37ff84345c7b9f"
+}
+},
+{
+"id": "binance-peg-weth",
+"symbol": "weth",
+"name": "Binance-Peg WETH",
+"platforms": {
+"binance-smart-chain": "0x2170ed0880ac9a755fd29b2688956bd959f933f8"
+}
+},
+{
+"id": "binance-peg-zcash-token",
+"symbol": "zec",
+"name": "Binance-Peg ZEC",
+"platforms": {
+"binance-smart-chain": "0x1ba42e5193dfa8b03d15dd1b86a3113bbbef8eeb"
+}
+},
+{
+"id": "binance-staked-sol",
+"symbol": "bnsol",
+"name": "Binance Staked SOL",
+"platforms": {
+"solana": "BNso1VUJnh4zcfpZa6986Ea66P6TCp59hvtNJ8b1X85"
+}
+},
+{
+"id": "bitcoin",
+"symbol": "btc",
+"name": "Bitcoin",
+"platforms": {}
+},
+{
+"id": "bittensor",
+"symbol": "tao",
+"name": "Bittensor",
+"platforms": {}
+},
+{
+"id": "blazestake-staked-sol",
+"symbol": "bsol",
+"name": "BlazeStake Staked SOL",
+"platforms": {
+"solana": "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1"
+}
+},
+{
+"id": "bridged-usd-coin-optimism",
+"symbol": "usdc.e",
+"name": "Standard Bridged USDC.e (Optimism)",
+"platforms": {
+"optimistic-ethereum": "0x7f5c764cbc14f9669b88837ca1490cca17c31607"
+}
+},
+{
+"id": "bridged-usdc-polygon-pos-bridge",
+"symbol": "usdc.e",
+"name": "Polygon Bridged USDC (Polygon PoS)",
+"platforms": {
+"polygon-pos": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"
+}
+},
+{
+"id": "bridged-usdt",
+"symbol": "usdt",
+"name": "Bridged USDT",
+"platforms": {
+"meter": "0x5fa41671c48e3c951afc30816947126ccc8c162e",
+"iotex": "0x3cdb7c48e70b854ed2fa392e21687501d84b3afc",
+"optimistic-ethereum": "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58",
+"boba": "0x5de1677344d3cb0d7d465c10b72a8f60699c062d",
+"kardiachain": "0x551a5dcac57c66aa010940c2dcff5da9c53aa53b",
+"ethereumpow": "0x2ad7868ca212135c6119fd7ad1ce51cfc5702892",
+"canto": "0xd567b3d7b8fe3c79a1ad8da978812cfc4fa05e75",
+"osmosis": "ibc/4ABBEF4C8926DDDB320AE5188CFD63267ABBCEFC0583E4AE05D6E5AA2401DDAB",
+"fuse": "0xfadbbf8ce7d5b7041be672561bba99f79c532e10",
+"harmony-shard-0": "0x3c2b8be99c50593081eaa2a724f0b8285f5aba8f",
+"okex-chain": "0x382bb369d343125bfb2117af9c149795c6c65c50",
+"velas": "0xb44a9b6905af7c801311e8f4e76932ee959c663c",
+"zksync": "0x493257fd37edb34451f62edf8d2a0c418852ba4c",
+"bitgert": "0xde14b85cf78f2add2e867fee40575437d5f10c06",
+"milkomeda-cardano": "0x80a16016cc4a2e6a2caca8a4a498b1699ff0f844",
+"oasys": "0xdc3af65ecbd339309ec55f109cb214e0325c5ed4",
+"rollux": "0x28c9c7fb3fe3104d2116af26cc8ef7905547349c"
+}
+},
+{
+"id": "cardano",
+"symbol": "ada",
+"name": "Cardano",
+"platforms": {}
+},
+{
+"id": "celo",
+"symbol": "celo",
+"name": "Celo",
+"platforms": {
+"celo": "0x471ece3750da237f93b8e339c536989b8978a438"
+}
+},
+{
+"id": "coinbase-wrapped-ada",
+"symbol": "cbada",
+"name": "Coinbase Wrapped ADA",
+"platforms": {
+"base": "0xcbada732173e39521cdbe8bf59a6dc85a9fc7b8c"
+}
+},
+{
+"id": "coinbase-wrapped-btc",
+"symbol": "cbbtc",
+"name": "Coinbase Wrapped BTC",
+"platforms": {
+"ethereum": "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+"solana": "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+"base": "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+"monad": "0xd18b7ec58cdf4876f6afebd3ed1730e4ce10414b",
+"robinhood": "0xcec185eb182c47d1ba1efc84e6959e18cd620be4",
+"arbitrum-one": "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf"
+}
+},
+{
+"id": "coinbase-wrapped-doge",
+"symbol": "cbdoge",
+"name": "Coinbase Wrapped DOGE",
+"platforms": {
+"base": "0xcbd06e5a2b0c65597161de254aa074e489deb510"
+}
+},
+{
+"id": "coinbase-wrapped-ltc",
+"symbol": "cbltc",
+"name": "Coinbase Wrapped LTC",
+"platforms": {
+"base": "0xcb17c9db87b595717c857a08468793f5bab6445f"
+}
+},
+{
+"id": "coinbase-wrapped-staked-eth",
+"symbol": "cbeth",
+"name": "Coinbase Wrapped Staked ETH",
+"platforms": {
+"ethereum": "0xbe9895146f7af43049ca1c1ae358b0541ea49704",
+"base": "0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22",
+"optimistic-ethereum": "0xaddb6a0412de1ba0f936dcaeb8aaa24578dcf3b2",
+"arbitrum-one": "0x1debd73e752beaf79865fd6446b0c970eae7732f",
+"polygon-pos": "0x4b4327db1600b8b1440163f667e199cef35385f5"
+}
+},
+{
+"id": "coinbase-wrapped-xrp",
+"symbol": "cbxrp",
+"name": "Coinbase Wrapped XRP",
+"platforms": {
+"base": "0xcb585250f852c6c6bf90434ab21a00f02833a4af"
+}
+},
+{
+"id": "crvusd",
+"symbol": "crvusd",
+"name": "crvUSD",
+"platforms": {
+"ethereum": "0xf939e0a03fb07f59a73314e73794be0e57ac1b4e",
+"xdai": "0xabef652195f98a91e490f047a5006b71c85f058d",
+"fraxtal": "0xb102f7efa0d5de071a8d37b3548e1c7cb148caf3",
+"optimistic-ethereum": "0xc52d7f23a2e460248db6ee192cb23dd12bddcbf6",
+"polygon-pos": "0xc4ce1d6f5d98d65ee25cf85e9f2e9dcfee6cb5d6",
+"binance-smart-chain": "0xe2fb3f127f5450dee44afe054385d74c392bdef4",
+"arbitrum-one": "0x498bf2b1e120fed3ad3d42ea2165e9b73f99c1e5",
+"base": "0x417ac0e078398c154edfadd9ef675d30be60af93",
+"taiko": "0xc8f4518ed4bab9a972808a493107926ce8237068"
+}
+},
+{
+"id": "crypto-com-chain",
+"symbol": "cro",
+"name": "Cronos",
+"platforms": {
+"ethereum": "0xa0b73e1ff0b80914ab6fe0444e65848c4c34450b"
+}
+},
+{
+"id": "dai",
+"symbol": "dai",
+"name": "Dai",
+"platforms": {
+"ethereum": "0x6b175474e89094c44da98b954eedeac495271d0f"
+}
+},
+{
+"id": "dogecoin",
+"symbol": "doge",
+"name": "Dogecoin",
+"platforms": {}
+},
+{
+"id": "ethena-staked-usde",
+"symbol": "susde",
+"name": "Ethena Staked USDe",
+"platforms": {
+"ethereum": "0x9d39a5de30e57443bff2a8307a4256c8797a3497",
+"arbitrum-one": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"the-open-network": "EQDQ5UUyPHrLcQJlPAczd_fjxn8SLrlNQwolBznxCdSlfQwr",
+"linea": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"solana": "Eh6XEPhSwoLv5wFApukmnaVSHQ6sAnoD9BmgmwQoN2sN",
+"mode": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"manta-pacific": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"avalanche": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"blast": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"aptos": "0xb30a694a344edee467d9f82330bbe7c3b89f440a1ecd2da1f3bca266560fce69",
+"metis-andromeda": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"binance-smart-chain": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"x-layer": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"kava": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"mantle": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"base": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"swellchain": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"monad": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"hyperevm": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"zksync": "0xad17da2f6ac76746ef261e835c50b2651ce36da8",
+"scroll": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"plasma": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"optimistic-ethereum": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"fraxtal": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"zircuit": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"berachain": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2",
+"morph-l2": "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2"
+}
+},
+{
+"id": "ethena-usde",
+"symbol": "usde",
+"name": "Ethena USDe",
+"platforms": {
+"ethereum": "0x4c9edd5852cd905f086c759e8383e09bff1e68b3",
+"hyperliquid": "0x2e6d84f2d7ca82e6581e03523e4389f7",
+"scroll": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"manta-pacific": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"avalanche": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"arbitrum-one": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"zksync": "0x39fe7a0dacce31bd90418e3e659fb0b5f0b3db0d",
+"monad": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"optimistic-ethereum": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"metis-andromeda": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"zircuit": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"robinhood": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"megaeth": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"plasma": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"fraxtal": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"blast": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"binance-smart-chain": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"mode": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"solana": "DEkqHyPN7GMRJ5cArtQFAWefqbZb33Hyf6s5iCwjEonT",
+"linea": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"swellchain": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"hyperevm": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"base": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"mantle": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"kava": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"x-layer": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"berachain": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"morph-l2": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+"the-open-network": "EQAIb6KmdfdDR7CN1GBqVJuP25iCnLKCvBlJ07Evuu2dzP5f",
+"aptos": "0xf37a8864fe737eb8ec2c2931047047cbaed1beed3fb0e5b7c5526dafd3b9c2e9"
+}
+},
+{
+"id": "ethereum",
+"symbol": "eth",
+"name": "Ethereum",
+"platforms": {}
+},
+{
+"id": "first-digital-usd",
+"symbol": "fdusd",
+"name": "First Digital USD",
+"platforms": {
+"ethereum": "0xc5f0f7b66764f6ec8c8dff7ba683102295e16409",
+"binance-smart-chain": "0xc5f0f7b66764f6ec8c8dff7ba683102295e16409",
+"solana": "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u",
+"sui": "0xf16e6b723f242ec745dfd7634ad072c42d5c1d9ac9d62a39c381303eaa57693a::fdusd::FDUSD",
+"the-open-network": "EQD0Evpk4timFOHmy4Sv3l_KEUXlM-dN1_KhroTCfB2wkO89",
+"arbitrum-one": "0x93c9932e4afa59201f0b5e63f7d816516f1669fe"
+}
+},
+{
+"id": "flare-bridged-xrp-flare",
+"symbol": "fxrp",
+"name": "Flare Bridged XRP (Flare)",
+"platforms": {
+"flare-network": "0xad552a648c74d49e10027ab8a618a3ad4901c5be"
+}
+},
+{
+"id": "flare-networks",
+"symbol": "flr",
+"name": "Flare",
+"platforms": {}
+},
+{
+"id": "frax-usd",
+"symbol": "frxusd",
+"name": "Frax USD",
+"platforms": {
+"ethereum": "0xcacd6fd266af91b8aed52accc382b4e165586e29",
+"mode": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"unichain": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"blast": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"ink": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"solana": "GzX1ireZDU865FiMaKrdVB1H6AE8LAqWYCg6chrMrfBw",
+"linea": "0xc7346783f5e645aa998b106ef9e7f499528673d8",
+"katana": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"stable": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"abstract": "0xea77c590bb36c43ef7139ce649cfbcfd6163170d",
+"binance-smart-chain": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"polygon-pos": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"base": "0xe5020a6d073a794b6e7f05678707de47986fb0b6",
+"berachain": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"x-layer": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"aptos": "0xe067037681385b86d8344e6b7746023604c6ac90ddc997ba3c58396c258ad17b",
+"plume-network": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"scroll": "0x397f939c3b91a74c321ea7129396492ba9cdce82",
+"movement": "0xe067037681385b86d8344e6b7746023604c6ac90ddc997ba3c58396c258ad17b",
+"polygon-zkevm": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"avalanche": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"arbitrum-one": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"zksync": "0xea77c590bb36c43ef7139ce649cfbcfd6163170d",
+"sei-v2": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"aurora": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"optimistic-ethereum": "0x80eede496655fb9047dd39d9f418d5483ed600df",
+"fraxtal": "0xfc00000000000000000000000000000000000001",
+"sonic": "0x80eede496655fb9047dd39d9f418d5483ed600df"
+}
+},
+{
+"id": "gho",
+"symbol": "gho",
+"name": "GHO",
+"platforms": {
+"ethereum": "0x40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f",
+"base": "0x6bb7a212910682dcfdbd5bcbb3e28fb4e8da10ee",
+"ink": "0xfc421ad3c883bf9e7c4f42de845c4e4405799e73",
+"xdai": "0xfc421ad3c883bf9e7c4f42de845c4e4405799e73",
+"plasma": "0xb77e872a68c62cfc0dfb02c067ecc3da23b4bbf3",
+"arbitrum-one": "0x7dff72693f6a4149b17e7c6314655f6a9f7c8b33",
+"avalanche": "0xfc421ad3c883bf9e7c4f42de845c4e4405799e73",
+"monad": "0xfc421ad3c883bf9e7c4f42de845c4e4405799e73"
+}
+},
+{
+"id": "global-dollar",
+"symbol": "usdg",
+"name": "Global Dollar",
+"platforms": {
+"solana": "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH",
+"x-layer": "0x4ae46a509f6b1d9056937ba4500cb143933d2dc8",
+"mantle": "0x063c1d1ef6e9099ce3e8e9ad5c6173d12c49c086",
+"ink": "0xe343167631d89b6ffc58b88d6b7fb0228795491d",
+"arbitrum-one": "0x004b506865409877c9fa29bfb1eba929984b9bbc",
+"robinhood": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+"ethereum": "0xe343167631d89b6ffc58b88d6b7fb0228795491d"
+}
+},
+{
+"id": "hedera-hashgraph",
+"symbol": "hbar",
+"name": "Hedera",
+"platforms": {}
+},
+{
+"id": "hyperliquid",
+"symbol": "hype",
+"name": "Hyperliquid",
+"platforms": {
+"hyperliquid": "0x0d01dc56dcaaca66ad901c959b4011ec"
+}
+},
+{
+"id": "ink-bridged-weth-ink",
+"symbol": "weth",
+"name": "Ink Bridged WETH (Ink)",
+"platforms": {
+"ink": "0x4200000000000000000000000000000000000006"
+}
+},
+{
+"id": "jito-staked-sol",
+"symbol": "jitosol",
+"name": "Jito Staked SOL",
+"platforms": {
+"solana": "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+"katana": "0x6c16e26013f2431e8b2e1ba7067ecccad0db6c52",
+"neon-evm": "0xfa8fb7e3bd299b2a9693b1bfdcf5dd13ab57007e",
+"base": "0x97be14dd8f994a5364573bc035d85309e7cb34de"
+}
+},
+{
+"id": "jupiter-staked-sol",
+"symbol": "jupsol",
+"name": "Jupiter Staked SOL",
+"platforms": {
+"solana": "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v"
+}
+},
+{
+"id": "kelp-dao-restaked-eth",
+"symbol": "rseth",
+"name": "Kelp DAO Restaked ETH",
+"platforms": {
+"ethereum": "0xa1290d69c65a6fe4df752f95823fae25cb99e5a7",
+"scroll": "0x65421ba909200b81640d98b979d07487c9781b66",
+"optimistic-ethereum": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"hemi": "0xc3eacf0612346366db554c991d7858716db09f58",
+"arbitrum-one": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"zircuit": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"manta-pacific": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"movement": "0x51ffc9885233adf3dd411078cad57535ed1982013dc82d9d6c433a55f2e0035d",
+"sonic": "0xd75787ba9aba324420d522bda84c08c87e5099b1",
+"plasma": "0x9ecaf80c1303cca8791afbc0ad405c8a35e8d9f1",
+"avalanche": "0xc430c78da6e4af49bd115f0329d154bb135f1363",
+"blast": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"mode": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"ink": "0xc3eacf0612346366db554c991d7858716db09f58",
+"linea": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"berachain": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"base": "0x1bc71130a0e39942a7658878169764bbd8a45993",
+"mantle": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+"swellchain": "0xc3eacf0612346366db554c991d7858716db09f58",
+"x-layer": "0x1b3a9a689ba7555f9d7984d7ad4025574ed5a0f9",
+"tac": "0x9ecaf80c1303cca8791afbc0ad405c8a35e8d9f1",
+"unichain": "0xc3eacf0612346366db554c991d7858716db09f58"
+}
+},
+{
+"id": "kinetic-staked-hype",
+"symbol": "khype",
+"name": "Kinetiq Staked HYPE",
+"platforms": {
+"hyperevm": "0xfd739d4e423301ce9385c1fb8850539d657c296d",
+"elysium-kinetiq": "0x248888d396a546a69a188f3deb476964e581e9d0"
+}
+},
+{
+"id": "l2-standard-bridged-dai-base",
+"symbol": "dai",
+"name": "L2 Standard Bridged DAI (Base)",
+"platforms": {
+"base": "0x50c5725949a6f0c72e6c4a641f24049a917db0cb"
+}
+},
+{
+"id": "l2-standard-bridged-usdt-base",
+"symbol": "usdt",
+"name": "L2 Standard Bridged USDT (Base)",
+"platforms": {
+"base": "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2"
+}
+},
+{
+"id": "l2-standard-bridged-weth-base",
+"symbol": "weth",
+"name": "L2 Standard Bridged WETH (Base)",
+"platforms": {
+"base": "0x4200000000000000000000000000000000000006"
+}
+},
+{
+"id": "l2-standard-bridged-weth-optimism",
+"symbol": "weth",
+"name": "L2 Standard Bridged WETH (Optimism)",
+"platforms": {
+"optimistic-ethereum": "0x4200000000000000000000000000000000000006"
+}
+},
+{
+"id": "linea",
+"symbol": "linea",
+"name": "Linea",
+"platforms": {
+"linea": "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+"ethereum": "0x1789e0043623282d5dcc7f213d703c6d8bafbb04"
+}
+},
+{
+"id": "litecoin",
+"symbol": "ltc",
+"name": "Litecoin",
+"platforms": {}
+},
+{
+"id": "lombard-staked-btc",
+"symbol": "lbtc",
+"name": "Lombard BTC",
+"platforms": {
+"ethereum": "0x8236a87084f8b84306f72007f36f2618a5634494",
+"katana": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"stable": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"etherlink": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"solana": "LBTCgU4b3wsFKsPwBn1rRZDx5DoFutM6RPiEt1TPDsY",
+"swellchain": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"binance-smart-chain": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"sui": "0x3e8e9423d80e1774a7ca128fccd8bf5f1f7753be658c5e645929037f7c819040::lbtc::LBTC",
+"tac": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"berachain": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"base": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"movement": "0x658f4ef6f76c8eeffdc06a30946f3f06723a7f9532e2413312b2a612183759c",
+"starknet": "0x036834A40984312F7f7de8D31e3f6305B325389eAEeA5B1c0664b2fB936461a4",
+"sonic": "0xecac9c5f704e954931349da37f60e39f515c11c1",
+"corn": "0xecac9c5f704e954931349da37f60e39f515c11c1"
+}
+},
+{
+"id": "looped-hype",
+"symbol": "lhype",
+"name": "Looped Hype",
+"platforms": {
+"hyperevm": "0x5748ae796ae46a4f1348a1693de4b50560485562"
+}
+},
+{
+"id": "makerdao-arbitrum-bridged-dai-arbitrum-one",
+"symbol": "dai",
+"name": "MakerDAO Arbitrum Bridged DAI (Arbitrum One)",
+"platforms": {
+"arbitrum-one": "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1"
+}
+},
+{
+"id": "mantle",
+"symbol": "mnt",
+"name": "Mantle",
+"platforms": {
+"ethereum": "0x3c3a81e81dc49a522a592e7622a7e711c06bf354",
+"mantle": "0xdeaddeaddeaddeaddeaddeaddeaddeaddead0000"
+}
+},
+{
+"id": "megaeth",
+"symbol": "mega",
+"name": "MegaETH",
+"platforms": {
+"megaeth": "0x28b7e77f82b25b95953825f1e3ea0e36c1c29861"
+}
+},
+{
+"id": "monad",
+"symbol": "mon",
+"name": "Monad",
+"platforms": {}
+},
+{
+"id": "monero",
+"symbol": "xmr",
+"name": "Monero",
+"platforms": {}
+},
+{
+"id": "msol",
+"symbol": "msol",
+"name": "Marinade Staked SOL",
+"platforms": {
+"solana": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"
+}
+},
+{
+"id": "near",
+"symbol": "near",
+"name": "NEAR Protocol",
+"platforms": {}
+},
+{
+"id": "near-intents-bridged-eth",
+"symbol": "eth",
+"name": "NEAR Intents Bridged ETH",
+"platforms": {
+"near-protocol": "eth.omft.near"
+}
+},
+{
+"id": "near-intents-bridged-usdc",
+"symbol": "usdc",
+"name": "NEAR Intents Bridged USDC",
+"platforms": {
+"near-protocol": "eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near"
+}
+},
+{
+"id": "near-intents-bridged-usdt",
+"symbol": "usdt",
+"name": "NEAR Intents Bridged USDT",
+"platforms": {
+"near-protocol": "eth-0xdac17f958d2ee523a2206206994597c13d831ec7.omft.near"
+}
+},
+{
+"id": "near-intents-bridged-zec",
+"symbol": "zec",
+"name": "NEAR Intents Bridged ZEC",
+"platforms": {
+"near-protocol": "zec.omft.near"
+}
+},
+{
+"id": "omnibridge-bridged-zcash-solana",
+"symbol": "zec",
+"name": "OmniBridge Bridged Zcash (Solana)",
+"platforms": {
+"solana": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"
+}
+},
+{
+"id": "optimism",
+"symbol": "op",
+"name": "Optimism",
+"platforms": {
+"optimistic-ethereum": "0x4200000000000000000000000000000000000042"
+}
+},
+{
+"id": "paypal-usd",
+"symbol": "pyusd",
+"name": "PayPal USD",
+"platforms": {
+"ethereum": "0x6c3ea9036406852006290770bedfcaba0e23a0e8",
+"stable": "0x28f1f38a9f7db1f769a71af0a13e8bace2ab0e9f",
+"ink": "0x142cdc44890978b506e745bb3bd11607b7f7faef",
+"solana": "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+"stellar": "CCCRWH6Q3FNP3I2I57BDLM5AFAT7O6OF6GKQOC6SSJNDAVRZ57SPHGU2",
+"polygon-pos": "0x99af3eea856556646c98c8b9b2548fe815240750",
+"x-layer": "0x87b4a8176b3df6b71e26cc095edcaf4db07506b4",
+"arbitrum-one": "0x46850ad61c2b7d64d08c9c754f45254596696984"
+}
+},
+{
+"id": "pepe",
+"symbol": "pepe",
+"name": "Pepe",
+"platforms": {
+"ethereum": "0x6982508145454ce325ddbe47a25d4ec3d2311933",
+"avalanche": "0xa659d083b677d6bffe1cb704e1473b896727be6d",
+"arbitrum-one": "0x25d887ce7a35172c62febfd67a1856f20faebb00",
+"binance-smart-chain": "0x25d887ce7a35172c62febfd67a1856f20faebb00",
+"solana": "PEPEqnuuCDbBC89p1u9vpnP1KQ2oj1xTcQBsjt9X55m"
+}
+},
+{
+"id": "plasma",
+"symbol": "xpl",
+"name": "Plasma",
+"platforms": {}
+},
+{
+"id": "polygon-bridged-wbtc-polygon-pos",
+"symbol": "wbtc",
+"name": "Polygon Bridged WBTC (Polygon POS)",
+"platforms": {
+"polygon-pos": "0x1bfd67037b42cf73acf2047067bd4f2c47d9bfd6"
+}
+},
+{
+"id": "polygon-ecosystem-token",
+"symbol": "pol",
+"name": "POL (ex-MATIC)",
+"platforms": {
+"ethereum": "0x455e53cbb86018ac2b8092fdcd39d8444affc3f6",
+"polygon-pos": "0x0000000000000000000000000000000000001010"
+}
+},
+{
+"id": "polygon-pos-bridged-dai-polygon-pos",
+"symbol": "dai",
+"name": "Polygon PoS Bridged DAI (Polygon POS)",
+"platforms": {
+"polygon-pos": "0x8f3cf7ad23cd3cadbd9735aff958023239c6a063"
+}
+},
+{
+"id": "polygon-pos-bridged-weth-polygon-pos",
+"symbol": "weth",
+"name": "Polygon PoS Bridged WETH (Polygon POS)",
+"platforms": {
+"polygon-pos": "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619"
+}
+},
+{
+"id": "pulsechain",
+"symbol": "pls",
+"name": "PulseChain",
+"platforms": {}
+},
+{
+"id": "renzo-restaked-eth",
+"symbol": "ezeth",
+"name": "Renzo Restaked ETH",
+"platforms": {
+"ethereum": "0xbf5495efe5db9ce00f80364c8b423567e58d2110",
+"base": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"mode": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"movement": "0x2f6af255328fe11b88d840d1e367e946ccd16bd7ebddd6ee7e2ef9f7ae0c53ef",
+"blast": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"ink": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"linea": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"binance-smart-chain": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"arbitrum-one": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"fraxtal": "0x2416092f143378750bb29b79ed961ab195cceea5",
+"unichain": "0x2416092f143378750bb29b79ed961ab195cceea5"
+}
+},
+{
+"id": "ripple",
+"symbol": "xrp",
+"name": "XRP",
+"platforms": {}
+},
+{
+"id": "ripple-usd",
+"symbol": "rlusd",
+"name": "Ripple USD",
+"platforms": {
+"xrp": "524C555344000000000000000000000000000000.rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De",
+"robinhood": "0x8d58c0c60b8d6b88fa98b291a646db34d0f98258",
+"ethereum": "0x8292bb45bf1ee4d140127049757c2e0ff06317ed",
+"base": "0x8d58c0c60b8d6b88fa98b291a646db34d0f98258",
+"optimistic-ethereum": "0x8d58c0c60b8d6b88fa98b291a646db34d0f98258",
+"unichain": "0x8d58c0c60b8d6b88fa98b291a646db34d0f98258",
+"ink": "0x8d58c0c60b8d6b88fa98b291a646db34d0f98258"
+}
+},
+{
+"id": "robinhood-wrapped-eth-robinhood-chain",
+"symbol": "weth",
+"name": "Robinhood Wrapped ETH (Robinhood Chain)",
+"platforms": {
+"robinhood": "0x0bd7d308f8e1639fab988df18a8011f41eacad73"
+}
+},
+{
+"id": "rocket-pool-eth",
+"symbol": "reth",
+"name": "Rocket Pool ETH",
+"platforms": {
+"ethereum": "0xae78736cd615f374d3085123a210448e74fc6393",
+"arbitrum-one": "0xec70dcb4a1efa46b8f2d97c310c9c4790ba5ffa8",
+"optimistic-ethereum": "0x9bcef72be871e61ed4fbbc7630889bee758eb81d",
+"ronin": "0x29c46e6f2a67872ad6b1dc04e1591934a96af62e",
+"base": "0xb6fe221fe9eef5aba221c348ba20a1bf5e73624c",
+"unichain": "0x94cac393f3444cef63a651ffc18497e7e8bd036a",
+"polygon-pos": "0x0266f4f08d82372cf0fcbccc0ff74309089c74d1"
+}
+},
+{
+"id": "ronin",
+"symbol": "ron",
+"name": "Ronin",
+"platforms": {}
+},
+{
+"id": "sei-network",
+"symbol": "sei",
+"name": "Sei",
+"platforms": {}
+},
+{
+"id": "solana",
+"symbol": "sol",
+"name": "Solana",
+"platforms": {}
+},
+{
+"id": "sonic-3",
+"symbol": "s",
+"name": "Sonic",
+"platforms": {}
+},
+{
+"id": "staked-ether",
+"symbol": "steth",
+"name": "Lido Staked Ether",
+"platforms": {
+"ethereum": "0xae7ab96520de3a18e5e111b5eaab095312d7fe84"
+}
+},
+{
+"id": "staked-hype",
+"symbol": "sthype",
+"name": "Staked HYPE",
+"platforms": {
+"hyperevm": "0xffaa4a3d97fe9107cef8a3f48c069f577ff76cc1"
+}
+},
+{
+"id": "starknet",
+"symbol": "strk",
+"name": "Starknet",
+"platforms": {
+"ethereum": "0xca14007eff0db1f8135f4c25b34de49ab0d42766",
+"solana": "HsRpHQn6VbyMs5b5j5SV6xQ2VvpvvCCzu19GjytVSCoz",
+"starknet": "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d"
+}
+},
+{
+"id": "sui",
+"symbol": "sui",
+"name": "Sui",
+"platforms": {
+"sui": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+}
+},
+{
+"id": "superbridge-bridged-wsteth-base",
+"symbol": "wsteth",
+"name": "Superbridge Bridged wstETH (Base)",
+"platforms": {
+"base": "0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452"
+}
+},
+{
+"id": "susds",
+"symbol": "susds",
+"name": "sUSDS",
+"platforms": {
+"ethereum": "0xa3931d71877c0e7a3148cb7eb4463524fec27fbd",
+"arbitrum-one": "0xddb46999f8891663a8f2828d25298f70416d7610",
+"base": "0x5875eee11cf8398102fdad704c9e96607675467a",
+"optimistic-ethereum": "0xb5b2dc7fd34c249f4be7fb1fcea07950784229e0"
+}
+},
+{
+"id": "synclub-staked-bnb",
+"symbol": "slisbnb",
+"name": "Lista Staked BNB",
+"platforms": {
+"binance-smart-chain": "0xb0b84d294e0c75a6abe60171b70edeb2efd14a1b"
+}
+},
+{
+"id": "tbtc",
+"symbol": "tbtc",
+"name": "tBTC",
+"platforms": {
+"ethereum": "0x18084fba666a33d37592fa2633fd49a74dd93a88",
+"polygon-pos": "0x236aa50979d5f3de3bd1eeb40e81137f22ab794b",
+"hydration": "asset_registry%2F1000765",
+"optimistic-ethereum": "0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40",
+"sui": "0x77045f1b9f811a7a8fb9ebd085b5b0c55c5cb0d1520ff55f7037f89b5da9f5f1::TBTC::TBTC",
+"starknet": "0x04daa17763b286d1e59b97c283c0b8c949994c361e426a28f743c67bdfe9a32f",
+"base": "0x236aa50979d5f3de3bd1eeb40e81137f22ab794b",
+"bob-network": "0xbba2ef945d523c4e2608c9e1214c2cc64d4fc2e2",
+"arbitrum-one": "0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40",
+"solana": "6DNSN2BJsaPFdFFc1zP37kkeNe4Usc1Sqkzr9C9vPWcU"
+}
+},
+{
+"id": "tether",
+"symbol": "usdt",
+"name": "Tether",
+"platforms": {
+"ethereum": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+"celo": "0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e",
+"klay-token": "0xd077a400968890eacc75cdc901f0356c943e4fdb",
+"solana": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+"the-open-network": "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+"tron": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+"avalanche": "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7",
+"aptos": "0x357b0b74bc833e95a115ad22604854d6b0fca151cecd94111770e5d6ffc9dc2b",
+"kava": "0x919c1c267bc06a7039e03fcc2ef738525769109c",
+"tezos": "KT1XnTn74bUtxHfDtBmm2bGZAQfhPbvKWR8o",
+"near-protocol": "usdt.tether-token.near"
+}
+},
+{
+"id": "the-open-network",
+"symbol": "gram",
+"name": "Gram (prev. Toncoin)",
+"platforms": {
+"the-open-network": "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
+"ethereum": "0x582d872a1b094fc48f5de31d3b73f2d9be47def1",
+"binance-smart-chain": "0x76a797a59ba2c17726896976b7b3747bfd1d220f"
+}
+},
+{
+"id": "tron",
+"symbol": "trx",
+"name": "TRON",
+"platforms": {}
+},
+{
+"id": "unichain-bridged-weth-unichain",
+"symbol": "weth",
+"name": "Unichain Bridged WETH (Unichain)",
+"platforms": {
+"unichain": "0x4200000000000000000000000000000000000006"
+}
+},
+{
+"id": "unit-bitcoin",
+"symbol": "ubtc",
+"name": "Unit Bitcoin",
+"platforms": {
+"hyperevm": "0x9fdbda0a5e284c32744d2f17ee5c74b284993463",
+"hyperliquid": "0x8f254b963e8468305d409b33aa137c67"
+}
+},
+{
+"id": "united-stables",
+"symbol": "u",
+"name": "United Stables",
+"platforms": {
+"binance-smart-chain": "0xce24439f2d9c6a2289f741120fe202248b666666",
+"ethereum": "0xce24439f2d9c6a2289f741120fe202248b666666",
+"robinhood": "0xce24439f2d9c6a2289f741120fe202248b666666",
+"tron": "TFNirp6PbqYE1ZTtWuCMUKJWLNZkoCoeFJ"
+}
+},
+{
+"id": "unit-ethereum",
+"symbol": "ueth",
+"name": "Unit Ethereum",
+"platforms": {
+"hyperliquid": "0xe1edd30daaf5caac3fe63569e24748da",
+"hyperevm": "0xbe6727b535545c67d5caa73dea54865b92cf7907"
+}
+},
+{
+"id": "usd1-wlfi",
+"symbol": "usd1",
+"name": "USD1",
+"platforms": {
+"binance-smart-chain": "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d",
+"monad": "0x111111d2bf19e43c34263401e0cad979ed1cdb61",
+"ethereum": "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d",
+"morph-l2": "0x111111d2bf19e43c34263401e0cad979ed1cdb61",
+"solana": "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",
+"plume-network": "0x111111d2bf19e43c34263401e0cad979ed1cdb61",
+"tron": "TPFqcBAaaUMCSVRCqPaQ9QnzKhmuoLR6Rc",
+"aptos": "0x05fabd1b12e39967a3c24e91b7b8f67719a6dacee74f3c8b9fb7d93e855437d2",
+"mantle": "0x111111d2bf19e43c34263401e0cad979ed1cdb61"
+}
+},
+{
+"id": "usdai",
+"symbol": "usdai",
+"name": "USDai",
+"platforms": {
+"arbitrum-one": "0x0a1a1a107e45b7ced86833863f482bc5f4ed82ef",
+"base": "0x0a1a1a107e45b7ced86833863f482bc5f4ed82ef",
+"ethereum": "0x0a1a1a107e45b7ced86833863f482bc5f4ed82ef",
+"plasma": "0x0a1a1a107e45b7ced86833863f482bc5f4ed82ef"
+}
+},
+{
+"id": "usd-coin",
+"symbol": "usdc",
+"name": "USDC",
+"platforms": {
+"ethereum": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+"starknet": "0x033068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb",
+"plasma": "0x2d661c89d812261039af9764eceaaee884f5f67f",
+"xrp": "5553444300000000000000000000000000000000.rGm7WCVp9gb4jZHWTEtGUr4dd74z2XuWhE",
+"arc": "0x3600000000000000000000000000000000000000",
+"sonic": "0x29219dd400f2bf60e5a23d13be72b486d4038894",
+"algorand": "31566704",
+"hedera-hashgraph": "0.0.456858",
+"pharos": "0xc879c018db60520f4355c26ed1a6d572cdac1815",
+"avalanche": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+"hyperliquid": "0x6d1e7cde53ba9467b783cb7c530ce054",
+"injective": "0xa00c59ff5a080d2b954d0c75e46e22a0c371235a",
+"elysium-kinetiq": "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65",
+"xdc-network": "0xfa2958cb79b0491cc627c1557f441ef849ca8eb1",
+"sei-v2": "0xe15fc38f6d8c56af07bbcbe3baf5708a2bf42392",
+"optimistic-ethereum": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+"arbitrum-one": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+"monad": "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+"zksync": "0x1d17cbcf0d6d143135ae902365d2e5e2a16538d4",
+"cronos": "0x3d7f2c478aafdb65542bcb44bceec05849999d2d",
+"x-layer": "0xb6ceceab302e2e4948951ee7843fc24e92933061",
+"morph-l2": "0xcfb1186f4e93d60e60a8bdd997427d1f33bc372b",
+"polkadot": "1337",
+"canton-network": "usdc-admin::1220c1db488129c2daccd3c272d176a80a5b4b06e0079d6c0f2c4068bbba53019b75",
+"polygon-pos": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+"base": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+"aptos": "0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b",
+"plume-network": "0x222365ef19f7947e5484218551b56bb3965aa7af",
+"stellar": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+"sui": "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC",
+"solana": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+"ink": "0x2d270e6886d130d724215a266106e6832161eaed",
+"unichain": "0x078d782b760474a361dda0af3839290b0ef57ad6",
+"hyperevm": "0xb88339cb7199b77e23db6e890353e22632ba630f",
+"world-chain": "0x79a02482a880bce3f13e09da970dc34db4cd24d1",
+"near-protocol": "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+"celo": "0xceba9300f2b948710d2653dd7b07f33a8b32118c"
+}
+},
+{
+"id": "usd-coin-avalanche-bridged-usdc-e",
+"symbol": "usdc.e",
+"name": "Avalanche Bridged USDC (Avalanche)",
+"platforms": {
+"avalanche": "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664"
+}
+},
+{
+"id": "usd-coin-ethereum-bridged",
+"symbol": "usdc.e",
+"name": "Arbitrum Bridged USDC (Arbitrum)",
+"platforms": {
+"arbitrum-one": "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8"
+}
+},
+{
+"id": "usdh-2",
+"symbol": "usdh",
+"name": "USDH",
+"platforms": {
+"hyperevm": "0x111111a1a0667d36bd57c0a9f569b98057111111",
+"hyperliquid": "0x54e00a5988577cb0b0c9ab0cb6ef7f4b"
+}
+},
+{
+"id": "usds",
+"symbol": "usds",
+"name": "USDS",
+"platforms": {
+"ethereum": "0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+"solana": "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
+"base": "0x820c137fa70c8691f0e44dc420a5e53c168921dc",
+"arbitrum-one": "0x6491c05a82219b8d1479057361ff1654749b876b"
+}
+},
+{
+"id": "usdt0",
+"symbol": "usdt0",
+"name": "USDT0",
+"platforms": {
+"ink": "0x0200c29006150606b650577bbe7b6248f58470c1",
+"morph-l2": "0xe7cd86e13ac4309349f30b3435a9d337750fc82d",
+"berachain": "0x779ded0c9e1022225f8e0630b35a9b54be713736",
+"polygon-pos": "0xc2132d05d31c914a87c6611c10748aeb04b58e8f",
+"stable": "0x779ded0c9e1022225f8e0630b35a9b54be713736",
+"mantle": "0x779ded0c9e1022225f8e0630b35a9b54be713736",
+"unichain": "0x9151434b16b9763660705744891fa906f660ecc5",
+"x-layer": "0x779ded0c9e1022225f8e0630b35a9b54be713736",
+"hyperevm": "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb",
+"stellar": "CBSJZEIO5C7KC2SF3MKSNXXJSW5G3VTNBX4ATMKUI3B2MR4JKM4R26YF",
+"flare-network": "0xe7cd86e13ac4309349f30b3435a9d337750fc82d",
+"hedera-hashgraph": "0x00000000000000000000000000000000009ce723",
+"monad": "0xe7cd86e13ac4309349f30b3435a9d337750fc82d",
+"tempo": "0x20c00000000000000000000014f22ca97301eb73",
+"rootstock": "0x779ded0c9e1022225f8e0630b35a9b54be713736",
+"sei-v2": "0x9151434b16b9763660705744891fa906f660ecc5",
+"conflux": "0xaf37e8b6c9ed7f6318979f56fc287d76c30847ff",
+"optimistic-ethereum": "0x01bff41798a0bcf287b996046ca68b395dbc1071",
+"hyperliquid": "0x25faedc3f054130dbb4e4203aca63567",
+"megaeth": "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb",
+"plasma": "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb",
+"arbitrum-one": "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"
+}
+},
+{
+"id": "wbnb",
+"symbol": "wbnb",
+"name": "Wrapped BNB",
+"platforms": {
+"binance-smart-chain": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c"
+}
+},
+{
+"id": "weth",
+"symbol": "weth",
+"name": "WETH",
+"platforms": {
+"ethereum": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+"tron": "THb4CqiFdwNHsWsQCs4JhzwjMWys4aqCbF",
+"terra-2": "ibc/BC8A77AFBD872FDC32A348D3FB10CC09277C266CFE52081DE341C7EC6752E674",
+"stable": "0x783129e4d7ba0af0c896c239e57c06df379aae8c"
+}
+},
+{
+"id": "wmatic",
+"symbol": "wpol",
+"name": "Wrapped POL",
+"platforms": {
+"polygon-pos": "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270",
+"linea": "0x265b25e22bcd7f10a5bd6e6410f10537cc7567e8",
+"iotex": "0x8e66c0d6b70c0b23d39f4b21a1eac52bba8ed89a",
+"telos": "0x332730a4f6e03d9c55829435f10360e13cfa41ff",
+"sx-network": "0xfa6f64dfbad14e6883321c2f756f5b22ff658f9c",
+"fantom": "0x40df1ae6074c35047bff66675488aa2f9f6384f3",
+"velas": "0xa649325aa7c5093d12d6f98eb4378deae68ce23f",
+"polygon-zkevm": "0xa2036f0538221a77a3937f1379699f44945018d0",
+"astar": "0xdd90e5e87a2081dcf0391920868ebc2ffb81a1af"
+}
+},
+{
+"id": "wrapped-avax",
+"symbol": "wavax",
+"name": "Wrapped AVAX",
+"platforms": {
+"avalanche": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+}
+},
+{
+"id": "wrapped-beacon-eth",
+"symbol": "wbeth",
+"name": "Wrapped Beacon ETH",
+"platforms": {
+"ethereum": "0xa2e3356610840701bdf5611a53974510ae27e2e1",
+"binance-smart-chain": "0xa2e3356610840701bdf5611a53974510ae27e2e1"
+}
+},
+{
+"id": "wrapped-bera",
+"symbol": "wbera",
+"name": "Wrapped Bera",
+"platforms": {
+"berachain": "0x6969696969696969696969696969696969696969"
+}
+},
+{
+"id": "wrapped-bitcoin",
+"symbol": "wbtc",
+"name": "Wrapped Bitcoin",
+"platforms": {
+"ethereum": "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+"optimistic-ethereum": "0x68f180fcce6836688e9084f035309e29bf0a2095",
+"sei-v2": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"monad": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"hedera-hashgraph": "0xd7d4d91d64a6061fa00a94e2b3a2d2a5fb677849",
+"avalanche": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"bob-network": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"sonic": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"solana": "5XZw2LKTyrfvfiskJ78AMpackRjPcyCif1WhUsPDuVqQ",
+"berachain": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"binance-smart-chain": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"osmosis": "factory/osmo1z0qrq605sjgcqpylfl4aa6s90x738j7m58wyatt0tdzflg2ha26q67k743/wbtc",
+"soneium": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"unichain": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"base": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"aptos": "0x68844a0d7f2587e726ad0579f3d640865bb4162c08a4589eeda3f9689ec52a3d",
+"sui": "0x0041f9f9344cac094454cd574e333c4fdb132d7bcc9379bcd4aab485b2a63942::wbtc::WBTC",
+"swellchain": "0x0555e30da8f98308edb960aa94c0db47230d2b9c",
+"telos": "0x7627b27594bc71e6ab0fce755ae8931eb1e12dac",
+"tron": "TYhWwKpw43ENFWBTGpzLHn3882f2au7SMi"
+}
+},
+{
+"id": "wrapped-cro",
+"symbol": "wcro",
+"name": "Wrapped CRO",
+"platforms": {
+"cronos": "0x5c7f8a570d578ed84e63fdfa7b1ee72deae1ae23",
+"sora": "0x004d9058620eb7aa4ea243dc6cefc4b76c0cf7ad941246066142c871b376bb7e",
+"energi": "0xdf13537f5a8c697bdecb4870b249a1a9158b54c6",
+"osmosis": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+"harmony-shard-0": "0x2672b791d23879995aabdf51bc7d3df54bb4e266"
+}
+},
+{
+"id": "wrapped-eeth",
+"symbol": "weeth",
+"name": "Wrapped eETH",
+"platforms": {
+"ethereum": "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee",
+"sonic": "0xa3d68b74bf0528fdd07263c60d6488749044914b",
+"initia": "0xb14774f27e0ccea61f68fd522d20058c285a68a1b45d9a581ff754b326e186cc",
+"plasma": "0xa3d68b74bf0528fdd07263c60d6488749044914b",
+"scroll": "0x01f0a31698c4d065659b9bdc21b3610292a1c506",
+"optimistic-ethereum": "0x5a7facb970d094b6c7ff1df0ea68d99e6e73cbff",
+"zksync": "0xc1fa6e2e8667d9be0ca938a54c7e0285e9df924a",
+"avalanche": "0xa3d68b74bf0528fdd07263c60d6488749044914b",
+"monad": "0xa3d68b74bf0528fdd07263c60d6488749044914b",
+"base": "0x04c0599ae5a44757c0af6f9ec3b93da8976c150a",
+"berachain": "0x7dcc39b4d1c53cb31e1abc0e358b43987fef80f7",
+"morph-l2": "0x7dcc39b4d1c53cb31e1abc0e358b43987fef80f7",
+"swellchain": "0xa6cb988942610f6731e664379d15ffcfbf282b44",
+"blast": "0x04c0599ae5a44757c0af6f9ec3b93da8976c150a",
+"hyperevm": "0xa3d68b74bf0528fdd07263c60d6488749044914b",
+"mode": "0x04c0599ae5a44757c0af6f9ec3b93da8976c150a",
+"ink": "0xa3d68b74bf0528fdd07263c60d6488749044914b",
+"stable": "0x60a08269e5f3406d8fd7892567d53188c7f75009",
+"linea": "0x1bf74c010e6320bab11e2e5a532b5ac15e0b8aa6",
+"binance-smart-chain": "0x04c0599ae5a44757c0af6f9ec3b93da8976c150a",
+"unichain": "0x7dcc39b4d1c53cb31e1abc0e358b43987fef80f7"
+}
+},
+{
+"id": "wrapped-flare",
+"symbol": "wflr",
+"name": "Wrapped Flare",
+"platforms": {
+"flare-network": "0x1d80c49bbbcd1c0911346656b529df9e5c2f783d"
+}
+},
+{
+"id": "wrapped-hbar",
+"symbol": "whbar",
+"name": "Wrapped HBAR (SaucerSwap)",
+"platforms": {
+"hedera-hashgraph": "0x0000000000000000000000000000000000163b5a"
+}
+},
+{
+"id": "wrapped-hype",
+"symbol": "whype",
+"name": "Wrapped HYPE",
+"platforms": {
+"hyperevm": "0x5555555555555555555555555555555555555555",
+"optimistic-ethereum": "0xd83e3d560ba6f05094d9d8b3eb8aaea571d1864e"
+}
+},
+{
+"id": "wrapped-mantle",
+"symbol": "wmnt",
+"name": "Wrapped Mantle",
+"platforms": {
+"mantle": "0x78c1b0c915c4faa5fffa6cabf0219da63d7f4cb8"
+}
+},
+{
+"id": "wrapped-monad",
+"symbol": "wmon",
+"name": "Wrapped MON",
+"platforms": {
+"monad": "0x3bd359c1119da7da1d913d1c4d2b7c461115433a",
+"solana": "CrAr4RRJMBVwRsZtT62pEhfA9H5utymC2mVx8e7FreP2"
+}
+},
+{
+"id": "wrapped-near",
+"symbol": "wnear",
+"name": "Wrapped Near",
+"platforms": {
+"aurora": "0xc42c30ac6cc15fac9bd938618bcaa1a1fae8501d",
+"energi": "0xd1c63c41455afaee16484e0896b7260cbb89e95b",
+"near-protocol": "wrap.near"
+}
+},
+{
+"id": "wrapped-sei",
+"symbol": "wsei",
+"name": "Wrapped SEI",
+"platforms": {
+"sei-v2": "0xe30fedd158a2e3b13e9badaeabafc5516e95e8c7"
+}
+},
+{
+"id": "wrapped-solana",
+"symbol": "wsol",
+"name": "Wrapped SOL",
+"platforms": {
+"solana": "So11111111111111111111111111111111111111112"
+}
+},
+{
+"id": "wrapped-sonic",
+"symbol": "ws",
+"name": "Wrapped Sonic",
+"platforms": {
+"sonic": "0x039e2fb66102314ce7b64ce5ce3e5183bc94ad38",
+"solana": "3rQK45d1ojXR7vtvCmeNjKKVycnVWqaVcP3zk1G39RJR"
+}
+},
+{
+"id": "wrapped-steth",
+"symbol": "wsteth",
+"name": "Wrapped stETH",
+"platforms": {
+"ethereum": "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0",
+"unichain": "0xc02fe7317d4eb8753a02c35fe019786854a92001",
+"monad": "0x10aeaf63194db8d453d4d85a06e5efe1dd0b5417",
+"megaeth": "0x601ac63637933d88285a025c685ac4e9a92a98da"
+}
+},
+{
+"id": "wrapped-tao",
+"symbol": "wtao",
+"name": "Wrapped TAO",
+"platforms": {
+"ethereum": "0x77e06c9eccf2e797fd462a92b6d7642ef85b0a44",
+"bittensor-evm": "0x134f59e8b8637fd70ae12f263492b1dc73a25d1e"
+}
+},
+{
+"id": "wrapped-tron",
+"symbol": "wtrx",
+"name": "Wrapped Tron",
+"platforms": {
+"tron": "TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR",
+"energi": "0xdc5f62055a2911f85cf16df9f7662403387c8d46",
+"ethereum": "0x50327c6c5a14dcade707abad2e27eb517df87ab5",
+"bittorrent": "0xedf53026aea60f8f75fca25f8830b7e2d6200662"
+}
+},
+{
+"id": "wrapped-xpl",
+"symbol": "wxpl",
+"name": "Wrapped XPL",
+"platforms": {
+"plasma": "0x6100e367285b01f48d07953803a2d8dca5d19873",
+"binance-smart-chain": "0x405fbc9004d857903bfd6b3357792d71a50726b0",
+"unichain": "0x139451953ef1865c096f89c5e522c081dc3b5f11"
+}
+},
+{
+"id": "xdai",
+"symbol": "xdai",
+"name": "XDAI",
+"platforms": {
+"xdai": "0xe91d153e0b41518a2ce8dd3d7944fa863463a97d"
+}
+},
+{
+"id": "zcash",
+"symbol": "zec",
+"name": "Zcash",
+"platforms": {}
+}
+]
