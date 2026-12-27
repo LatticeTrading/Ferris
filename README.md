@@ -53,6 +53,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- Hyperliquid's outcome markets, the Fed's next decision among them: `GET /v1/outcomes`, `GET /v1/outcomes/{id}/history`; see [Outcome markets](#outcome-markets)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -1216,6 +1217,78 @@ The Assistance Fund that buys HYPE with the trading fees, HYPE's supply and stak
 
 The recorder's job `network` stores the fund's balance and the staked HYPE once a day, soon after midnight UTC, as `asset.hype.assistance-fund` and `asset.hype.staked` of `/v1/series`. Hyperliquid has no past of either.
 
+#### `GET /v1/hyperliquid/apps`
+
+What was traded through the apps built on Hyperliquid, told by the builder code each puts on its orders. Answered from the [recorder](#recorder)'s database: without one, `503 RECORDER_OFF`. Query: `days` (1, 7 or 30, default 7).
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798344000000, "stale": false,
+  "days": 1, "from": 1798070400000, "to": 1798156800000, "daysStored": 30,
+  "exchangeVolumeUsd": 5196960000.0,
+  "apps": [
+    { "id": "phantom", "name": "Phantom", "url": "https://phantom.com",
+      "volumeUsd": 117014891.66, "previousVolumeUsd": null, "sharePercent": 1.13,
+      "feesUsd": 56682.43, "feeBps": 4.84, "walletsPerDay": 5337,
+      "builderDexVolumeUsd": 15788281.6 }
+  ]
+}
+```
+
+- Hyperliquid publishes a day's fills about two days later. The recorder's job `apps` reads them at 08:00 UTC, one file per app address, and the first time also those of the 30 days before, which takes some hours. The days end with the newest one that is stored; `from` is the start of the first and `to` the end of the last. While `daysStored` is below `days`, the sums are over the days there are.
+- Only apps whose address Ferris knows are in it (`src/data/hyperliquid_apps.json`; Hyperliquid has no list of them). One that nobody traded through in the period, nor in the one before, is left out.
+- `sharePercent` is the app's volume over twice `exchangeVolumeUsd`, because a fill is one side of a trade. Both are `null` until the exchange's volume is known for every day asked for: when the job begins, Hyperliquid tells it for the 15 days before.
+- `previousVolumeUsd` is of as many days before, and `null` until all of them are stored. An app's figures are `null` when a file of the period could not be read yet; it is asked for again every hour.
+- `walletsPerDay` is the average over the days, `builderDexVolumeUsd` the part of the volume on the exchanges others built on Hyperliquid. `feesUsd` are the app's own, on top of Hyperliquid's.
+- `stale` is true when the newest day ended more than three days ago.
+
+An app's daily volume is also a series, `hyperliquid.app.{id}.volume`, which `/v1/series` finds by a search for the app's name.
+
+### Outcome markets
+
+Hyperliquid's outcome markets: shares that pay a dollar if something happens, such as the Fed's next decision or a coin that touches a price. Sports and the five-minute rounds are left out. Few people trade most of them: show the prices as what they are, and name Hyperliquid beside them.
+
+#### `GET /v1/outcomes`
+
+Query: `group` (`rates`, `price`, `other`; default all), `asset` (a coin, as in the reply).
+
+```json
+{
+  "source": "Hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/",
+  "fetchedAt": 1798366330273, "stale": false,
+  "markets": [
+    { "id": "q816", "group": "rates", "type": "decision",
+      "title": "Federal Open Market Committee January 2027 rate decision",
+      "asset": null, "level": null, "low": null, "high": null, "impliedPrice": null,
+      "expiresAt": 1801076400000,
+      "outcomes": [
+        { "id": "660630", "name": "Increase", "probability": 0.896014, "mid": 0.88993,
+          "change24h": 0.0042, "volume24h": 1623501, "shares": 8566 },
+        { "id": "660610", "name": "No change", "probability": 0.096203, "mid": 0.09555,
+          "change24h": -0.00966, "volume24h": 135291, "shares": 10655 },
+        { "id": "660620", "name": "Decrease", "probability": 0.007783, "mid": 0.00773,
+          "change24h": -0.00277, "volume24h": 832, "shares": 7446 }
+      ] }
+  ]
+}
+```
+
+- `type` is `decision`, `touch` (the price reaches `level` at any time before `expiresAt`), `above` (it is above `level` then), `bucket`, `range` (pays the more, the higher the price is between `low` and `high`) or `other`.
+- `probability` and `change24h` are fractions: `change24h` 0.0042 is 0.42 points. In a question the probabilities are the mids divided by their sum, and all `null` when one has no mid. A `range` has none, but an `impliedPrice`.
+- `mid` is `null` where nobody quotes both sides, and also where it is exactly 0.5, nobody has ever traded and Hyperliquid's own mark is its placeholder of 0.5: somebody bids nothing and asks a dollar there.
+- `volume24h` is in USDC over both sides, `shares` are those of the side that says it happens.
+- A market on a price leaves the list at its expiry, some minutes before it settles.
+- Sorted by group, expiry, coin and level.
+
+#### `GET /v1/outcomes/{id}/history`
+
+What a share of an outcome closed at. `id` is an outcome's, such as `660630`; any that is not in the list above answers `404 OUTCOME_NOT_FOUND`. Query: `interval` (`1h`, `1d`; default `1h`).
+
+`history` holds `[start of the hour or day in ms, price]`, oldest first: prices, not divided by a sum. An hour without a trade has no point. Hyperliquid drops the history when the market settles.
+
+Both are kept for a minute, the list of markets for five and its texts for a day, which takes at most 24 of Hyperliquid's 1,200 weight a minute, plus one request a minute for each history somebody looks at. After a failure the last copy is served with `stale: true` for up to an hour. Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `hyperliquid`.
+
 ### Bitcoin network data (mempool.space)
 
 Bitcoin network statistics from the free [mempool.space REST API](https://mempool.space/docs/api/rest), served from this backend so the frontend never calls mempool.space itself: difficulty and its adjustments, hashrate, mining pools, miner revenue, block fee/reward/fee-rate/size history, fee estimates, the mempool and its history, and the latest blocks. Price data is deliberately not proxied (no `/prices`, and the `USD` field on block series is dropped).
@@ -1736,11 +1809,13 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | `protocol.{slug}.tvl`, any DefiLlama slug | DefiLlama | as [`/v1/defillama/protocol/{slug}`](#get-v1defillamaprotocolslug) |
 | `fees`, `revenue`, `holders-revenue` as `asset.{coin}.…` and `protocol.{slug}.…`, dollars a day | DefiLlama | 1 h |
 | `perp-dex.open-interest`; `perp-dex.{slug}.` with `open-interest`, `open-interest-share`, the 20 largest venues listed, any other by its slug; `asset.{coin}.perp-dex-share` over all venues of the coin. Perpetuals only, each contract counted once | DefiLlama | 1 h |
+| `dex.volume`, `launchpad.volume`, `launchpad.fees`: all of a kind together, dollars a day; `protocol.{slug}.volume` | DefiLlama | 6 h; one protocol 1 h |
 | `asset.{coin}.market-cap`, one year | CoinGecko, a request every 15 s | 12 h |
 | `asset.{coin}.cap-to-fees`, `asset.{coin}.cap-to-revenue`: market cap by a year's fees or revenue at the pace of the 30 full days before | computed | 1 min |
 | `stablecoins.supply`, `stablecoins.` with `usdt.supply`, `usdc.supply`, `chain.{name}.supply` for `ethereum`, `tron`, `solana`, `bsc`, `base`, `arbitrum`, `hyperliquid`. Dollar coins only | DefiLlama | 1 h |
 | `market.fear-greed` | alternative.me | as [`/v1/fear-greed`](#fear--greed-index) |
 | `asset.btc.` with `hashrate`, `difficulty`, `block-reward`, `block-fees` | mempool.space | 1 h |
+| `asset.btc.` with `realized-price` (what all holders paid on average), `short-term-cost` (those of the last 155 days), `mvrv`; daily since 2011. `asset.eth.mvrv` is from Coin Metrics | Explore21 | 6 h |
 | `market.open-interest`, `exchange.{id}.open-interest`; for coins that had $10M open since the start `asset.{coin}.` with `open-interest`, `open-interest-share`, `funding`. Hourly | the [recorder](#recorder); without it they are not listed | 1 min |
 
 A source named in `SOURCES_OFF` is left out, and so is every figure computed from it.
@@ -2043,6 +2118,47 @@ Open interest, 24h volume and funding of all recorded markets, added up by excha
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 
+### Events
+
+What is dated: US economic releases, the Fed's meetings, networks' upgrades, votes, large mints and burns of stablecoins. Ferris reads every source on its own timer, also with nobody connected, so this needs `EVENTS=1`. With `RECORDER_PATH` the events are kept in the recorder's database and outlive a restart; without it the sources fill the list again.
+
+| Source | Gives | Read every |
+| --- | --- | --- |
+| Bureau of Labor Statistics | CPI, jobs report, PPI; what the first two said | 6 h; the figures 1, 3, 10 and 30 minutes after a release |
+| Bureau of Economic Analysis | GDP, personal income and PCE prices | 6 h |
+| Federal Reserve Board | decisions, minutes, press conferences, speeches | 6 h |
+| Forkcast, Snapshot | Ethereum's upgrades; votes on 21 protocols | 6 h, 10 min |
+| Ethereum, through PublicNode | mints and burns of USDC and USDT from $50M an hour | 60 s |
+
+#### `GET /v1/events`
+
+Query: `from`, `to` (ms; default 14 days back to 120 ahead, at most five years apart), `kinds` (comma-separated: `release`, `fed`, `speech`, `regulator`, `notice`, `status`, `transfer`, `upgrade`, `vote`, `stablecoin`), `importance` (`low`, `medium`, `high`: the least wanted), `asset` or `marketId` (a coin's events and those that name none), `limit` (1 to 2,000, default 1,000: the nearest to now).
+
+```json
+{
+  "timestamp": 1798366730000, "total": 1,
+  "sources": [
+    { "id": "bls", "name": "U.S. Bureau of Labor Statistics", "url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "fetchedAt": 1798366729556, "stale": false, "coversFrom": 1793971800000, "coversUntil": 1828877400000 }
+  ],
+  "events": [
+    { "id": "bls:cpi:2026-12", "source": "bls", "kind": "release", "topic": "cpi", "importance": "high",
+      "title": "US CPI, December", "detail": null, "at": 1799847000000, "until": null, "precision": "minute",
+      "tentative": false, "publishedAt": null, "exchange": null, "assets": [],
+      "url": "https://www.bls.gov/news.release/cpi.nr0.htm", "seenAt": null, "updatedAt": null,
+      "values": [{ "name": "CPI, month on month", "unit": "percent", "actual": null, "previous": -0.08, "revised": false }],
+      "odds": null }
+  ]
+}
+```
+
+- `at` is when it happens, `publishedAt` when the source said so, `seenAt` when Ferris first had it. `seenAt` is `null` for what a source already held at its first read.
+- With `precision` `day`, `at` is 00:00 UTC of the date, which is all that is known.
+- `values` keeps what was read when a release came out. `revised` says that the source has another figure today, or that Ferris first read it days after the release.
+- `coversFrom` and `coversUntil` are the first and last date of a source with a calendar.
+- A source that fails is `stale` and keeps its last events. A future date that leaves its calendar is removed.
+- Errors: `400 VALIDATION_ERROR`, `422 INVALID_EXCHANGE`, `503 EVENTS_OFF`, and `503 UPSTREAM_REQUEST_FAILED` until the first source has answered.
+
 ### Health
 
 `GET /healthz`
@@ -2089,6 +2205,7 @@ Defaults:
 - `PORT` (default: `8787`)
 - `HYPERLIQUID_BASE_URL` (default: `https://api.hyperliquid.xyz`)
 - `HYPERLIQUID_CATALOG_TTL_MS` (default: `300000`; how old loaded Hyperliquid market metadata gets before a request refreshes it in the background. For every other venue this is 30 seconds)
+- `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder with `builder_fills`, the daily files behind `/v1/hyperliquid/apps`)
 - `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute above which this process sends no background requests to Hyperliquid, 1 to 1200. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
 - `CENSUS_STATE_PATH` (default: unset; like `RECORDER_PATH`, it keeps the socket of Hyperliquid's perpetuals open without viewers)
@@ -2131,14 +2248,17 @@ Defaults:
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
-- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views)
+- `FERRIS_CONTACT_EMAIL` (default: unset; how a source reaches whoever runs this server. Wikimedia asks for it, so without it `/v1/series` has no Wikipedia views. The Bureau of Labor Statistics refuses some addresses without it)
 - `WIKIMEDIA_BASE_URL` (default: `https://wikimedia.org/api/rest_v1`; daily views of coins' Wikipedia articles)
 - `HACKER_NEWS_BASE_URL` (default: `https://hn.algolia.com/api/v1`; stories a week about BTC and ETH)
 - `ETHBEAT_BASE_URL` (default: `https://api.ethbeat.org/v1`; value secured by layer 2s and their transactions in `/v1/series`)
+- `EVENTS` (default: unset; `1` reads the sources of [events](#events))
+- `BLS_BASE_URL`, `BLS_API_BASE_URL`, `BEA_BASE_URL`, `FEDERAL_RESERVE_BASE_URL` (defaults: `https://www.bls.gov`, `https://api.bls.gov`, `https://apps.bea.gov`, `https://www.federalreserve.gov`)
 - `FORKCAST_BASE_URL` (default: `https://forkcast.org`; Ethereum's upgrades, `/api/upgrades.json` is appended)
 - `SNAPSHOT_BASE_URL` (default: `https://hub.snapshot.org`; votes on protocols, `/graphql` is appended)
 - `ETHEREUM_RPC_URL` (default: `https://ethereum-rpc.publicnode.com`; the node whose logs show large mints and burns of USDC and USDT. It has to send `blockTimestamp` in `eth_getLogs`)
 - `COINGECKO_BASE_URL` (default: `https://api.coingecko.com/api/v3`; market caps in `/v1/series`)
+- `EXPLORE21_KEY` (default: unset; a [free key](https://charts.explore21.com/data/key) for what bitcoin's holders paid. Without one the series of `/v1/series` have the days until 2026-12-26, which come with the program, and the newest one) and `EXPLORE21_BASE_URL` (default: `https://data.explore21.com/v1`)
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
 - `SERIES_CACHE_TTL_SECONDS` (default: unset; replaces how long each dataset of `/v1/series` is kept)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)

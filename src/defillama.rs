@@ -694,6 +694,21 @@ impl DefiLlamaService {
         U: DeserializeOwned,
         T: Send + 'static,
     {
+        self.read_with(host, segments, query, |body| {
+            serde_json::from_slice(body).map(project)
+        })
+        .await
+    }
+
+    /// The same for a caller that takes the body apart itself, off the async
+    /// workers.
+    pub(crate) async fn read_with<T: Send + 'static>(
+        &self,
+        host: Host,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        take_apart: impl FnOnce(&[u8]) -> serde_json::Result<T> + Send + 'static,
+    ) -> Result<T, DefiLlamaError> {
         self.ensure_on()?;
         let (status, body) = self.get(host, segments, query).await?;
         if matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND) {
@@ -701,7 +716,10 @@ impl DefiLlamaService {
             return Err(DefiLlamaError::ProtocolNotFound(name.into()));
         }
         ensure_success(status)?;
-        parse(body, project).await
+        tokio::task::spawn_blocking(move || take_apart(&body))
+            .await
+            .map_err(|error| DefiLlamaError::Internal(error.to_string()))?
+            .map_err(|error| DefiLlamaError::UpstreamData(error.to_string()))
     }
 
     fn protocol_slot(&self, slug: &str) -> Arc<Slot<ProtocolTvl>> {

@@ -1,4 +1,5 @@
-//! What a protocol or a chain earns a day: `/summary/fees/{slug}`.
+//! What a protocol or a chain earns a day, and what is traded on it:
+//! `/summary/fees/{slug}` and `/summary/dexs/{slug}`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,33 +14,51 @@ use crate::{
 pub(super) struct Measure {
     /// In ids.
     pub id: &'static str,
-    /// For DefiLlama's `dataType`.
+    /// DefiLlama's word in `/summary/…` and `/overview/…`.
+    pub section: &'static str,
+    /// For its `dataType`.
     pub data_type: &'static str,
     /// After the protocol's name.
     words: &'static str,
     note: &'static str,
+    /// Also as a series of the coin.
+    of_coins: bool,
 }
 
 /// Fees and revenue are both there because they rank coins differently.
-pub(super) const MEASURES: [Measure; 3] = [
+pub(super) const MEASURES: [Measure; 4] = [
     Measure {
         id: "fees",
+        section: "fees",
         data_type: "dailyFees",
         words: "fees",
         note: "All that users pay, as DefiLlama counts it.",
+        of_coins: true,
     },
     Measure {
         id: "revenue",
+        section: "fees",
         data_type: "dailyRevenue",
         words: "revenue",
         note: "Fees kept by the protocol, as DefiLlama counts them.",
+        of_coins: true,
     },
     Measure {
         id: "holders-revenue",
+        section: "fees",
         data_type: "dailyHoldersRevenue",
         words: "revenue of token holders",
         note: "Revenue that goes to who holds the token, by buying it back or paying it out, as \
                DefiLlama counts it.",
+        of_coins: true,
+    },
+    Measure {
+        id: "volume",
+        section: "dexs",
+        data_type: "dailyVolume",
+        words: "volume",
+        note: "What is traded on it. For a launchpad only until a coin moves on to an exchange.",
+        of_coins: false,
     },
 ];
 
@@ -76,7 +95,7 @@ pub(super) fn series() -> Vec<SeriesInfo> {
     for coin in coins::all() {
         let Some(llama) = &coin.llama else { continue };
         let Some(slug) = &llama.fees else { continue };
-        for measure in &MEASURES {
+        for measure in MEASURES.iter().filter(|measure| measure.of_coins) {
             if llama.without.iter().any(|without| without == measure.id) {
                 continue;
             }
@@ -147,7 +166,7 @@ pub(super) async fn load(
     let points = defillama
         .read(
             Host::Api,
-            &["summary", "fees", slug],
+            &["summary", measure.section, slug],
             &[("dataType", measure.data_type)],
             move |summary| project(summary, measure, &owned),
         )

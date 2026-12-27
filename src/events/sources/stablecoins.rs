@@ -11,19 +11,22 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+use async_trait::async_trait;
 use reqwest::Url;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use super::{base_url, client, endpoint, fetch, Source, SourceError};
+use super::{base_url, client, endpoint, fetch, Reach, Reader, Source, SourceError};
 use crate::events::record::{Importance, Kind, Precision, Record};
 
-pub const SOURCE: Source = Source {
+const SOURCE: Source = Source {
     id: "ethereum",
+    part: "",
     name: "Ethereum, through PublicNode",
     url: "https://www.publicnode.com",
     every: Duration::from_secs(60),
+    reach: Reach::Past,
 };
 const DEFAULT_RPC_URL: &str = "https://ethereum-rpc.publicnode.com";
 
@@ -170,10 +173,31 @@ impl Stablecoins {
         })
     }
 
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, SourceError> {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let reply: Reply<T> = fetch(self.client.post(self.url.clone()).json(&body)).await?;
+        match (reply.result, reply.error) {
+            (_, Some(error)) => Err(SourceError::Request(error.to_string())),
+            (Some(result), None) => Ok(result),
+            (None, None) => Err(SourceError::Data(format!("{method} has no result"))),
+        }
+    }
+}
+
+#[async_trait]
+impl Reader for Stablecoins {
+    fn source(&self) -> Source {
+        SOURCE
+    }
+
     /// Reads the blocks since the last read and returns every large hour of
     /// the last two days. The running hour's event grows with it. What was
     /// read before an error is kept, and the next read goes on from there.
-    pub async fn read(&self) -> Result<Vec<Record>, SourceError> {
+    async fn read(&self) -> Result<Vec<Record>, SourceError> {
         let mut seen = self.seen.lock().await;
         let head: String = self.ask("eth_blockNumber", json!([])).await?;
         let settled = hex(&head)?.saturating_sub(UNSETTLED_BLOCKS);
@@ -195,20 +219,6 @@ impl Stablecoins {
             seen.next = last + 1;
         }
         Ok(seen.records())
-    }
-
-    async fn ask<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<T, SourceError> {
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        let reply: Reply<T> = fetch(self.client.post(self.url.clone()).json(&body)).await?;
-        match (reply.result, reply.error) {
-            (_, Some(error)) => Err(SourceError::Request(error.to_string())),
-            (Some(result), None) => Ok(result),
-            (None, None) => Err(SourceError::Data(format!("{method} has no result"))),
-        }
     }
 }
 
@@ -313,7 +323,9 @@ fn record(hour: u64, flow: &Flow, sum: &Sum) -> Record {
     detail += "Only Ethereum is covered, not Tron or other chains.";
     Record {
         id: format!("{}:{coin}:{verb}:{hour}", SOURCE.id).to_lowercase(),
-        source: SOURCE.id,
+        source: SOURCE.id.into(),
+        topic: None,
+        exchange: None,
         kind: Kind::Stablecoin,
         importance: Importance::Low,
         title: format!("{issuer} {verb} {} {coin} on Ethereum", dollars(amount_usd)),

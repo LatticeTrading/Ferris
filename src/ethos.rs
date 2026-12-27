@@ -42,7 +42,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    exchanges::traits::ExchangeError,
     proxy_cache::{self, now_ms, Downloads, Policy, RefreshError},
     sources,
 };
@@ -217,15 +216,6 @@ impl RefreshError for EthosError {
 
     fn internal(message: String) -> Self {
         Self::Internal(message)
-    }
-}
-
-impl From<ExchangeError> for EthosError {
-    fn from(error: ExchangeError) -> Self {
-        match error {
-            ExchangeError::BadSymbol(message) => Self::Validation(message),
-            error => Self::Exchange(error.to_string()),
-        }
     }
 }
 

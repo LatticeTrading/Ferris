@@ -11,6 +11,7 @@ use axum::{
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{
     catalog::{Credits, Row},
@@ -19,9 +20,9 @@ use super::{
 };
 use crate::{
     coins,
-    exchanges::{registry::exchange_of, traits::ExchangeError},
+    exchanges::{registry::ExchangeRegistry, traits::ExchangeError},
     proxy_cache::cache_control,
-    recorder::DAY,
+    recorder::{Recorder, DAY},
 };
 
 const DEFAULT_LIMIT: usize = 500;
@@ -122,18 +123,38 @@ fn has_words(info: &SeriesInfo, words: &[&str]) -> bool {
     })
 }
 
-impl SeriesService {
-    /// The coin a market is of, in lower case.
-    async fn coin_of(&self, market_id: &str) -> Result<String, SeriesError> {
-        let coin = self.inner.registry.coin(&self.inner.recorder, market_id);
-        let coin = coin.await.map_err(|error| match error {
-            ExchangeError::BadSymbol(message) => SeriesError::Validation(message),
-            error => error.into(),
-        })?;
-        coin.map(|coin| coin.to_lowercase())
-            .ok_or_else(|| SeriesError::InvalidExchange(exchange_of(market_id)))
+/// The coin a market is of, in lower case.
+pub(crate) async fn coin_of(
+    recorder: &Recorder,
+    registry: &ExchangeRegistry,
+    market_id: &str,
+) -> Result<String, SeriesError> {
+    // The recorder knows it better: it compares prices.
+    if let Some(market) = recorder.market(market_id) {
+        return Ok(market.coin.to_lowercase());
     }
+    let market = registry.market(market_id).await;
+    let market = market.map_err(|error| match error {
+        ExchangeError::BadSymbol(message) => SeriesError::Validation(message),
+        error => error.into(),
+    })?;
+    let market = market.ok_or_else(|| {
+        let ids: Vec<Value> = serde_json::from_str(market_id).unwrap_or_default();
+        let exchange = ids.first().and_then(Value::as_str).unwrap_or_default();
+        SeriesError::InvalidExchange(exchange.into())
+    })?;
+    let native_id = market.identity.as_ref().map(|ids| &ids.exchange_market_id);
+    let native_id = native_id.map_or("", String::as_str);
+    let coin = coins::of(
+        &market.exchange,
+        native_id,
+        &market.base,
+        market.asset_class,
+    );
+    Ok(coin.coin.to_lowercase())
+}
 
+impl SeriesService {
     async fn list(&self, query: CatalogQuery) -> Result<Response, SeriesError> {
         let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
         if !(1..=MAX_LIMIT).contains(&limit) {
@@ -146,7 +167,10 @@ impl SeriesService {
             |coin: &String| catalog.has_asset(coin) || coins::entry(&coin.to_uppercase()).is_some();
         let asked = query.market_id.is_some() || query.asset.is_some();
         let asset = match (&query.market_id, &query.asset) {
-            (Some(market_id), _) => Some(self.coin_of(market_id).await?),
+            (Some(market_id), _) => {
+                let inner = &self.inner;
+                Some(coin_of(&inner.recorder, &inner.registry, market_id).await?)
+            }
             (None, Some(symbol)) => coins::typed(symbol).map(|coin| coin.to_lowercase()),
             (None, None) => None,
         }

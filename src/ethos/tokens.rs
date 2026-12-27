@@ -12,8 +12,9 @@ use futures_util::future::join_all;
 use super::*;
 use crate::{
     coins::{self, Coin, EthosRole},
-    exchanges::registry::{exchange_of, ExchangeRegistry},
+    exchanges::registry::ExchangeRegistry,
     recorder::Recorder,
+    series::{coin_of, SeriesError},
 };
 
 #[derive(Clone)]
@@ -62,9 +63,13 @@ impl Tokens {
         let line = match market_id {
             None => coins::find(symbol),
             Some(market_id) => {
-                let coin = self.registry.coin(&self.recorder, market_id).await?;
-                let unknown = || EthosError::InvalidExchange(exchange_of(market_id));
-                coins::entry(&coin.ok_or_else(unknown)?)
+                let coin = coin_of(&self.recorder, &self.registry, market_id).await;
+                let coin = coin.map_err(|error| match error {
+                    SeriesError::Validation(message) => EthosError::Validation(message),
+                    SeriesError::InvalidExchange(id) => EthosError::InvalidExchange(id),
+                    error => EthosError::Exchange(error.to_string()),
+                })?;
+                coins::entry(&coin.to_uppercase())
             }
         };
         line.filter(|line| !line.ethos.is_empty())
