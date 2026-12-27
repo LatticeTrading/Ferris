@@ -48,7 +48,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
-- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; see [Recorder](#recorder)
+- The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -1697,6 +1697,39 @@ No parameters. Worked out once a minute.
 - `closedAt` is the last regular close of the New York Stock Exchange: 16:00 there, 13:00 on short days. Closed and short days are a table in `src/us_close.rs`, copied from the [NYSE's calendar](https://www.nyse.com/markets/hours-calendars). It covers 2026 to 2029: add a year before its January.
 - `price` is the market's mark price of the recorded minute nearest to the close, at most 10 minutes away. Markets without one are left out.
 - `closedAt` is `null`, and `prices` empty, when nothing was recorded around the close or the table does not cover the year. `nextCloseAt` is `null` where the table ends.
+
+#### `GET /v1/market-totals`
+
+Open interest, 24h volume and funding of all recorded markets, added up by exchange or by coin. Worked out once a minute.
+
+| Parameter | Meaning |
+|---|---|
+| `by` | `exchange` (default) or `coin`. |
+| `limit` | 1 to 2000 rows, default 500, largest open interest first. |
+| `marketIds` | With `by=coin` only: a URL-encoded JSON array of up to 100 `marketId` strings. Answers just the coins of these markets and ignores `limit`. |
+
+```json
+{
+  "source": "ferris", "recordedAt": 1798340820000, "stale": false, "by": "coin",
+  "total": {"oiUsd": 31200000000, "oi24h": 1.9, "volume24hUsd": 88400000000, "exchanges": 13, "keys": 1156},
+  "silent": [],
+  "rows": [
+    {"key": "BTC", "oiUsd": 9360000000, "oiShare": 30.0, "oi24h": 0.7,
+     "volume24hUsd": 30900000000, "volumeShare": 35.0, "fundingApr": 6.12,
+     "fundingLow": {"exchange": "hyperliquid", "apr": 2.1}, "fundingHigh": {"exchange": "kucoin", "apr": 10.95},
+     "markets": 31, "exchanges": 13, "marketIds": [],
+     "members": [["binance", 41.2, 7.3], ["bybit", 18.9, 6.6], ["hyperliquid", 13.1, 2.1]],
+     "largest": {"exchange": "binance", "marketId": "[\"binance\",\"perp\",null,null,\"BTCUSDT\"]"}}
+  ]
+}
+```
+
+- These are the recorded exchanges, one side counted, not the whole market. Shares are percent of `total`.
+- `oi24h` is percent and compares dollars, so it includes the price. It compares only exchanges that were recorded 24 hours ago and have values now; `null` if there is none.
+- `fundingApr` is percent a year, weighted by open interest over the perpetuals that have both; dated futures don't count. `members` are the exchanges behind it: id, weight in percent, rate. `fundingLow` and `fundingHigh` are the lowest and highest of those rates.
+- `markets` and `exchanges` count those with open interest or volume. A figure no market has is `null`, such as TxFlow's volume.
+- `marketIds` in a row are those of the query that are this coin. An id that was never recorded has no row.
+- `silent` names exchanges without a value for 10 minutes. No sum has them.
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
 
