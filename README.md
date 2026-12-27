@@ -51,6 +51,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
+- Hyperliquid's outcome markets, the Fed's next decision among them: `GET /v1/outcomes`, `GET /v1/outcomes/{id}/history`; see [Outcome markets](#outcome-markets)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
   - `GET /v1/ws` (channels `trades`, `orderbook`, `ohlcv`, `liquidations`, `marketstats`)
@@ -1213,6 +1214,50 @@ The Assistance Fund that buys HYPE with the trading fees, HYPE's supply and stak
 - Each figure is a request of its own. The auctions are kept for 2 minutes, the revenue for `DEFILLAMA_CACHE_TTL_SECONDS`, the others for 10 minutes. After a failure the last copy is served with `stale: true`, an auction for 10 minutes and the rest for 6 hours; after that the member is `null` and named in `failed`. `fetchedAt` is the oldest part's. Only when nothing at all could be read is the answer an error: `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`; `503 SOURCE_OFF` when `SOURCES_OFF` names `hyperliquid`.
 
 The recorder's job `network` stores the fund's balance and the staked HYPE once a day, soon after midnight UTC, as `asset.hype.assistance-fund` and `asset.hype.staked` of `/v1/series`. Hyperliquid has no past of either.
+
+### Outcome markets
+
+Hyperliquid's outcome markets: shares that pay a dollar if something happens, such as the Fed's next decision or a coin that touches a price. Sports and the five-minute rounds are left out. Few people trade most of them: show the prices as what they are, and name Hyperliquid beside them.
+
+#### `GET /v1/outcomes`
+
+Query: `group` (`rates`, `price`, `other`; default all), `asset` (a coin, as in the reply).
+
+```json
+{
+  "source": "Hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz/",
+  "fetchedAt": 1798366330273, "stale": false,
+  "markets": [
+    { "id": "q816", "group": "rates", "type": "decision",
+      "title": "Federal Open Market Committee January 2027 rate decision",
+      "asset": null, "level": null, "low": null, "high": null, "impliedPrice": null,
+      "expiresAt": 1801076400000,
+      "outcomes": [
+        { "id": "660630", "name": "Increase", "probability": 0.896014, "mid": 0.88993,
+          "change24h": 0.0042, "volume24h": 1623501, "shares": 8566 },
+        { "id": "660610", "name": "No change", "probability": 0.096203, "mid": 0.09555,
+          "change24h": -0.00966, "volume24h": 135291, "shares": 10655 },
+        { "id": "660620", "name": "Decrease", "probability": 0.007783, "mid": 0.00773,
+          "change24h": -0.00277, "volume24h": 832, "shares": 7446 }
+      ] }
+  ]
+}
+```
+
+- `type` is `decision`, `touch` (the price reaches `level` at any time before `expiresAt`), `above` (it is above `level` then), `bucket`, `range` (pays the more, the higher the price is between `low` and `high`) or `other`.
+- `probability` and `change24h` are fractions: `change24h` 0.0042 is 0.42 points. In a question the probabilities are the mids divided by their sum, and all `null` when one has no mid. A `range` has none, but an `impliedPrice`.
+- `mid` is `null` where nobody quotes both sides, and also where it is exactly 0.5, nobody has ever traded and Hyperliquid's own mark is its placeholder of 0.5: somebody bids nothing and asks a dollar there.
+- `volume24h` is in USDC over both sides, `shares` are those of the side that says it happens.
+- A market on a price leaves the list at its expiry, some minutes before it settles.
+- Sorted by group, expiry, coin and level.
+
+#### `GET /v1/outcomes/{id}/history`
+
+What a share of an outcome closed at. `id` is an outcome's, such as `660630`; any that is not in the list above answers `404 OUTCOME_NOT_FOUND`. Query: `interval` (`1h`, `1d`; default `1h`).
+
+`history` holds `[start of the hour or day in ms, price]`, oldest first: prices, not divided by a sum. An hour without a trade has no point. Hyperliquid drops the history when the market settles.
+
+Both are kept for a minute, the list of markets for five and its texts for a day, which takes at most 24 of Hyperliquid's 1,200 weight a minute, plus one request a minute for each history somebody looks at. After a failure the last copy is served with `stale: true` for up to an hour. Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `hyperliquid`.
 
 ### Bitcoin network data (mempool.space)
 
