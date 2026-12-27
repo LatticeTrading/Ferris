@@ -11,6 +11,7 @@ use ferris_market_data_backend::{
         self,
         hyperliquid::HyperliquidWallets,
         jupiter::{Jupiter, JupiterConfig},
+        lighter::{Lighter, LighterConfig},
         trades::Trades,
         twaps::{self, Twaps},
         Census, CensusConfig,
@@ -45,7 +46,7 @@ use ferris_market_data_backend::{
     mempool_space::{self, MempoolSpaceService},
     options::{self, OptionsConfig, OptionsService},
     realtime::RealtimeService,
-    recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    recorder::{self, books::Books, past::Past, rounds::Rounds, Recorder, RecorderConfig},
     sectors,
     series::{self, SeriesConfig, SeriesService},
     sources, us_close,
@@ -131,12 +132,13 @@ async fn main() -> anyhow::Result<()> {
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
-    let state = AppState::new(registry.clone(), realtime).with_recorder(recorder.clone());
+    let state = AppState::new(registry.clone(), realtime.clone()).with_recorder(recorder.clone());
     let off: Vec<_> = sources::off().collect();
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
-    let closes = DailyCloses::start(&recorder, &registry, sources::is_off);
+    let books = Books::start(&recorder, &registry, &realtime);
+    let closes = DailyCloses::start(&recorder, &registry, sources::is_off).await;
     let breadth = Breadth::start(&registry, &closes);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let market_history = MarketHistory::new(
@@ -193,9 +195,16 @@ async fn main() -> anyhow::Result<()> {
         hyperliquid_stats.clone(),
     )
     .context("failed to prepare Hyperliquid's census")?;
+    let state_folder = census_config
+        .path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    let lighter = LighterConfig::from_env(&config, state_folder.unwrap_or("".as_ref()).into())
+        .and_then(Lighter::new)
+        .context("failed to prepare Lighter's census")?;
     let census = Census::start(
         census_config,
-        vec![Arc::new(wallets), Arc::new(jupiter)],
+        vec![Arc::new(wallets), Arc::new(lighter), Arc::new(jupiter)],
         hyperliquid::budget().clone(),
     )
     .await;
@@ -313,6 +322,7 @@ async fn main() -> anyhow::Result<()> {
     census.stop().await;
     past.stop().await;
     ratios.stop().await;
+    books.stop().await;
     breadth.stop().await;
     closes.stop().await;
     settlements.stop().await;

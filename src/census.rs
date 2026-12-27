@@ -26,6 +26,7 @@ use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
 
 pub mod hyperliquid;
 pub mod jupiter;
+pub mod lighter;
 mod routes;
 mod state;
 #[cfg(test)]

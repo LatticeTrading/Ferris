@@ -834,6 +834,13 @@ fn day_files_restore_the_database() {
     bench.engine.tick(PACKED + DAY);
     let backups = folder.join(backup::FOLDER);
     assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+    // The first files had `depth`, and nothing of books.
+    let mut files = fs::read_dir(&backups).unwrap();
+    let first = Connection::open(files.next().unwrap().unwrap().path()).unwrap();
+    first
+        .execute_batch("DROP TABLE book; CREATE TABLE depth (market INTEGER)")
+        .unwrap();
+    drop(first);
 
     let other = Folder::new();
     assert_eq!(restore(&other, &backups).unwrap(), 2);
@@ -980,8 +987,8 @@ fn a_short_book_makes_a_depth_a_lower_bound_only_where_it_counts() {
             .engine
             .database()
             .execute(
-                "INSERT INTO depth VALUES (?1, ?2, ?3, ?3, ?4)",
-                (id, hour_of(MONDAY) - ago, bids, complete),
+                "INSERT INTO book VALUES (?1, ?2, 1.5, ?3, ?3, ?4, 7.0, 8.0, 1)",
+                (id, (MONDAY - ago * HOUR) / MINUTE, bids, complete),
             )
             .unwrap();
     };
@@ -996,6 +1003,11 @@ fn a_short_book_makes_a_depth_a_lower_bound_only_where_it_counts() {
     bench.engine.tick(MONDAY + TICK_AT);
     let depth = bench.figure("bybit:BTC").depth.unwrap();
     assert_eq!((depth.bids, depth.complete), (17.5, false));
+    let compared = &bench.figures().compared[0];
+    let btc = compared.books[0].unwrap();
+    let depth = btc.depth;
+    assert_eq!((btc.spread_bps, depth.bids, depth.asks), (1.5, 7.0, 8.0));
+    assert_eq!((compared.books[1], &compared.timing), (None, &None));
 }
 
 /// No market is recorded here: a module's rows alone make a day due.
@@ -1103,6 +1115,52 @@ fn a_modules_tables_are_in_the_day_files_and_come_back() {
         .database()
         .execute("INSERT INTO settled VALUES (3, 'a', ?1, 0)", [MONDAY]);
     assert!(again.is_err(), "the key came back too");
+}
+
+/// Closes of old days are fetched today, and those of one day after the backup
+/// of the day before is due.
+#[test]
+fn closes_come_back_from_the_days_they_were_written() {
+    let folder = Folder::new();
+    let mut bench = writer(&folder, MONDAY);
+    let conn = bench.engine.database();
+    for table in closes::TABLES {
+        backup::keep(conn, table, closes::KEEP, MONDAY).unwrap();
+    }
+    let record = |bench: &mut Bench<Writer>, market: u32, days: std::ops::Range<i64>, now: i64| {
+        let span = (MONDAY + days.start * DAY, MONDAY + days.end * DAY);
+        let rows: Vec<_> = days.map(|day| (MONDAY + day * DAY, day as f64)).collect();
+        store::transact(bench.engine.database(), |db| {
+            closes::record(db, market, span, &rows, now)
+        })
+        .unwrap();
+    };
+    // Delisted on Monday, and one that goes on.
+    record(&mut bench, 1, -1000..0, MONDAY + HOUR);
+    record(&mut bench, 2, -1000..0, MONDAY + HOUR);
+    record(&mut bench, 2, 0..1, MONDAY + DAY + MINUTE);
+    bench.engine.tick(PACKED);
+    let backups = folder.join(backup::FOLDER);
+    let held = |folder: &Path, market: u32| {
+        let conn = open_read_only(&folder.join(DATABASE)).unwrap();
+        let days = "SELECT COUNT(*), MAX(day) FROM daily_close WHERE market = ?1";
+        let read = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        let days: (i64, i64) = conn.query_row(days, [market], read).unwrap();
+        (days, closes::asked(&conn, market).unwrap().unwrap())
+    };
+    let monday = MONDAY / DAY;
+    let before = ((1000, monday - 1), (monday - 1000, monday));
+    let other = Folder::new();
+    restore(&other, &backups).unwrap();
+    assert_eq!((held(&other, 1), held(&other, 2)), (before, before));
+
+    // The day after brings the rest.
+    bench.engine.tick(PACKED + DAY);
+    let other = Folder::new();
+    restore(&other, &backups).unwrap();
+    let after = ((1001, monday), (monday - 1000, monday + 1));
+    assert_eq!((held(&other, 1), held(&other, 2)), (before, after));
+    assert_eq!(held(&folder, 2), after);
 }
 
 #[test]

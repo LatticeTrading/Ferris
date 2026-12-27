@@ -11,14 +11,14 @@ use rusqlite::{params_from_iter, types::Value, Connection, OptionalExtension, Tr
 use super::{
     day_of,
     log::{date, dated_files},
-    store::{create_tables, open_writable, transact, Keep, StoreError, PAGE_SIZE},
+    store::{create_tables, open_writable, or_empty, transact, Keep, StoreError, PAGE_SIZE},
     DAY, FIELDS,
 };
 
 pub(super) const FOLDER: &str = "backup";
 /// The tables of a file. The first two are whole in each, the others hold the
 /// rows of its day.
-const TABLES: [&str; 6] = ["market", "backfill", "block", "hourly", "total", "depth"];
+const TABLES: [&str; 6] = ["market", "backfill", "block", "hourly", "total", "book"];
 
 /// The last day that was queued for a backup because of a module's table.
 const MARKED: &str = "kept_day";
@@ -256,10 +256,10 @@ fn copy_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
         }
         let hours = (day * 24, day * 24 + 23);
         db.execute(
-            "INSERT INTO backup.depth
-             SELECT depth.* FROM main.market CROSS JOIN main.depth AS depth
-             ON depth.market = market.id AND depth.hour BETWEEN ?1 AND ?2",
-            hours,
+            "INSERT INTO backup.book
+             SELECT book.* FROM main.market CROSS JOIN main.book AS book
+             ON book.market = market.id AND book.minute BETWEEN ?1 AND ?2",
+            (day * 1_440, day * 1_440 + 1_439),
         )?;
         db.execute(
             "INSERT INTO backup.hourly SELECT * FROM main.hourly WHERE hour BETWEEN ?1 AND ?2",
@@ -341,9 +341,10 @@ fn take_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
     }
     transact(conn, |db| {
         for table in TABLES {
-            db.execute_batch(&format!(
+            // Older files lack the tables that came later.
+            or_empty(db.execute_batch(&format!(
                 "INSERT OR REPLACE INTO main.{table} SELECT * FROM backup.{table}"
-            ))?;
+            )))?;
         }
         for table in kept_tables(db)? {
             copy_definition(db, "backup", "main", &table)?;

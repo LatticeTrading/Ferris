@@ -1,6 +1,7 @@
-//! `GET /v1/recorder`, `GET /v1/recorder/markets`, `GET /v1/recorder/unusual`
-//! and `GET /v1/market-totals`, answered from what the last round left in
-//! memory. The other route of the recorder is in [`super::oi_profile`].
+//! `GET /v1/recorder`, `GET /v1/recorder/markets`, `GET /v1/recorder/unusual`,
+//! `GET /v1/market-totals` and `GET /v1/exchanges`, answered from what the last
+//! round left in memory. The other route of the recorder is in
+//! [`super::oi_profile`].
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -19,6 +20,7 @@ use serde_json::json;
 
 use super::{
     block::six_digits,
+    compared::MAJORS,
     figures::{MarketFigures, WINDOWS},
     oi_profile::{get_profile, Profiles},
     read::Total,
@@ -28,6 +30,7 @@ use super::{
 use crate::{
     errors::ApiError,
     exchanges::traits::ExchangeError,
+    models::UnifiedMarketType,
     proxy_cache::{self, now_ms},
 };
 
@@ -519,6 +522,113 @@ async fn get_totals(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExchangesQuery {
+    coin: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComparedRow<'a> {
+    exchange: &'a str,
+    perp_volume24h_usd: Option<f64>,
+    open_interest_usd: Option<f64>,
+    /// Markets without a figure of it.
+    open_interest_missing: usize,
+    markets: usize,
+    spread_bps: Option<f64>,
+    depth10_bps_usd: Option<f64>,
+    depth_is_floor: Option<bool>,
+    volume_timing: Option<f64>,
+    volume_timing_against: Option<&'a str>,
+}
+
+async fn get_exchanges(
+    State(routes): State<Arc<Routes>>,
+    query: Result<Query<ExchangesQuery>, QueryRejection>,
+) -> Result<Response, RouteError> {
+    let figures = routes.recorder.figures().await?;
+    let Query(query) = query.map_err(|error| RouteError::Validation(error.body_text()))?;
+    let coin = query.coin.as_deref().unwrap_or(MAJORS[0]);
+    let place = MAJORS.iter().position(|major| *major == coin);
+    let place = place.ok_or_else(|| {
+        RouteError::Validation(format!("`coin` must be one of {}", MAJORS.join(", ")))
+    })?;
+    let mut rows: Vec<ComparedRow> = figures
+        .compared
+        .iter()
+        .map(|compared| {
+            let mut row = ComparedRow {
+                exchange: &compared.exchange,
+                perp_volume24h_usd: None,
+                open_interest_usd: None,
+                open_interest_missing: 0,
+                markets: 0,
+                spread_bps: None,
+                depth10_bps_usd: None,
+                depth_is_floor: None,
+                volume_timing: compared.timing.as_ref().map(|timing| timing.value),
+                volume_timing_against: compared.timing.as_ref().map(|t| t.against.as_str()),
+            };
+            if let Some(book) = compared.books[place] {
+                row.spread_bps = Some(book.spread_bps);
+                row.depth10_bps_usd = Some(book.depth.bids.min(book.depth.asks));
+                row.depth_is_floor = Some(!book.depth.complete);
+            }
+            row
+        })
+        .collect();
+    let places: HashMap<&str, usize> = rows
+        .iter()
+        .zip(0..)
+        .map(|(row, place)| (row.exchange, place))
+        .collect();
+    for market in &figures.markets {
+        let identity = &market.market.identity;
+        if identity.market_type != UnifiedMarketType::Perp {
+            continue;
+        }
+        let Some(place) = places.get(identity.exchange.as_str()) else {
+            continue;
+        };
+        let row = &mut rows[*place];
+        row.markets += 1;
+        match market.oi_usd {
+            Some(oi) => *row.open_interest_usd.get_or_insert(0.0) += oi,
+            None => row.open_interest_missing += 1,
+        }
+        if let Some(volume) = market.volume_24h_usd {
+            *row.perp_volume24h_usd.get_or_insert(0.0) += volume;
+        }
+    }
+    let oi = |row: &ComparedRow| row.open_interest_usd.unwrap_or(-1.0);
+    rows.sort_by(|a, b| oi(b).total_cmp(&oi(a)));
+    for row in &mut rows {
+        for number in [
+            &mut row.perp_volume24h_usd,
+            &mut row.open_interest_usd,
+            &mut row.spread_bps,
+            &mut row.depth10_bps_usd,
+            &mut row.volume_timing,
+        ] {
+            *number = number.map(six_digits);
+        }
+    }
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
+    Ok(cached(
+        json!({
+            "source": SOURCE,
+            "sourceUrl": null,
+            "fetchedAt": figures.recorded_at,
+            "stale": stale,
+            "coin": coin,
+            "exchanges": rows,
+        }),
+        stale,
+    ))
+}
+
 /// `exchanges` are the ids Ferris serves.
 pub fn router(recorder: Recorder, exchanges: impl IntoIterator<Item = String>) -> Router {
     Router::new()
@@ -527,6 +637,7 @@ pub fn router(recorder: Recorder, exchanges: impl IntoIterator<Item = String>) -
         .route("/v1/recorder/unusual", get(get_unusual))
         .route("/v1/recorder/oi-profile", get(get_profile))
         .route("/v1/market-totals", get(get_totals))
+        .route("/v1/exchanges", get(get_exchanges))
         .with_state(Arc::new(Routes {
             recorder,
             profiles: Profiles::default(),

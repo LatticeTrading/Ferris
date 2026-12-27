@@ -19,6 +19,8 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags, Transaction};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 
+use super::closes;
+
 pub(super) const DATABASE: &str = "recorder.sqlite";
 const READERS: usize = 3;
 /// Tasks waiting for the writer before a caller waits with them.
@@ -105,13 +107,17 @@ CREATE TABLE IF NOT EXISTS main.total (
     markets INTEGER NOT NULL,
     PRIMARY KEY (kind, key, hour)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS main.depth (
+CREATE TABLE IF NOT EXISTS main.book (
     market INTEGER NOT NULL,
-    hour INTEGER NOT NULL,
-    bids REAL NOT NULL,
+    minute INTEGER NOT NULL,  -- since 1970
+    spread_bps REAL NOT NULL,
+    bids REAL NOT NULL,       -- dollars within 1% of mid
     asks REAL NOT NULL,
     complete INTEGER NOT NULL,
-    PRIMARY KEY (market, hour)
+    bids10 REAL NOT NULL,     -- dollars within 10 basis points
+    asks10 REAL NOT NULL,
+    complete10 INTEGER NOT NULL,
+    PRIMARY KEY (market, minute)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS main.backfill (
     market INTEGER NOT NULL,
@@ -125,17 +131,14 @@ CREATE TABLE IF NOT EXISTS main.backfill (
 
 /// What a backup leaves out: it can be fetched or worked out again.
 const OWN_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS daily_close (
-    market INTEGER NOT NULL,
-    day INTEGER NOT NULL,
-    close REAL NOT NULL,
-    PRIMARY KEY (market, day)
+CREATE TABLE IF NOT EXISTS volume_timing (
+    exchange TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    against TEXT NOT NULL,
+    value REAL,                    -- null: too few minutes to compare
+    PRIMARY KEY (exchange, hour)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS daily_close_asked (
-    market INTEGER PRIMARY KEY,
-    first INTEGER NOT NULL,        -- the exchange was asked for these days
-    until INTEGER NOT NULL         -- exclusive
-);
+DROP TABLE IF EXISTS depth;        -- of the first version, never filled
 CREATE TABLE IF NOT EXISTS day (
     day INTEGER PRIMARY KEY,       -- packed, or filled later
     hours_due INTEGER NOT NULL,    -- its hourly values lack some of its blocks
@@ -168,6 +171,7 @@ pub(super) fn open_writable(folder: &Path) -> rusqlite::Result<Connection> {
     conn.pragma_update_and_check(None, "journal_size_limit", 64 << 20, |_| Ok(()))?;
     create_tables(&conn, "main")?;
     conn.execute_batch(OWN_SCHEMA)?;
+    closes::create(&conn)?;
     Ok(conn)
 }
 

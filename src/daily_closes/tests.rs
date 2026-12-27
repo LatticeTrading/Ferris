@@ -118,7 +118,7 @@ async fn the_asked_market_comes_first_and_nothing_is_fetched_twice() {
     };
     let patience = Duration::from_secs(20);
 
-    let closes = DailyCloses::start(&recorder, &registry, |_| false);
+    let closes = DailyCloses::start(&recorder, &registry, |_| false).await;
     closes.want("kucoin", ["GONE", "BTC"], 366);
     closes.want_first("kucoin", "ETH", 366);
     let known = tokio::time::timeout(patience, read(closes.clone(), 366));
@@ -140,7 +140,7 @@ async fn the_asked_market_comes_first_and_nothing_is_fetched_twice() {
 
     // After a restart only what is older is asked for.
     fake.calls.lock().clear();
-    let closes = DailyCloses::start(&recorder, &registry, |_| false);
+    let closes = DailyCloses::start(&recorder, &registry, |_| false).await;
     closes.want("kucoin", ["BTC", "ETH"], 366);
     closes.want("kucoin", ["ETH"], 400);
     closes.want_first("kucoin", "GONE", 366);

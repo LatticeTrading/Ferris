@@ -185,7 +185,7 @@ async fn load(
 ) -> Vec<(String, i64, usize)> {
     let mut registry = ExchangeRegistry::new();
     registry.register(exchange.clone());
-    let closes = DailyCloses::start(recorder, &registry, |_| false);
+    let closes = DailyCloses::start(recorder, &registry, |_| false).await;
     let breadth = Breadth::start(&registry, &closes);
     let last = async {
         loop {

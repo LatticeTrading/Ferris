@@ -13,7 +13,7 @@ use serde_json::Value as JsonValue;
 
 pub(in crate::exchanges::ccxt) const PUBLIC_TRADES: bool = false;
 pub(in crate::exchanges::ccxt) const OPTION_CANDLES: bool = false;
-pub(in crate::exchanges::ccxt) const BOUND_CANDLES: bool = false;
+pub(in crate::exchanges::ccxt) const BOUND_CANDLES: bool = true;
 pub(in crate::exchanges::ccxt) const END_KEYS: &[&str] = &["until", "endTime"];
 
 pub(in crate::exchanges::ccxt) fn allows(operation: Operation, key: &str) -> bool {
