@@ -683,6 +683,13 @@ async fn market_stats_http_capabilities_bounds_and_catalog_proof() {
         assert_eq!(stats["state"], "supported", "{exchange}");
         assert_eq!(stats["pollIntervalMs"], 30_000);
         assert_eq!(stats["staleAfterMs"], 90_000);
+        assert_eq!(
+            stats["fieldStaleAfterMs"],
+            match exchange["exchange"].as_str().unwrap() {
+                "binance" | "aster" => json!({"openInterest": 660_000}),
+                _ => json!({}),
+            }
+        );
         assert_eq!(stats["ws"]["snapshot"], true);
         assert_eq!(stats["ws"]["delta"], true);
         assert_eq!(stats["ws"]["maxSubscriptionsPerConnection"], 16);
@@ -811,7 +818,7 @@ async fn market_stats_http_capabilities_bounds_and_catalog_proof() {
                 assert_eq!(stats["allMarkets"]["types"], json!(["spot", "perp"]));
                 assert_eq!(
                     stats["fields"]["perp"]["openInterest"]["state"],
-                    "unsupported"
+                    "supported"
                 );
             }
             "nado" => {

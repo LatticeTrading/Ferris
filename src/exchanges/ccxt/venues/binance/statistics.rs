@@ -20,11 +20,11 @@ use crate::{
             scalars::lexical_f64,
             Receipt,
         },
-        statistics_profile::{field_support, Profile},
+        statistics_profile::Profile,
         venue::{CatalogScope, Provider, Venue},
     },
     models::{
-        CapabilityState, FetchMarketStatsParams, FundingKind, FundingRateUnit, MarketStatsField,
+        FetchMarketStatsParams, FundingKind, FundingRateUnit, MarketStatsField,
         MarketStatsFieldName, MarketStatsSourceFailure, UnifiedMarketType,
     },
 };
@@ -97,7 +97,9 @@ pub(in crate::exchanges::ccxt) async fn acquire(
             acquire_binance_option_indices(provider, catalog, acquired, failures).await;
         }
     }
-    acquire_binance_open_interest(provider, catalog, params, acquired, failures).await;
+    if scope == CatalogScope::Option {
+        acquire_option_open_interest(provider, catalog, params, acquired, failures).await;
+    }
 }
 
 pub(in crate::exchanges::ccxt) fn observe(
@@ -153,7 +155,12 @@ pub(in crate::exchanges::ccxt) fn observe(
                 "quoteVolume"
             },
         ),
-        MarketStatsFieldName::OpenInterest => data.open_interest(BINANCE_OI, entry),
+        MarketStatsFieldName::OpenInterest
+            if entry.market.market_type == UnifiedMarketType::Option =>
+        {
+            data.open_interest(BINANCE_OI, entry)
+        }
+        MarketStatsFieldName::OpenInterest => data.swept_open_interest(entry),
         MarketStatsFieldName::IndexPrice
             if entry.market.market_type == UnifiedMarketType::Option =>
         {
@@ -267,7 +274,8 @@ async fn acquire_binance_option_indices(
     }
 }
 
-async fn acquire_binance_open_interest(
+/// Only for selected options; a sweep reads the perpetuals and futures.
+async fn acquire_option_open_interest(
     provider: &mut Provider,
     catalog: &Catalog,
     params: &FetchMarketStatsParams,
@@ -284,15 +292,7 @@ async fn acquire_binance_open_interest(
         }) else {
             continue;
         };
-        if !entry.market.active
-            || field_support(
-                Venue::Binance,
-                entry.market.market_type,
-                MarketStatsFieldName::OpenInterest,
-            )
-            .state
-                != CapabilityState::Supported
-        {
+        if !entry.market.active {
             continue;
         }
         let result = run_call(
@@ -332,13 +332,15 @@ pub(in crate::exchanges::ccxt) const PROFILE: Profile = Profile {
     funding_kinds: &[FundingKind::CurrentUnclassified],
     hourly: false,
     percent: false,
-    selected_open_interest: Some("Binance openInterest requires selected marketIds"),
+    selected_open_interest: Some("Binance option openInterest requires selected marketIds"),
     expire_funding_at_payment: false,
     live: None,
     live_perp_fields: &[],
     limitations: &[
         "price-change-24h-options-unsupported",
-        "open-interest-selected-marketIds-only",
+        "option-open-interest-selected-marketIds-only",
+        "open-interest-read-per-market-within-five-minutes",
+        "open-interest-inverse-value-is-USD",
         "funding-info-exceptions-only",
         "default-usd-m-perpetuals",
     ],

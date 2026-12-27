@@ -47,6 +47,12 @@ pub(in crate::exchanges::ccxt) fn nonneg_number(value: &Value) -> Result<Option<
     Ok(Some(number))
 }
 
+/// One side of an open interest that adds longs and shorts together. On an
+/// order book the two are equal, so half counts every contract once.
+pub(in crate::exchanges::ccxt) fn one_side(both: f64) -> f64 {
+    both / 2.0
+}
+
 pub(in crate::exchanges::ccxt) fn unified_number(value: &Value) -> Option<f64> {
     match value {
         Value::Int(number) => Some(*number as f64),

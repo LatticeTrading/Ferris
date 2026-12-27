@@ -27,11 +27,13 @@ use crate::{
         CapabilityState, CcxtOhlcv, CcxtOrderBook, CcxtTicker, CcxtTrade, DataCapability,
         ExchangeDataCapabilities, FeatureCapability, FetchMarketStatsParams, FetchMarketsParams,
         FetchOhlcvParams, FetchOrderBookParams, FetchTickersParams, FetchTradesParams, FundingKind,
-        MarketCatalog, MarketScope, MarketStatsAllMarketsCapability, MarketStatsCapabilities,
-        MarketStatsField, MarketStatsFieldName, MarketStatsFieldState, MarketStatsRow,
-        MarketStatsScope, MarketStatsSelectedMarketsCapability, MarketStatsSupportedCapabilities,
-        MarketStatsValue, MarketStatsWsCapability, OpenInterestValue, RealtimeCapabilities,
+        FundingRateUnit, FundingValue, MarketCatalog, MarketScope, MarketStatsAllMarketsCapability,
+        MarketStatsCapabilities, MarketStatsField, MarketStatsFieldName, MarketStatsFieldState,
+        MarketStatsRow, MarketStatsScope, MarketStatsSelectedMarketsCapability,
+        MarketStatsSupportedCapabilities, MarketStatsValue, MarketStatsWsCapability,
+        OpenInterestValue, PriceChange24hValue, PriceValue, RealtimeCapabilities,
         RealtimeCapability, RealtimeMode, UnifiedMarket, UnifiedMarketInfo, UnifiedMarketType,
+        Volume24hValue,
     },
     realtime::{
         native::{PEER_SILENCE, PING_EVERY},
@@ -42,7 +44,9 @@ use crate::{
 
 const API: &str = "https://perp-api.phoenix.trade";
 const WS: &str = "wss://perp-api.phoenix.trade/v1/ws";
-const SOURCE: &str = "phoenix:v1/market/stats";
+const SOURCE: &str = "phoenix:v1/markets/stats/latest";
+/// `current_funding_rate` is percent per hour.
+const RATE_INTERVAL_MS: u64 = 3_600_000;
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// Prices and sizes arrive in human units, so a last good catalog only names
 /// markets; the bound keeps delistings and tick changes from going unseen.
@@ -59,7 +63,7 @@ pub struct PhoenixExchange {
     api: String,
     ws: String,
     catalog: Arc<CatalogCache<Vec<PhoenixMarket>>>,
-    stats_cache: Arc<Mutex<Option<(Instant, Arc<Vec<PhoenixStatsRow>>)>>>,
+    stats_cache: Arc<Mutex<Option<Arc<PhoenixStats>>>>,
     mids: Arc<PhoenixMidCache>,
     live: PhoenixLiveHub,
 }
@@ -112,7 +116,24 @@ struct PhoenixMarket {
     #[allow(dead_code)]
     taker_fee: f64,
     #[serde(default)]
+    funding_interval_seconds: Option<u64>,
+    #[serde(default)]
     stats_snapshot: Option<PhoenixMarketStatsSnapshot>,
+}
+
+impl PhoenixMarket {
+    /// In coins. The catalog counts base lots.
+    fn open_interest(&self) -> Option<f64> {
+        let lots = self
+            .stats_snapshot
+            .as_ref()?
+            .open_interest_base_lots
+            .as_ref()?;
+        lots.parse::<f64>()
+            .ok()
+            .map(|lots| lots / 10_f64.powi(self.base_lots_decimals))
+            .filter(|coins| coins.is_finite() && *coins >= 0.0)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -122,10 +143,32 @@ struct PhoenixMarketStatsSnapshot {
     open_interest_base_lots: Option<String>,
 }
 
+/// One answer of the statistics endpoint, shared by everyone who asks within
+/// the poll interval.
+struct PhoenixStats {
+    rows: HashMap<String, PhoenixStatsRow>,
+    received_at: Instant,
+    received_wall: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct PhoenixStatsPage {
+    markets: Vec<PhoenixStatsRow>,
+}
+
+/// Sizes are coins, not lots.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct PhoenixStatsRow {
     symbol: String,
-    timestamp: Option<u64>,
+    timestamp_ms: Option<String>,
+    mark_price: Option<f64>,
+    oracle_price: Option<f64>,
+    prev_day_mark_price: Option<f64>,
     open_interest: Option<f64>,
+    day_volume_usd: Option<f64>,
+    day_volume_base: Option<f64>,
+    current_funding_rate: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -286,40 +329,29 @@ impl PhoenixExchange {
         }
         Ok(markets)
     }
-    /// Stats publish the catalog's own open interest, so they never reuse an old one.
-    async fn current_markets(&self) -> Result<Arc<Fetched<Vec<PhoenixMarket>>>, ExchangeError> {
-        self.catalog.current(|| self.clone().load_markets()).await
-    }
-    async fn stats_snapshot(&self) -> Result<Arc<Vec<PhoenixStatsRow>>, ExchangeError> {
+    async fn stats(&self) -> Result<Arc<PhoenixStats>, ExchangeError> {
+        // Held across the request: everyone who asks meanwhile shares it.
+        let mut cache = self.stats_cache.lock().await;
+        if let Some(stats) = cache
+            .as_ref()
+            .filter(|stats| stats.received_at.elapsed() < POLL_INTERVAL)
         {
-            let cache = self.stats_cache.lock().await;
-            if let Some((until, rows)) = cache.as_ref() {
-                if Instant::now() < *until {
-                    return Ok(Arc::clone(rows));
-                }
-            }
+            return Ok(Arc::clone(stats));
         }
-        let markets = self.current_markets().await?;
-        let rows = markets
-            .iter()
-            .filter(|market| active(&market.market_status))
-            .map(|market| {
-                let open_interest = market
-                    .stats_snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.open_interest_base_lots.as_deref())
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .filter(|value| value.is_finite() && *value >= 0.0);
-                PhoenixStatsRow {
-                    symbol: market.symbol.clone(),
-                    timestamp: None,
-                    open_interest,
-                }
-            })
-            .collect::<Vec<_>>();
-        let rows = Arc::new(rows);
-        *self.stats_cache.lock().await = Some((Instant::now() + POLL_INTERVAL, Arc::clone(&rows)));
-        Ok(rows)
+        let page = self
+            .get_json::<PhoenixStatsPage>("/v1/markets/stats/latest", &[])
+            .await?;
+        let stats = Arc::new(PhoenixStats {
+            rows: page
+                .markets
+                .into_iter()
+                .map(|row| (row.symbol.clone(), row))
+                .collect(),
+            received_at: Instant::now(),
+            received_wall: now_millis(),
+        });
+        *cache = Some(Arc::clone(&stats));
+        Ok(stats)
     }
 
     async fn resolve(&self, input: &str) -> Result<PhoenixMarket, ExchangeError> {
@@ -725,11 +757,13 @@ fn parse_live_message(
 ) -> Result<Option<RealtimeUpdate>, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|error| format!("invalid Phoenix websocket JSON: {error}"))?;
-    if value
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| matches!(kind, "subscriptionConfirmed" | "subscriptionStatus"))
-    {
+    // Phoenix confirms every subscription on a channel of its own.
+    if ["type", "channel"].iter().any(|key| {
+        matches!(
+            value.get(key).and_then(Value::as_str),
+            Some("subscriptionConfirmed" | "subscriptionStatus")
+        )
+    }) {
         return Ok(None);
     }
     if value.get("type").and_then(Value::as_str) == Some("subscriptionError") {
@@ -962,13 +996,7 @@ impl MarketDataExchange for PhoenixExchange {
         let mut result = Vec::with_capacity(selected.len());
         for market in selected {
             let mid = mids.get(&market.symbol).copied();
-            let open_interest = market
-                .stats_snapshot
-                .as_ref()
-                .filter(|_| open_interest_fresh)
-                .and_then(|snapshot| snapshot.open_interest_base_lots.as_deref())
-                .and_then(|value| value.parse::<f64>().ok())
-                .filter(|value| value.is_finite() && *value >= 0.0);
+            let open_interest = market.open_interest().filter(|_| open_interest_fresh);
             result.push(CcxtTicker {
                 info: json!({
                     "marketSymbol": market.symbol,
@@ -1138,22 +1166,13 @@ impl MarketStatsSource for PhoenixExchange {
         params: FetchMarketStatsParams,
     ) -> Result<MarketStatsSourceSnapshot, ExchangeError> {
         validate_params(&params.params)?;
-        let received_at = Instant::now();
-        let wall = now_millis();
-        let rows = self.stats_snapshot().await?;
-        let markets = self.current_markets().await?;
-        let mut result = Vec::with_capacity(rows.len());
+        let stats = self.stats().await?;
+        let received_at = stats.received_at;
+        // Only names the markets, so a last good one will do.
+        let markets = self.markets().await?;
+        let mut result = Vec::with_capacity(markets.len());
         let mut field_received_at = HashMap::new();
-        for row in rows.iter() {
-            let market = markets
-                .iter()
-                .find(|market| market.symbol == row.symbol)
-                .ok_or_else(|| {
-                    ExchangeError::UpstreamData(format!(
-                        "Phoenix market {} disappeared",
-                        row.symbol
-                    ))
-                })?;
+        for market in markets.iter().filter(|m| active(&m.market_status)) {
             let unified = market_to_unified(market)?;
             let market_id = unified
                 .identity
@@ -1161,48 +1180,12 @@ impl MarketStatsSource for PhoenixExchange {
                 .expect("Phoenix markets always have native identity")
                 .market_id
                 .clone();
-            let fields: BTreeMap<_, _> = [
-                (
-                    MarketStatsFieldName::Funding,
-                    unsupported("phoenix-funding-not-published"),
-                ),
-                (
-                    MarketStatsFieldName::LastSettledFunding,
-                    unsupported("phoenix-settled-funding-not-published"),
-                ),
-                (
-                    MarketStatsFieldName::MarkPrice,
-                    unsupported("phoenix-mark-price-unavailable-in-bulk-stats"),
-                ),
-                (
-                    MarketStatsFieldName::IndexPrice,
-                    unsupported("phoenix-index-price-unavailable-in-bulk-stats"),
-                ),
-                (
-                    MarketStatsFieldName::LastPrice,
-                    unsupported("phoenix-last-price-not-published"),
-                ),
-                (
-                    MarketStatsFieldName::Volume24h,
-                    unsupported("phoenix-24h-volume-not-published"),
-                ),
-                (
-                    MarketStatsFieldName::OpenInterest,
-                    oi_field(row.open_interest, row.timestamp, wall),
-                ),
-                (
-                    MarketStatsFieldName::PriceChange24h,
-                    unsupported("phoenix-24h-price-change-not-published"),
-                ),
-            ]
-            .into_iter()
-            .collect();
-            let mut receipts = BTreeMap::new();
-            for (field, value) in &fields {
-                if value.state != MarketStatsFieldState::Unsupported {
-                    receipts.insert(*field, received_at);
-                }
-            }
+            let fields = stats_fields(market, stats.rows.get(&market.symbol), stats.received_wall);
+            let receipts = fields
+                .iter()
+                .filter(|(_, field)| field.state == MarketStatsFieldState::Available)
+                .map(|(name, _)| (*name, received_at))
+                .collect();
             field_received_at.insert(market_id, receipts);
             result.push(MarketStatsRow {
                 market: unified,
@@ -1278,25 +1261,19 @@ fn stats_capabilities() -> MarketStatsCapabilities {
     ]
     .into_iter()
     .map(|name| {
+        let reason = match name {
+            LastSettledFunding => Some("phoenix-settled-funding-not-published"),
+            LastPrice => Some("phoenix-last-price-not-published"),
+            _ => None,
+        };
         (
             name,
             FeatureCapability {
-                state: match name {
-                    OpenInterest => CapabilityState::Supported,
-                    _ => CapabilityState::Unsupported,
+                state: match reason {
+                    Some(_) => CapabilityState::Unsupported,
+                    None => CapabilityState::Supported,
                 },
-                reason: match name {
-                    OpenInterest => None,
-                    MarkPrice => Some("phoenix-mark-price-not-in-bulk-stats".into()),
-                    IndexPrice => Some("phoenix-index-price-not-in-bulk-stats".into()),
-                    Funding => Some("phoenix-stats-does-not-publish-funding-rate".into()),
-                    LastSettledFunding => {
-                        Some("phoenix-stats-does-not-publish-settled-funding".into())
-                    }
-                    LastPrice => Some("last-price-requires-trade-observation".into()),
-                    Volume24h => Some("phoenix-stats-does-not-publish-24h-volume".into()),
-                    PriceChange24h => Some("phoenix-24h-price-change-not-published".into()),
-                },
+                reason: reason.map(str::to_owned),
             },
         )
     })
@@ -1318,18 +1295,19 @@ fn stats_capabilities() -> MarketStatsCapabilities {
         upstream_mode: "sharedPolling".into(),
         poll_interval_ms: 30_000,
         stale_after_ms: 90_000,
+        field_stale_after_ms: BTreeMap::new(),
         ws: MarketStatsWsCapability {
             snapshot: true,
             delta: true,
             max_subscriptions_per_connection: 16,
         },
         funding_kinds: vec![FundingKind::CurrentUnclassified],
-        rate_interval_ms: None,
-        payment_interval_ms: None,
+        rate_interval_ms: Some(RATE_INTERVAL_MS),
+        payment_interval_ms: Some(3_600_000),
         limitations: vec![
-            "stats-use-exchange-market-snapshot-open-interest-only".into(),
-            "bulk-ticker-mid-price-only-in-ticker-info-not-stats-contract".into(),
-            "last-price-volume-funding-mark-index-unavailable".into(),
+            "receipt-time-freshness".into(),
+            "rate-unit-percent".into(),
+            "price-change-24h-open-is-mark-price".into(),
         ],
     })
 }
@@ -1504,27 +1482,115 @@ fn candle_to_ohlcv(candle: Candle) -> Result<CcxtOhlcv, ExchangeError> {
         candle.volume,
     ))
 }
-fn oi_field(value: Option<f64>, exchange_timestamp: Option<u64>, wall: u64) -> MarketStatsField {
-    let value = value.filter(|v| v.is_finite() && *v >= 0.0);
-    MarketStatsField {
-        state: if value.is_some() {
-            MarketStatsFieldState::Available
-        } else {
-            MarketStatsFieldState::Unavailable
+fn stats_fields(
+    market: &PhoenixMarket,
+    row: Option<&PhoenixStatsRow>,
+    wall: u64,
+) -> BTreeMap<MarketStatsFieldName, MarketStatsField> {
+    let exchange_timestamp = row
+        .and_then(|row| row.timestamp_ms.as_ref())
+        .and_then(|at| at.parse().ok());
+    let field = |value: Option<MarketStatsValue>| match value {
+        Some(value) => MarketStatsField {
+            state: MarketStatsFieldState::Available,
+            value: Some(value),
+            reason: None,
+            exchange_timestamp,
+            received_timestamp: Some(wall),
+            source: Some(SOURCE.into()),
         },
-        value: value.map(|v| {
-            MarketStatsValue::OpenInterest(OpenInterestValue {
-                open_interest_amount: Some(v),
-                open_interest_value: None,
+        None => MarketStatsField {
+            state: MarketStatsFieldState::Unavailable,
+            value: None,
+            reason: Some("missing-upstream-row".into()),
+            exchange_timestamp: None,
+            received_timestamp: None,
+            source: Some(SOURCE.into()),
+        },
+    };
+    let positive = |value: Option<f64>| value.filter(|v| v.is_finite() && *v > 0.0);
+    let size = |value: Option<f64>| value.filter(|v| v.is_finite() && *v >= 0.0);
+    let price = |value: Option<f64>| {
+        field(positive(value).map(|value| {
+            MarketStatsValue::Price(PriceValue {
+                amount: value.to_string(),
+                base_asset: market.symbol.clone(),
+                quote_asset: "USD".into(),
             })
-        }),
-        reason: value
-            .is_none()
-            .then_some("missing-or-invalid-open-interest".into()),
-        exchange_timestamp: value.map(|_| exchange_timestamp).flatten(),
-        received_timestamp: value.map(|_| wall),
-        source: Some(SOURCE.into()),
-    }
+        }))
+    };
+    let volume = row
+        .map(|row| (size(row.day_volume_base), size(row.day_volume_usd)))
+        .filter(|(base, quote)| base.is_some() || quote.is_some());
+    let funding = row
+        .and_then(|row| row.current_funding_rate)
+        .filter(|rate| rate.is_finite());
+    BTreeMap::from([
+        (
+            MarketStatsFieldName::Funding,
+            field(funding.map(|rate| {
+                MarketStatsValue::Funding(FundingValue::new(
+                    rate.to_string(),
+                    FundingRateUnit::Percent,
+                    FundingKind::CurrentUnclassified,
+                    Some(RATE_INTERVAL_MS),
+                    market
+                        .funding_interval_seconds
+                        .and_then(|seconds| seconds.checked_mul(1_000)),
+                    None,
+                    None,
+                ))
+            })),
+        ),
+        (
+            MarketStatsFieldName::LastSettledFunding,
+            unsupported("phoenix-settled-funding-not-published"),
+        ),
+        (
+            MarketStatsFieldName::MarkPrice,
+            price(row.and_then(|row| row.mark_price)),
+        ),
+        (
+            MarketStatsFieldName::IndexPrice,
+            price(row.and_then(|row| row.oracle_price)),
+        ),
+        (
+            MarketStatsFieldName::LastPrice,
+            unsupported("phoenix-last-price-not-published"),
+        ),
+        (
+            MarketStatsFieldName::Volume24h,
+            field(volume.map(|(base_volume, quote_volume)| {
+                MarketStatsValue::Volume24h(Volume24hValue {
+                    base_volume,
+                    quote_volume,
+                })
+            })),
+        ),
+        (
+            MarketStatsFieldName::OpenInterest,
+            field(size(row.and_then(|row| row.open_interest)).map(|coins| {
+                MarketStatsValue::OpenInterest(OpenInterestValue {
+                    open_interest_amount: Some(coins),
+                    open_interest_value: None,
+                })
+            })),
+        ),
+        (
+            MarketStatsFieldName::PriceChange24h,
+            field(
+                positive(row.and_then(|row| row.prev_day_mark_price)).map(|open| {
+                    MarketStatsValue::PriceChange24h(PriceChange24hValue {
+                        change_percent: None,
+                        high_price: None,
+                        low_price: None,
+                        open_price: Some(open),
+                        previous_close_price: None,
+                    })
+                }),
+            ),
+        ),
+    ])
 }
 fn unsupported(reason: &str) -> MarketStatsField {
     MarketStatsField {
@@ -1645,9 +1711,6 @@ mod tests {
         later(31).await;
         let covered = futures_util::future::join_all((0..20).map(|_| e.resolve("SOL"))).await;
         assert!(covered.iter().all(Result::is_ok));
-        assert_eq!(requests.load(Ordering::SeqCst), 3);
-        // Old open interest is not a new observation.
-        assert!(e.current_markets().await.is_err());
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         server.abort();
     }
@@ -1786,19 +1849,120 @@ mod tests {
 #[cfg(test)]
 mod stats_tests {
     use super::*;
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Mainnet answers of 2026-12-27, reduced to two markets. The second one
+    /// has no row of statistics.
+    #[tokio::test]
+    async fn statistics_are_in_coins_and_percent_per_hour() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        let market = |symbol: &str, decimals: i32, lots: &str| {
+            json!({"symbol":symbol,"assetId":0,"marketStatus":"active","tickSize":100,
+                "baseLotsDecimals":decimals,"makerFee":0.0,"takerFee":0.0,
+                "fundingIntervalSeconds":3600,
+                "statsSnapshot":{"openInterestBaseLots":lots}})
+        };
+        let markets = json!([market("BTC", 4, "5605400"), market("NEW", -1, "12")]);
+        let app = Router::new()
+            .route(
+                "/v1/view/exchange/markets",
+                get(move || async { Json(markets) }),
+            )
+            .route(
+                "/v1/markets/stats/latest",
+                get(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    async {
+                        Json(json!({"markets":[{
+                            "symbol":"BTC","timestamp_ms":"1798352033000","mark_price":49221.0,
+                            "oracle_price":49245.0,"prev_day_mark_price":48927.0,
+                            "open_interest":560.54,"day_volume_usd":5411601.64,
+                            "day_volume_base":109.8573,"current_funding_rate":0.000106272390511,
+                            "eight_hour_funding_rate":0.000850179124087,
+                            "annualized_funding_rate":0.930946140875
+                        }]}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let exchange = PhoenixExchange::with_urls(api, "ws://127.0.0.1:1").unwrap();
+        let params = || FetchMarketStatsParams {
+            params: json!({}),
+            open_interest_market_ids: Vec::new(),
+            include_bulk: true,
+        };
+        let snapshot = exchange.fetch_market_stats(params()).await.unwrap();
+        // A second reader shares the answer and its receipt.
+        let again = exchange.fetch_market_stats(params()).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(again.field_received_at, snapshot.field_received_at);
+
+        let rows = serde_json::to_value(&snapshot.rows).unwrap();
+        let btc = &rows[0]["fields"];
+        assert_eq!(rows[0]["exchangeMarketId"], "BTC");
+        assert_eq!(
+            btc["openInterest"]["value"],
+            json!({"openInterestAmount":560.54,"openInterestValue":null})
+        );
+        assert_eq!(btc["openInterest"]["exchangeTimestamp"], 1798352033000u64);
+        assert_eq!(btc["markPrice"]["value"]["amount"], "49221");
+        assert_eq!(btc["indexPrice"]["value"]["amount"], "49245");
+        assert_eq!(
+            btc["volume24h"]["value"],
+            json!({"baseVolume":109.8573,"quoteVolume":5411601.64})
+        );
+        assert_eq!(btc["priceChange24h"]["value"]["openPrice"], 48927.0);
+        assert_eq!(btc["priceChange24h"]["value"]["changePercent"], Value::Null);
+        let funding = &btc["funding"]["value"];
+        assert_eq!(funding["rate"], "0.000106272390511");
+        assert_eq!(funding["rateUnit"], "percent");
+        assert_eq!(funding["rateIntervalMs"], 3_600_000);
+        let year: f64 = funding["equivalents"]["annualizedPercent"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        // The exchange's own `annualized_funding_rate`.
+        assert!((year - 0.930946140875).abs() < 1e-6, "{year}");
+
+        for name in ["openInterest", "markPrice", "funding", "volume24h"] {
+            let field = &rows[1]["fields"][name];
+            assert_eq!(field["state"], "unavailable", "{name}");
+            assert_eq!(field["value"], Value::Null, "{name}");
+        }
+        server.abort();
+    }
 
     #[test]
-    fn snapshot_stats_exclude_unavailable_bulk_prices() {
-        let capabilities = stats_capabilities();
-        let MarketStatsCapabilities::Supported(capabilities) = capabilities else {
-            panic!("Phoenix stats must be supported");
+    fn catalog_open_interest_is_turned_from_lots_into_coins() {
+        let market = |decimals: i32, lots: Value| -> PhoenixMarket {
+            serde_json::from_value(json!({
+                "symbol":"X","assetId":0,"marketStatus":"active","tickSize":100,
+                "baseLotsDecimals":decimals,"makerFee":0.0,"takerFee":0.0,
+                "statsSnapshot":{"openInterestBaseLots":lots}
+            }))
+            .unwrap()
         };
-        assert_eq!(capabilities.upstream_mode, "sharedPolling");
-        assert!(capabilities.fields[&UnifiedMarketType::Perp]
-            .contains_key(&MarketStatsFieldName::OpenInterest));
-        assert!(capabilities
-            .limitations
-            .iter()
-            .any(|value| value.contains("mark-index")));
+        assert_eq!(market(4, "5605400".into()).open_interest(), Some(560.54));
+        assert_eq!(market(-1, "12".into()).open_interest(), Some(120.0));
+        assert_eq!(market(4, Value::Null).open_interest(), None);
+        assert_eq!(market(4, "-1".into()).open_interest(), None);
+    }
+
+    #[test]
+    fn a_confirmed_book_subscription_is_not_a_book() {
+        let confirmed = json!({"channel":"subscriptionStatus","status":"subscribed",
+            "subscription":{"channel":"orderbook","symbol":"SOL"},"clientId":"b32d9d7d"});
+        assert!(matches!(
+            parse_live_message(RealtimeChannel::OrderBook, &confirmed.to_string()),
+            Ok(None)
+        ));
+        let refused = json!({"channel":"error","code":400,
+            "error":"Invalid subscription request: unknown market symbol 'NOPE'"});
+        assert!(parse_live_message(RealtimeChannel::OrderBook, &refused.to_string()).is_err());
     }
 }

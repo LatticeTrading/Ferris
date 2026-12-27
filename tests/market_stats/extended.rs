@@ -256,11 +256,11 @@ async fn extended_capabilities_no_io_and_identity_scope_hourly_contract() {
     assert_eq!(btc["fields"]["volume24h"]["value"]["quoteVolume"], 375000.0);
     assert_eq!(
         btc["fields"]["openInterest"]["value"]["openInterestAmount"],
-        1500.4
+        750.2
     );
     assert_eq!(
         btc["fields"]["openInterest"]["value"]["openInterestValue"],
-        45012000.0
+        22506000.0
     );
     assert_eq!(btc["fields"]["lastSettledFunding"]["state"], "unsupported");
     let alias_row = row(&snapshot["markets"], &id("A/B-USD"));
@@ -463,7 +463,7 @@ async fn extended_http_ws_deltas_carry_numeric_members_and_retain_on_failure() {
     );
     assert_eq!(
         updated_row["fields"]["openInterest"]["value"]["openInterestValue"],
-        123.75
+        61.875
     );
     assert_eq!(
         selected.markets[&btc]["fields"]["volume24h"]["value"]["baseVolume"],

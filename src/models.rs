@@ -922,6 +922,9 @@ pub struct MarketStatsSupportedCapabilities {
     pub upstream_mode: String,
     pub poll_interval_ms: u64,
     pub stale_after_ms: u64,
+    /// Only the fields that differ from `stale_after_ms`.
+    #[serde(default)]
+    pub field_stale_after_ms: BTreeMap<MarketStatsFieldName, u64>,
     pub ws: MarketStatsWsCapability,
     pub funding_kinds: Vec<FundingKind>,
     pub rate_interval_ms: Option<u64>,

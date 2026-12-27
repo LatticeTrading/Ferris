@@ -72,14 +72,14 @@ fn lighter_patch_zero_funding_valid_and_invalid_price_clears() {
 }
 
 #[test]
-fn lighter_open_interest_doubles_notional_and_rejects_invalid_values() {
+fn lighter_open_interest_counts_one_side_and_rejects_invalid_values() {
     let receipt = Receipt {
         at: Instant::now(),
         wall: 42,
     };
     for (raw, expected) in [
-        (Value::from("118223213"), 236446426.0),
-        (Value::Float(123.25), 246.5),
+        (Value::from("118223213"), 118223213.0),
+        (Value::Float(123.25), 123.25),
         (Value::Int(0), 0.0),
     ] {
         let field = lighter_open_interest(&raw, receipt);
@@ -96,7 +96,6 @@ fn lighter_open_interest_doubles_notional_and_rejects_invalid_values() {
         Value::from("not-a-number"),
         Value::from("NaN"),
         Value::Float(f64::INFINITY),
-        Value::Float(f64::MAX),
     ] {
         let field = lighter_open_interest(&raw, receipt);
         assert_eq!(field.state, MarketStatsFieldState::Unavailable);

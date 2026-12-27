@@ -786,6 +786,7 @@ impl MarketStatsSource for PerplExchange {
             upstream_mode: "sharedPolling".into(),
             poll_interval_ms: 30_000,
             stale_after_ms: 90_000,
+            field_stale_after_ms: BTreeMap::new(),
             // `market-state@chain` is intentionally not wired into the
             // statistics coordinator yet. Do not advertise native WS stats.
             ws: MarketStatsWsCapability {

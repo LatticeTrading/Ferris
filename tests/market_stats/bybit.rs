@@ -192,7 +192,8 @@ fn linear_tickers() -> Vec<Value> {
         let mut row = ticker("BTC-ALT", "0", "1.2500", "1.2", "1.2400");
         row["volume24h"] = json!("10.5");
         row["turnover24h"] = json!("13.125");
-        row["openInterest"] = json!("1000.0");
+        row["openInterest"] = json!("2000.0");
+        row["singleOpenInterest"] = json!("1000.0");
         row
     };
     let mut btc = ticker(
@@ -205,7 +206,8 @@ fn linear_tickers() -> Vec<Value> {
     btc["fundingIntervalHour"] = json!("8");
     btc["volume24h"] = json!("1234.5");
     btc["turnover24h"] = json!("37000000.50");
-    btc["openInterest"] = json!("12345.678");
+    btc["openInterest"] = json!("24691.356");
+    btc["singleOpenInterest"] = json!("12345.678");
     let mut old = ticker("OLDUSDT", "0.01", "10", "10", "10");
     old["volume24h"] = json!("5");
     old["turnover24h"] = json!("50");
@@ -218,7 +220,8 @@ fn linear_tickers() -> Vec<Value> {
     mismatch["fundingIntervalHour"] = json!("1");
     mismatch["volume24h"] = json!("1");
     mismatch["turnover24h"] = json!("1");
-    mismatch["openInterest"] = json!("1");
+    // Without the single count the doubled one must not stand in for it.
+    mismatch["openInterest"] = json!("2");
     vec![alias, btc, old, pre, mismatch]
 }
 
@@ -227,7 +230,8 @@ fn inverse_tickers() -> Vec<Value> {
     // Inverse `volume24h` is the USD notional and `turnover24h` the base amount.
     btc["volume24h"] = json!("13713832");
     btc["turnover24h"] = json!("115.69");
-    btc["openInterest"] = json!("373504107");
+    btc["openInterest"] = json!("747008214");
+    btc["singleOpenInterest"] = json!("373504107");
     vec![btc]
 }
 
@@ -431,6 +435,9 @@ async fn bybit_linear_inverse_identity_volumes_and_open_interest_units() {
     let interest = &btc["fields"]["openInterest"]["value"];
     assert_eq!(number(&interest["openInterestAmount"]), 12345.678);
     assert_eq!(interest["openInterestValue"], Value::Null);
+    let doubled_only = &row(&rows, &id("linear", "MISMATCH"))["fields"]["openInterest"];
+    assert_eq!(doubled_only["state"], "unavailable");
+    assert_eq!(doubled_only["value"], Value::Null);
 
     // Inverse turnover is in base coins; volume24h is in the USD quote.
     let inverse = source.fetch_market_stats(params("inverse")).await.unwrap();
@@ -583,7 +590,7 @@ async fn bybit_http_ws_share_category_acquisition_and_revise_deltas() {
 
     // A revised bulk row produces a revisioned delta for both subscribers.
     let mut rows = linear_tickers();
-    rows[1]["openInterest"] = json!("500.5");
+    rows[1]["singleOpenInterest"] = json!("500.5");
     rows[1]["markPrice"] = json!("30500.000");
     mock.tickers("linear", "", rows);
     tokio::time::sleep(Duration::from_secs(31)).await;
