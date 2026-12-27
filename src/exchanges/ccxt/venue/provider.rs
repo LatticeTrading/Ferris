@@ -42,12 +42,24 @@ impl Provider {
         scope: CatalogScope,
         config: &ProviderConfig,
     ) -> Self {
-        let value = Some(config.for_scope(venue, scope));
+        Self::build(
+            venue,
+            Some(config.for_scope(venue, scope)),
+            &config.throttle,
+        )
+    }
+
+    /// Stock as it ships, to read what it declares. Not for requests.
+    pub(in crate::exchanges::ccxt) fn stock(venue: Venue) -> Self {
+        Self::build(venue, None, &ThrottleHandle::default())
+    }
+
+    fn build(venue: Venue, value: Option<ccxt::Value>, throttle: &ThrottleHandle) -> Self {
         // A core comes with a rate limiter of its own; use the shared one.
         macro_rules! throttled {
             ($exchange:ident, $core:expr) => {{
                 let mut core = $core;
-                core.exchange.internals.throttle = config.throttle.clone();
+                core.exchange.internals.throttle = throttle.clone();
                 Self::$exchange(ccxt::$exchange::from_core(core))
             }};
         }
@@ -134,23 +146,41 @@ impl Provider {
     }
 
     /// Product-specific restrictions must be checked after resolving the market
-    /// and normalizing aliases. KuCoin's top-level map includes spot-only keys.
+    /// and normalizing aliases.
     pub(in crate::exchanges::ccxt) fn has_market_timeframe(
         &self,
         market: &super::super::catalog::CatalogMarket,
         timeframe: &str,
     ) -> bool {
-        if let Self::Kucoin(exchange) = self {
-            if market.raw["contract"] == true {
-                return super::super::stream::params::field(
-                    &exchange.options,
-                    &["timeframes", "swap", timeframe],
-                )
-                .as_i64()
-                .is_some_and(|minutes| minutes > 0);
-            }
+        self.has_product_timeframe(market.raw["contract"] == true, timeframe)
+    }
+
+    /// Stock's top-level map holds what any product has. KuCoin's and Binance's
+    /// include keys for spot alone.
+    fn has_product_timeframe(&self, contract: bool, timeframe: &str) -> bool {
+        match self {
+            Self::Kucoin(exchange) if contract => super::super::stream::params::field(
+                &exchange.options,
+                &["timeframes", "swap", timeframe],
+            )
+            .as_i64()
+            .is_some_and(|minutes| minutes > 0),
+            // The futures and options APIs answer 1s with "Invalid interval".
+            Self::Binance(_) if contract && timeframe == "1s" => false,
+            _ => self.has_timeframe(timeframe),
         }
-        self.has_timeframe(timeframe)
+    }
+
+    /// Every candle interval of spot markets or of contracts, shortest first.
+    pub(in crate::exchanges::ccxt) fn timeframes(&self, contract: bool) -> Vec<String> {
+        let mut names: Vec<String> = dispatch!(self, exchange => exchange
+            .timeframes
+            .as_map()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default());
+        names.retain(|name| self.has_product_timeframe(contract, name));
+        names.sort_by_key(|name| self.timeframe_millis(name));
+        names
     }
 
     pub(in crate::exchanges::ccxt) fn timeframe_alias(&self, alias: &str) -> Option<String> {

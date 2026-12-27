@@ -79,6 +79,18 @@ pub(super) fn data_capabilities(venue: Venue) -> crate::models::ExchangeDataCapa
     capabilities
 }
 
+/// The candle intervals a request may name, by product.
+pub(super) fn timeframes(venue: Venue) -> crate::models::Timeframes {
+    use crate::models::UnifiedMarketType::{Option, Spot};
+    let provider = super::venue::Provider::stock(venue);
+    let option_candles = dispatch!(venue, exchange => exchange::rest::OPTION_CANDLES);
+    let products = statistics_profile(venue).products.iter().copied();
+    products
+        .filter(|product| option_candles || *product != Option)
+        .map(|product| (product, provider.timeframes(product != Spot)))
+        .collect()
+}
+
 /// How long to wait before each repeat of a snapshot refused for its rate.
 pub(super) fn rate_limit_pauses(venue: Venue) -> &'static [std::time::Duration] {
     dispatch!(venue, exchange => exchange::RATE_LIMIT_PAUSES)

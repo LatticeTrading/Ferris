@@ -1246,6 +1246,9 @@ fn capabilities() -> ExchangeDataCapabilities {
             ),
         },
     }
+    .with_timeframes(
+        [(UnifiedMarketType::Perp, TIMEFRAMES.map(String::from).to_vec())].into(),
+    )
 }
 fn stats_capabilities() -> MarketStatsCapabilities {
     use MarketStatsFieldName::*;
@@ -1338,11 +1341,9 @@ fn validate_params(value: &Value) -> Result<(), ExchangeError> {
     }
     Ok(())
 }
+const TIMEFRAMES: [&str; 9] = ["1s", "5s", "1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 fn validate_timeframe(value: &str) -> Result<(), ExchangeError> {
-    if matches!(
-        value,
-        "1s" | "5s" | "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d"
-    ) {
+    if TIMEFRAMES.contains(&value) {
         Ok(())
     } else {
         Err(ExchangeError::UnsupportedFeature(format!(

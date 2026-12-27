@@ -287,6 +287,7 @@ impl MarketDataExchange for VariationalExchange {
                 ),
             },
         }
+        .with_timeframes(Default::default())
     }
 
     fn market_stats_source(&self) -> Option<&dyn MarketStatsSource> {
