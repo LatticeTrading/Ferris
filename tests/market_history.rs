@@ -1022,7 +1022,6 @@ async fn an_exchange_that_publishes_none_is_sampled_at_its_settlements() {
     // It does not say how often they settle: what nobody can tell has to wait.
     let refusal = (StatusCode::SERVICE_UNAVAILABLE, json!({}));
     *h.mock.refusal.lock().unwrap() = Some(refusal);
-    tokio::time::sleep(Duration::from_millis(50)).await;
     let job = Settlements::start(&h.history).await;
     for _ in 0..200 {
         if looked_until(&recorder).await > since {
@@ -1033,7 +1032,9 @@ async fn an_exchange_that_publishes_none_is_sampled_at_its_settlements() {
     job.stop().await;
     assert_eq!(looked_until(&recorder).await, said + HOUR);
 
-    *h.mock.refusal.lock().unwrap() = None;
+    // The adapter waits 30 seconds after a refusal, a new one doesn't.
+    h.stop().await;
+    let h = Harness::start_on(recorder.clone(), |exchange| exchange != "variational").await;
     let job = Settlements::start(&h.history).await;
     for _ in 0..200 {
         if looked_until(&recorder).await >= last {
