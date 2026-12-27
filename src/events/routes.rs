@@ -212,9 +212,11 @@ async fn get_events(
         return Err(EventsError::Empty);
     }
     let (events, total) = choose(board.events(), &asked, asset.as_ref(), now);
-    let market = *inner.odds.lock();
+    let markets = inner.odds.lock();
     let events = events.into_iter().map(|event| EventReply {
-        odds: market.and_then(|market| market.of(&event.record, now)),
+        odds: markets
+            .iter()
+            .find_map(|market| market.of(&event.record, now)),
         event,
     });
     let body = EventsReply {

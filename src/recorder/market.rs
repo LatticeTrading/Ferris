@@ -141,7 +141,7 @@ pub(super) fn is_main_dollar(asset: &str) -> bool {
     DOLLARS.contains(&asset)
 }
 
-pub(super) fn is_dollar(asset: &str) -> bool {
+pub(crate) fn is_dollar(asset: &str) -> bool {
     is_main_dollar(asset) || OTHER_DOLLARS.contains(&asset)
 }
 

@@ -19,7 +19,7 @@ use std::{
 };
 
 use parking_lot::Mutex;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use tokio::{
     sync::{broadcast, watch},
@@ -65,6 +65,27 @@ impl fmt::Debug for Address {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, out)
     }
+}
+
+impl Serialize for Address {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Address {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// What a taker did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Buy,
+    Sell,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -116,9 +137,26 @@ impl Trade {
         }
     }
 
+    pub fn taker_side(&self) -> Side {
+        if self.buyer_is_taker {
+            Side::Buy
+        } else {
+            Side::Sell
+        }
+    }
+
     /// Dollars.
     pub fn notional(&self) -> f64 {
         self.price * self.size
+    }
+}
+
+/// Whether a market is of the exchanges whose trades are read: not spot (`@107`,
+/// `PURR/USDC`), and of the builders' only one.
+pub(super) fn is_followed(coin: &str) -> bool {
+    match coin.contains(':') {
+        true => coin.starts_with(BUILDER),
+        false => !coin.starts_with('@') && !coin.contains('/'),
     }
 }
 
@@ -284,8 +322,7 @@ impl Reading {
             // A delisted one has neither orders nor open interest.
             let is_live =
                 context.mid_price().is_some() || context.open_interest().is_some_and(|it| it > 0.0);
-            let is_followed = !coin.contains(':') || coin.starts_with(BUILDER);
-            if is_live && is_followed && !self.coins.contains(coin) {
+            if is_live && is_followed(coin) && !self.coins.contains(coin) {
                 let coin: Arc<str> = coin.into();
                 self.coins.insert(coin.clone());
                 self.wanted.push_back(coin);

@@ -17,6 +17,8 @@ use crate::hyperliquid::{
 
 /// Costs about 14 of the address's 1,200 weight a minute.
 pub(super) const EVERY: Duration = Duration::from_secs(120);
+/// As Hyperliquid names it. It may have markets on other central banks too.
+const FED: &str = "Federal Open Market Committee";
 /// Older odds are none.
 const MAX_AGE: u64 = 10 * 60_000;
 
@@ -39,14 +41,15 @@ pub(super) struct Market {
 }
 
 impl Market {
-    /// `None` for a market without a price on each result.
+    /// `None` for one that is not on the Fed, or has no price on each result.
     fn new(question: &Question, fetched_at: u64) -> Option<Self> {
         let [increase, hold, decrease] = &question.outcomes[..] else {
             return None;
         };
         let mids = [increase.mid?, hold.mid?, decrease.mid?];
         let sum: f64 = mids.iter().sum();
-        if question.kind != Kind::Decision || sum <= 0.0 {
+        let is_feds = question.institution.as_deref() == Some(FED);
+        if question.kind != Kind::Decision || !is_feds || sum <= 0.0 {
             return None;
         }
         let [increase, hold, decrease] = mids.map(|mid| mid / sum);
@@ -62,8 +65,7 @@ impl Market {
         })
     }
 
-    /// For the event they are about. Another central bank's decision has
-    /// another time.
+    /// For the event they are about.
     pub fn of(&self, record: &Record, now: u64) -> Option<Odds> {
         let is_it = record.topic.as_deref() == Some("decision") && record.at == Some(self.at);
         let is_recent = now.saturating_sub(self.odds.fetched_at) <= MAX_AGE;
@@ -71,13 +73,13 @@ impl Market {
     }
 }
 
-/// The market of the next decision, if there is one. It is read as if a viewer
-/// asked: viewers of `/v1/outcomes` share the answer, and would share a refusal.
-pub(super) async fn read(outcomes: &OutcomesService) -> Result<Option<Market>, InfoError> {
+/// The markets on the Fed's decisions. They are read as if a viewer asked:
+/// viewers of `/v1/outcomes` share the answer, and would share a refusal.
+pub(super) async fn read(outcomes: &OutcomesService) -> Result<Vec<Market>, InfoError> {
     let markets = outcomes.markets().await?;
     let questions = markets.data.list.iter();
     let priced = questions.filter_map(|question| Market::new(question, markets.fetched_at));
-    Ok(priced.min_by_key(|market| market.at))
+    Ok(priced.collect())
 }
 
 #[cfg(test)]
@@ -105,6 +107,7 @@ mod tests {
             id: "q816".into(),
             group: Group::Rates,
             kind: Kind::Decision,
+            institution: Some(FED.into()),
             title: "x".into(),
             asset: None,
             perp: None,
@@ -145,6 +148,12 @@ mod tests {
         assert_eq!(Market::new(&question([Some(0.0); 3]), NOW), None);
         let other = Question {
             kind: Kind::Bucket,
+            ..question([Some(0.3); 3])
+        };
+        assert_eq!(Market::new(&other, NOW), None);
+        // The European Central Bank's, which may come first.
+        let other = Question {
+            institution: Some("Governing Council".into()),
             ..question([Some(0.3); 3])
         };
         assert_eq!(Market::new(&other, NOW), None);

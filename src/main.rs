@@ -6,14 +6,18 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
+    breadth::Breadth,
     census::{
         self,
         hyperliquid::HyperliquidWallets,
         jupiter::{Jupiter, JupiterConfig},
         trades::Trades,
+        twaps::{self, Twaps},
         Census, CensusConfig,
     },
     config::Config,
+    correlations,
+    daily_closes::DailyCloses,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
     ethos::{self, EthosService},
@@ -38,8 +42,10 @@ use ferris_market_data_backend::{
     impact, liquidation_history,
     market_history::{self, MarketHistory, Settlements},
     mempool_space::{self, MempoolSpaceService},
+    options::{self, OptionsConfig, OptionsService},
     realtime::RealtimeService,
     recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    sectors,
     series::{self, SeriesConfig, SeriesService},
     sources, us_close,
     web::{self, AppState},
@@ -129,6 +135,8 @@ async fn main() -> anyhow::Result<()> {
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
+    let closes = DailyCloses::start(&recorder, &registry, sources::is_off);
+    let breadth = Breadth::start(&registry, &closes);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let market_history = MarketHistory::new(
         &config,
@@ -149,6 +157,8 @@ async fn main() -> anyhow::Result<()> {
         HyperliquidStats::from_env().context("failed to start Hyperliquid statistics client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
+    let options = OptionsService::new(OptionsConfig::from_env(&config))
+        .context("failed to start the options")?;
     let series = SeriesService::new(series::Deps {
         config: SeriesConfig::from_env()?,
         defillama: defillama.clone(),
@@ -178,7 +188,7 @@ async fn main() -> anyhow::Result<()> {
         &config.hyperliquid_base_url,
         hyperliquid::budget().clone(),
         ccxt.hyperliquid_contexts().clone(),
-        trades,
+        trades.clone(),
         hyperliquid_stats.clone(),
     )
     .context("failed to prepare Hyperliquid's census")?;
@@ -188,6 +198,14 @@ async fn main() -> anyhow::Result<()> {
         hyperliquid::budget().clone(),
     )
     .await;
+    let twaps = Twaps::start(
+        &census,
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+    )
+    .context("failed to start watching TWAPs")?;
     let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
     apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
         .context("failed to start reading Hyperliquid's apps")?;
@@ -215,6 +233,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/capabilities", get(web::capabilities))
         .route("/v1/ws", get(web::trades_stream_ws))
         .with_state(state.clone())
+        .merge(correlations::router(registry.clone(), closes.clone()))
+        .merge(sectors::router(registry.clone()))
         .merge(impact::router(registry.clone()))
         .merge(market_history::router(market_history))
         .merge(defillama::router(defillama))
@@ -230,9 +250,11 @@ async fn main() -> anyhow::Result<()> {
         ))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(options::router(options))
         .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
         .merge(census::router(census.clone()))
+        .merge(twaps::router(twaps))
         .merge(events::router(events.clone()))
         .merge(exchange_status::router(exchange_status.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
@@ -285,6 +307,8 @@ async fn main() -> anyhow::Result<()> {
     state.shutdown_websockets().await;
     census.stop().await;
     past.stop().await;
+    breadth.stop().await;
+    closes.stop().await;
     settlements.stop().await;
     rounds.stop().await;
     exchange_status.stop();

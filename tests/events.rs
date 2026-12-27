@@ -106,7 +106,21 @@ impl Offices {
         offices.asked.lock().unwrap().push(uri.path().to_string());
         // One year stands for all of them.
         if uri.path().starts_with("/schedule/20") {
-            return include_str!("fixtures/events/bls_2025.htm").into_response();
+            let ahead =
+                |date, name| format!("<tr><td>{date}</td><td>08:30 AM</td><td>{name}</td></tr>");
+            let page = include_str!("fixtures/events/bls_2025.htm");
+            let rows = [
+                ahead(
+                    "Tuesday, January 13, 2099",
+                    "Consumer Price Index for December 2098",
+                ),
+                ahead(
+                    "Friday, February 06, 2099",
+                    "Employment Situation for January 2099",
+                ),
+                "</tbody>".into(),
+            ];
+            return page.replace("</tbody>", &rows.concat()).into_response();
         }
         match offices.pages.lock().unwrap().get(uri.path()) {
             Some(page) => page.clone().into_response(),
@@ -299,6 +313,22 @@ async fn half_a_page_changes_nothing() {
         offices.page(page).replace("26-27", "late in the month"),
     );
     assert!(matches!(fed.read().await, Err(SourceError::Data(_))));
+}
+
+/// The pages by year have dates ahead too, and are read only once.
+#[tokio::test]
+async fn a_release_that_is_called_off_goes_from_the_list() {
+    let offices = Offices::start().await;
+    let calendar = bls::Calendar::new(&offices.base).unwrap();
+    let has = |records: &[Record], id: &str| records.iter().any(|record| record.id == id);
+    let first = calendar.read().await.unwrap();
+    // On the page of the year alone, and on both.
+    assert!(!has(&first, "bls:jobs:2099-01"));
+    assert!(has(&first, "bls:cpi:2098-12") && has(&first, "bls:cpi:2025-09"));
+    let called_off = offices.page(CPI).replace("December 2098", "November 2098");
+    offices.set(CPI, called_off.replace("Jan. 13, 2099", "Dec. 10, 2098"));
+    let next = calendar.read().await.unwrap();
+    assert!(!has(&next, "bls:cpi:2098-12") && has(&next, "bls:cpi:2025-09"));
 }
 
 #[tokio::test]
