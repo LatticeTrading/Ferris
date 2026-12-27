@@ -2187,14 +2187,15 @@ What every perpetual of an exchange paid, read from the table the job `funding` 
 
 - One row for each perpetual the recorder saw in the last 24 hours. A market without a settlement yet has `null` in every column.
 - `paid…Percent` is the sum of the settled rates of the 7, 30 and 90 days up to the last settlement, in percent of the position. It is `null` when the market has less than the window, when settlements are missing in it, and when the last one is overdue.
+- A dividend, which Binance settles a second after the regular rate of its stock perpetuals, counts as paid here and in the grid, and not as a settlement of its own: `lastRatePercent`, `intervalMs` and `percentile90d` are those of the last regular one.
 - `percentile90d` is the share of the last 90 days' settlements at or below the last one, each restated per year first, because intervals change. `null` with less than 14 days.
 - `by` is `venue` where the exchange publishes what was settled. Hyperliquid and Lighter settle every hour and are asked once a day: the hours since then are the rate the recorder saw just before each full hour, until the exchange's own take their place. `by` is `recorder` for Bitfinex, Nado, Variational and TxFlow, whose settlements are all such rates.
 - `note` says what is left out, or is `null`: Variational's swaps pay by a calendar, and their rows are `null`.
-- `since` is the oldest settlement held of any market: for `recorder`, the first one after recording began. `complete` is false until every market's 90 days have been fetched. `fetchedAt` is when the exchange, or the recorder, was last read. `stale` is true when every market's last settlement is overdue.
+- `since` is the oldest settlement held of any market: for `recorder`, the first one after recording began. `complete` is false until every market's 90 days have been fetched; one that failed five times in a row is tried again a day later. `fetchedAt` is when the exchange, or the recorder, was last read. `stale` is true when every market's last settlement is overdue.
 
 #### `GET /v1/funding-grid/{exchange}`
 
-The mean settled rate of every perpetual per day or per 8 hours, in percent a year. Kept for 5 minutes; no exchange is asked.
+What every perpetual paid per day or per 8 hours, in percent a year: the sum of the settled rates over the sum of the times they were for, so an hour's settlement weighs an eighth of one for eight hours. Kept for 5 minutes; no exchange is asked.
 
 | Parameter | Meaning |
 |---|---|

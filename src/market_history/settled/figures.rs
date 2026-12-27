@@ -3,7 +3,7 @@
 use super::{interval_of, KEPT, SAME};
 use crate::{
     market_history::{funding::YEAR, tidy},
-    recorder::{DAY, HOUR},
+    recorder::{DAY, HOUR, MINUTE},
 };
 
 pub(super) const WINDOWS: [i64; 3] = [7 * DAY, 30 * DAY, 90 * DAY];
@@ -21,8 +21,17 @@ pub(super) struct Settled {
     pub is_sampled: bool,
 }
 
-/// Since the settlement before, ms.
+/// Whether a row is paid on top of the one before and for no time of its own:
+/// Binance settles a stock's dividend a second after the regular rate.
+fn is_extra(rows: &[Settled], place: usize) -> bool {
+    place > 0 && rows[place].time - rows[place - 1].time < MINUTE
+}
+
+/// Since the settlement before, ms. `None` for what is paid on top.
 fn interval(rows: &[Settled], place: usize) -> Option<i64> {
+    if is_extra(rows, place) {
+        return None;
+    }
     let before = place.checked_sub(1).map(|before| rows[before].time);
     let row = &rows[place];
     match before.and_then(|before| interval_of(before, row.time)) {
@@ -61,6 +70,7 @@ fn is_after_gap(rows: &[Settled], place: usize) -> bool {
 pub(super) struct Summary {
     pub first: i64,
     pub last: i64,
+    /// Of the last regular settlement, as the interval and the percentile.
     pub last_rate: f64,
     pub interval: Option<i64>,
     /// Percent, over each of [`WINDOWS`].
@@ -81,8 +91,9 @@ pub(super) fn summary(rows: &[Settled], now: i64) -> Option<Summary> {
         &rows[first.saturating_sub(1)..]
     };
     let since = usize::from(!inside(rows[0].time, KEPT) && rows.len() > 1);
-    let place = rows.len() - 1;
-    let every = interval(rows, place);
+    let regular = (0..rows.len()).rev().find(|place| !is_extra(rows, *place));
+    let regular = regular.unwrap_or(0);
+    let every = interval(rows, regular);
     let is_late = now - last.time > 2 * every.unwrap_or(DAY) + HOUR;
 
     let whole_from = (0..rows.len())
@@ -94,8 +105,9 @@ pub(super) fn summary(rows: &[Settled], now: i64) -> Option<Summary> {
         // The window begins within the time the first payment in it was for.
         let covers = first > whole_from || {
             // The first one's own is not known: it was for as long as the next.
-            let next = (first + 1 < rows.len()).then(|| interval(rows, first + 1));
-            let for_first = next.flatten().or(rows[first].interval).unwrap_or(HOUR);
+            let next = (first + 1..rows.len()).find(|place| !is_extra(rows, *place));
+            let next = next.and_then(|place| interval(rows, place));
+            let for_first = next.or(rows[first].interval).unwrap_or(HOUR);
             rows[first].time - for_first <= last.time - window + SAME
         };
         let is_known = first >= whole_from && covers && !is_late;
@@ -105,7 +117,7 @@ pub(super) fn summary(rows: &[Settled], now: i64) -> Option<Summary> {
     let percentile = every
         .filter(|_| !is_late && last.time - rows[since].time >= LEAST_FOR_PERCENTILE - SAME)
         .map(|every| {
-            let mark = tidy(a_year(last.rate, every));
+            let mark = tidy(a_year(rows[regular].rate, every));
             let rates = (since..rows.len())
                 .filter_map(|place| Some(tidy(a_year(rows[place].rate, interval(rows, place)?))));
             let (below, all) = rates.fold((0, 0), |(below, all), rate| {
@@ -116,7 +128,7 @@ pub(super) fn summary(rows: &[Settled], now: i64) -> Option<Summary> {
     Some(Summary {
         first: rows[since].time,
         last: last.time,
-        last_rate: last.rate,
+        last_rate: rows[regular].rate,
         interval: every,
         paid,
         percentile,
@@ -124,7 +136,8 @@ pub(super) fn summary(rows: &[Settled], now: i64) -> Option<Summary> {
     })
 }
 
-/// The mean rate a year of the settlements in each bucket, in percent.
+/// What was paid in each bucket for the time it was paid for, in percent a
+/// year. An hour's settlement weighs an eighth of one for eight hours.
 pub(super) fn means(
     rows: &[Settled],
     first_bucket: i64,
@@ -132,16 +145,26 @@ pub(super) fn means(
     count: usize,
 ) -> Vec<Option<f64>> {
     let mut sums = vec![(0.0, 0); count];
+    // Of the last regular row, if it counted.
+    let mut bucket = None;
     for (place, row) in rows.iter().enumerate() {
-        let bucket = (row.time - first_bucket).div_euclid(width);
-        let bucket = usize::try_from(bucket).ok().filter(|b| *b < count);
-        let (Some(bucket), Some(every)) = (bucket, interval(rows, place)) else {
-            continue;
+        let every = match is_extra(rows, place) {
+            true => 0,
+            false => {
+                let every = interval(rows, place);
+                let place = (row.time - first_bucket).div_euclid(width);
+                bucket = usize::try_from(place)
+                    .ok()
+                    .filter(|place| *place < count && every.is_some());
+                every.unwrap_or(0)
+            }
         };
-        sums[bucket].0 += a_year(row.rate, every);
-        sums[bucket].1 += 1;
+        if let Some(bucket) = bucket {
+            sums[bucket].0 += row.rate;
+            sums[bucket].1 += every;
+        }
     }
     sums.into_iter()
-        .map(|(sum, count)| (count > 0).then(|| sum / f64::from(count)))
+        .map(|(rate, time)| (time > 0).then(|| a_year(rate, time)))
         .collect()
 }
