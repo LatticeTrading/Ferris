@@ -6,7 +6,11 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
-    census::{self, Census, CensusConfig},
+    census::{
+        self,
+        lighter::{Lighter, LighterConfig},
+        Census, CensusConfig,
+    },
     config::Config,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
@@ -158,7 +162,15 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
-    let census = Census::start(census_config, Vec::new(), hyperliquid::budget().clone()).await;
+    let mut venues: Vec<Arc<dyn census::Venue>> = Vec::new();
+    if let Some(path) = &census_config.path {
+        let folder = path.parent().unwrap_or(std::path::Path::new("")).into();
+        let lighter = LighterConfig::from_env(&config, folder).and_then(Lighter::new);
+        venues.push(Arc::new(
+            lighter.context("failed to prepare Lighter's census")?,
+        ));
+    }
+    let census = Census::start(census_config, venues, hyperliquid::budget().clone()).await;
 
     let app = Router::new()
         .route("/healthz", get(web::health))

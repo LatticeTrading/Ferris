@@ -2074,8 +2074,18 @@ Who holds which positions on an exchange that lets anybody ask. Ferris reads the
 |---|---|
 | `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to `<file>.tmp` first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours are dropped. A file that cannot be read is logged, and the census starts empty. Only one process per IP address should do this. |
 | `CENSUS_READ=<file>` | Reads the file of another process on this machine whenever it changes, within 10 seconds, and asks nobody. `503 CENSUS_OFF` until it could be read once. |
+| `CENSUS_LIGHTER_DAYS` (default 90, 1 to 365) | Days of Lighter's trades to begin with. Asking for more days than were read reads all of them again. |
 
 Setting both stops the start. Dollar values are at the current mark, sizes in the base asset with shorts negative, shares fractions of one-sided open interest (`0.3` is 30%), and `null` is not known.
+
+**Lighter** (`lighterxyz`) covers nearly every position. Each trade there names both accounts and their positions before it, so the newest trade of an account in a market gives its position:
+
+- **The past** comes from the public daily files of trades on Amazon S3, newest first. 90 days find 96% of longs and 97% of shorts, 7 days 61% and 75%. Only eight columns are fetched, into one unnamed temporary file at a time in the state file's folder, at 10 MB a second at most. What was read is kept in the state, so a restart fetches only days with trades it missed.
+- **Now** comes from a socket with all trades, all markets' marks and open interest, and the positions of the 200 largest accounts. They are ranked every 10 minutes, and one gives its place up below rank 250. 200 is all Lighter allows an IP address, so nothing else may subscribe to an account there.
+- **Missed trades** show in the trade ids, which count up by one. REST fills gaps of up to 1,000 trades; the file of the day, there by about 07:04 UTC of the next, fills longer ones. Until then `readAt` stays at the beginning of the gap for every account not read since.
+- **Ranks 201 to 500** are read by REST once an hour, about 7 requests a minute with everything else the census asks there. Accounts beyond them have a size but no liquidation price, entry, leverage or address. A liquidation price of these ranks is up to an hour old, also where `readAt`, which speaks of the size, is newer.
+- `pnl30d` is that of the address, all its accounts together, for the 2,000 addresses with the largest account value, read once a day.
+- `liquidated` marks the account whose position a liquidation reduced or closed, not the one on the other side.
 
 #### `GET /v1/census`
 

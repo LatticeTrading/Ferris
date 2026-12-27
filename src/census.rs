@@ -24,6 +24,7 @@ use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
 use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
 
+pub mod lighter;
 mod routes;
 mod state;
 #[cfg(test)]
