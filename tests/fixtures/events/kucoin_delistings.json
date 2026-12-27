@@ -1,0 +1,49 @@
+{
+  "code": "200000",
+  "data": {
+    "totalNum": 8,
+    "items": [
+      {
+        "annId": 370439,
+        "annTitle": "KuCoin Futures Will Delist the FLEXUSDT Perpetual Contract and Related Services (2026-12-29)",
+        "annType": [
+          "latest-announcements",
+          "delistings",
+          "futures-announcements"
+        ],
+        "annDesc": "KuCoin Futures Will Delist the FLEXUSDT Perpetual Contract and Related Services (2026-12-29)",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-kucoin-futures-will-delist-the-flexusdt-perpetual-contract-and-related-services-2026-12-29?lang=en_US",
+        "cTime": 1798079940000
+      },
+      {
+        "annId": 365709,
+        "annTitle": "KuCoin Futures Will Delist the HEIUSDT and MOVRUSDT Perpetual Contracts and Related Services (2026-12-14)",
+        "annType": [
+          "latest-announcements",
+          "delistings",
+          "futures-announcements"
+        ],
+        "annDesc": "KuCoin Futures Will Delist the HEIUSDT and MOVRUSDT Perpetual Contracts and Related Services (2026-12-14)",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-kucoin-futures-will-delist-the-heiusdt-and-movrusdt-perpetual-contracts-and-related-services-2026-12-14?lang=en_US",
+        "cTime": 1796819640000
+      },
+      {
+        "annId": 363608,
+        "annTitle": "KuCoin Will Delist Multiple Tokens on 2026-12-07",
+        "annType": [
+          "latest-announcements",
+          "delistings"
+        ],
+        "annDesc": "In accordance with the Special Treatment Rules of KuCoin, the following projects will be delisted, and its associated token will be removed from the platform at 8:00 on December 7, 2026 (UTC). ",
+        "language": "en_US",
+        "annUrl": "https://www.kucoin.com/announcement/en-kucoin-will-delist-multiple-tokens-on-2026-12-07?lang=en_US",
+        "cTime": 1796295000000
+      }
+    ],
+    "currentPage": 1,
+    "pageSize": 50,
+    "totalPage": 1
+  }
+}

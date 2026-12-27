@@ -20,17 +20,17 @@
 //! the recorder is off.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tokio::{sync::watch, task::JoinHandle};
 
-use crate::proxy_cache::now_ms;
+use crate::{exchanges::budget::Ban, proxy_cache::now_ms};
 
 mod backup;
 mod block;
@@ -42,6 +42,7 @@ mod follower;
 mod live;
 mod log;
 mod market;
+mod oi_profile;
 pub mod past;
 pub mod read;
 pub mod rounds;
@@ -50,17 +51,21 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 mod totals;
+mod unusual;
 mod writer;
 
 pub(crate) use block::six_digits;
 pub use books::Book;
 pub use compared::{Compared, Depth};
 pub use figures::{ExchangeState, Figures, MarketFigures, DEPTH_MIN_OI_USD, WINDOWS};
+pub(crate) use market::is_dollar;
 pub use market::{Amount, Identity, Market, Sides, Unit};
+pub use oi_profile::{OiProfile, ProfileRow};
 pub use routes::router;
 pub(crate) use routes::RouteError;
-pub use store::{Store, StoreError};
+pub use store::{Keep, Store, StoreError};
 pub use totals::{Funding, Group, MarketTotals};
+pub use unusual::{Deviation, Measure, Unusual};
 
 use follower::Follower;
 use live::Live;
@@ -263,6 +268,8 @@ struct Inner {
     jobs: Option<BTreeSet<Job>>,
     running: Vec<Running>,
     timers: Vec<JoinHandle<()>>,
+    /// By exchange.
+    bans: Mutex<HashMap<String, Arc<Ban>>>,
 }
 
 #[derive(Clone)]
@@ -283,6 +290,7 @@ impl Recorder {
             jobs,
             running: Vec::new(),
             timers: Vec::new(),
+            bans: Mutex::default(),
         };
         let mut own_folder = None;
         if let Some(folder) = path {
@@ -374,6 +382,12 @@ impl Recorder {
                 writer: None,
             }),
         }
+    }
+
+    /// What every job that asks `exchange` waits for, and reports to.
+    pub(crate) fn ban(&self, exchange: &str) -> Arc<Ban> {
+        let mut bans = self.inner.bans.lock();
+        bans.entry(exchange.into()).or_default().clone()
     }
 
     fn recorded(&self) -> Result<&Recorded, StoreError> {
@@ -495,11 +509,14 @@ impl Recorder {
             .await
     }
 
-    /// Stores daily closes of one market, each with any time of its day in ms.
-    /// [`Recorder::closes`] reads them.
+    /// Stores daily closes of one market, each with any time of its day in ms,
+    /// and that the exchange was asked for the days from `asked.0` until
+    /// `asked.1`. Days asked before and these must leave no gap between them.
+    /// [`Recorder::closes`] reads both.
     pub async fn record_closes(
         &self,
         market_id: &str,
+        asked: (i64, i64),
         closes: Vec<(i64, f64)>,
     ) -> Result<(), StoreError> {
         let market = self.known(market_id)?.id;
@@ -511,6 +528,12 @@ impl Recorder {
                 for (day, close) in closes {
                     insert.execute((market, day_of(day), close))?;
                 }
+                db.prepare_cached(
+                    "INSERT INTO daily_close_asked (market, first, until) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (market) DO UPDATE
+                     SET first = min(first, excluded.first), until = max(until, excluded.until)",
+                )?
+                .execute((market, day_of(asked.0), day_of(asked.1)))?;
                 Ok(())
             })
             .await
@@ -525,6 +548,11 @@ impl Recorder {
             .await
             .map_err(|_| StoreError::Stopped)?;
         latest.clone().ok_or(StoreError::Stopped)
+    }
+
+    /// The same without waiting: `None` before the first round.
+    pub fn latest_figures(&self) -> Option<Arc<Figures>> {
+        self.recorded().ok()?.figures.borrow().clone()
     }
 
     fn known(&self, market_id: &str) -> Result<Arc<Market>, StoreError> {

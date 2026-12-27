@@ -134,6 +134,12 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     let mut setup = Setup::new();
     setup.defillama.base_url = upstream.base.clone();
     let harness = setup.start().await;
+    // Beside the overviews a search looks for, which are not here.
+    let asked = || {
+        let calls = upstream.calls().into_iter();
+        let calls = calls.filter(|path| path.starts_with("/protocol"));
+        calls.collect::<Vec<_>>()
+    };
 
     // There are thousands: only a search finds them, by name, slug and token.
     let listed = harness.ids("?limit=1000").await;
@@ -142,9 +148,14 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     let tvl = |ids: Vec<String>| -> Vec<String> {
         ids.into_iter().filter(|id| id.ends_with(".tvl")).collect()
     };
-    let aave = ["protocol.aave-v3.tvl", "protocol.aave-v2.tvl"];
+    // All of Aave first, then its products.
+    let aave = [
+        "protocol.aave.tvl",
+        "protocol.aave-v3.tvl",
+        "protocol.aave-v2.tvl",
+    ];
     assert_eq!(tvl(harness.ids("?search=aave").await), aave);
-    assert_eq!(tvl(harness.ids("?search=V3%20aave").await), aave[..1]);
+    assert_eq!(tvl(harness.ids("?search=V3%20aave").await), aave[1..2]);
     assert_eq!(
         tvl(harness.ids("?search=pump").await),
         ["protocol.pump.fun.tvl"]
@@ -152,7 +163,7 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     // One without a value has no such series.
     assert!(tvl(harness.ids("?search=perps").await).is_empty());
     assert_eq!(harness.ids("?search=aave&limit=1").await.len(), 1);
-    assert_eq!(upstream.calls(), ["/protocols"]);
+    assert_eq!(asked(), ["/protocols"]);
 
     let body = harness.body("/v1/series/Protocol.Aave.TVL").await;
     let own = harness.body("/v1/defillama/protocol/aave").await;
@@ -169,7 +180,7 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
     );
     assert_eq!(body["sourceUrl"], "https://defillama.com/protocol/aave");
     assert_eq!(body["parts"][0], json!({"name": "Ethereum", "value": 12e9}));
-    assert_eq!(upstream.calls(), ["/protocols", "/protocol/aave"]);
+    assert_eq!(asked(), ["/protocols", "/protocol/aave"]);
 
     for unknown in [
         "protocol.nobody.tvl",
@@ -183,7 +194,7 @@ async fn any_protocol_is_found_and_has_the_history_of_its_own_route() {
             (StatusCode::NOT_FOUND, &json!("SERIES_NOT_FOUND"))
         );
     }
-    assert_eq!(upstream.calls().len(), 2);
+    assert_eq!(asked().len(), 2);
 }
 
 #[tokio::test]
@@ -215,13 +226,64 @@ async fn a_question_that_makes_no_sense_is_refused() {
     assert_eq!(body["code"], "INVALID_EXCHANGE");
 }
 
-/// Three requests: the index, DefiLlama's list, and one protocol.
+fn mempool(path: &str) -> Option<String> {
+    let at = |ago: u64, seconds: u64| today() - ago * DAY + seconds;
+    let body = match path {
+        "/v1/mining/hashrate/all" => json!({
+            "hashrates": [{"timestamp": at(2, 0), "avgHashrate": 8e20},
+                          {"timestamp": at(1, 0), "avgHashrate": 9e20}],
+            "difficulty": [{"time": at(4, 7), "height": 1, "difficulty": 1e14, "adjustment": 0},
+                           {"time": at(1, 7), "height": 2, "difficulty": 2e14, "adjustment": 2}],
+        }),
+        "/v1/mining/blocks/fees/all" => json!([
+            {"avgHeight": 5, "timestamp": at(2, 900), "avgFees": 2_500_000, "USD": 9},
+        ]),
+        "/v1/mining/blocks/rewards/all" => json!([
+            {"avgHeight": 5, "timestamp": at(2, 900), "avgRewards": 315_000_000, "USD": 9},
+        ]),
+        _ => return None,
+    };
+    Some(body.to_string())
+}
+
 #[tokio::test]
-#[ignore = "calls alternative.me and DefiLlama"]
+async fn bitcoins_network_follows_btc_and_its_difficulty_has_every_day() {
+    let upstream = Upstream::start(mempool).await;
+    let mut setup = Setup::new();
+    setup.mempool_space.base_url = upstream.base.clone();
+    let harness = setup.start().await;
+    let listed = harness.ids("?asset=XBT&group=Bitcoin%20network").await;
+    let ids = ["hashrate", "difficulty", "block-reward", "block-fees"];
+    assert_eq!(listed, ids.map(|id| format!("asset.btc.{id}")));
+
+    let days = |id: &str| {
+        let path = format!("/v1/series/asset.btc.{id}");
+        let harness = &harness;
+        async move {
+            let body = harness.body(&path).await;
+            let days = points(&body).into_iter();
+            let ago = |ms: i64| today() as i64 / DAY as i64 - ms / 1000 / DAY as i64;
+            days.map(|(ms, value)| (ago(ms), value)).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(days("hashrate").await, [(2, 8e20), (1, 9e20)]);
+    let set = [(4, 1e14), (3, 1e14), (2, 1e14), (1, 2e14), (0, 2e14)];
+    assert_eq!(days("difficulty").await, set);
+    assert_eq!(upstream.calls().len(), 1);
+    // In coins, not satoshis.
+    assert_eq!(days("block-reward").await, [(2, 3.15)]);
+    assert_eq!(days("block-fees").await, [(2, 0.025)]);
+}
+
+/// Six requests: the index, DefiLlama's list and one protocol, three past
+/// figures of mempool.space.
+#[tokio::test]
+#[ignore = "calls alternative.me, DefiLlama and mempool.space"]
 async fn live_sources() {
     let mut setup = Setup::new();
     setup.defillama = Default::default();
     setup.fear_greed = Default::default();
+    setup.mempool_space = Default::default();
     let harness = setup.start().await;
     let body = harness.body("/v1/series/market.fear-greed").await;
     assert!(points(&body).len() > 3_000);
@@ -233,4 +295,10 @@ async fn live_sources() {
         own["tvlHistory"].as_array().unwrap().len()
     );
     assert!(points(&body).len() > 1_500);
+    for id in ["hashrate", "difficulty", "block-reward", "block-fees"] {
+        let body = harness.body(&format!("/v1/series/asset.btc.{id}")).await;
+        let history = points(&body);
+        println!("{id}: {} points, {:?}", history.len(), history.last());
+        assert!(history.len() > 6_000);
+    }
 }

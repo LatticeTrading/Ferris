@@ -21,8 +21,7 @@ use ferris_market_data_backend::{
         registry::ExchangeRegistry,
         variational::VariationalExchange,
     },
-    market_history::{self, MarketHistory},
-    market_stats::MarketStatsCoordinator,
+    market_history::{self, MarketHistory, Settlements},
     models::UnifiedMarketType,
     recorder::{
         Amount, Field, Fill, Identity, Recorder, RecorderConfig, Round, RoundRow, Sides, Unit, DAY,
@@ -110,16 +109,28 @@ async fn bybit_open_interest(State(mock): State<Mock>, Query(query): Asked) -> R
     Json(json!({"retCode": 0, "retMsg": "OK", "result": {"list": rows}})).into_response()
 }
 
+/// `NEW` is ten days old.
+fn listed(symbol: &str) -> i64 {
+    match symbol {
+        "NEWUSDT" => now().div_euclid(DAY) * DAY - 10 * DAY,
+        _ => LISTED,
+    }
+}
+
 async fn bybit_funding(State(mock): State<Mock>, Query(query): Asked) -> Response {
     if let Some(refused) = mock.note("funding", &query) {
         return refused;
     }
     const EVERY: i64 = 8 * HOUR;
+    let first = match query["symbol"].as_str() {
+        "NEWUSDT" => listed("NEWUSDT") + EVERY,
+        _ => LISTED + 5 * DAY,
+    };
     let (start, end) = (time(&query, "startTime"), time(&query, "endTime"));
     let newest = end.div_euclid(EVERY) * EVERY;
     let rows: Vec<_> = (0..time(&query, "limit"))
         .map(|back| newest - back * EVERY)
-        .filter(|at| *at >= start.max(LISTED + 5 * DAY))
+        .filter(|at| *at >= start.max(first))
         .map(|at| json!({"fundingRate": "-0.0001", "fundingRateTimestamp": at.to_string()}))
         .collect();
     Json(json!({"retCode": 0, "retMsg": "OK", "result": {"list": rows}})).into_response()
@@ -155,8 +166,8 @@ async fn bybit_markets(Query(query): Asked) -> Json<Value> {
     let market = |symbol: &str, kind: &str, delivery: &str| {
         json!({
             "symbol": symbol, "contractType": kind, "status": "Trading",
-            "baseCoin": "BTC", "quoteCoin": "USDT", "settleCoin": "USDT",
-            "launchTime": LISTED.to_string(), "deliveryTime": delivery, "deliveryFeeRate": "",
+            "baseCoin": symbol[..3], "quoteCoin": "USDT", "settleCoin": "USDT",
+            "launchTime": listed(symbol).to_string(), "deliveryTime": delivery, "deliveryFeeRate": "",
             "priceScale": "2", "fundingInterval": 480,
             "leverageFilter": {"minLeverage": "1", "maxLeverage": "100", "leverageStep": "0.01"},
             "priceFilter": {"minPrice": "0.1", "maxPrice": "1999999", "tickSize": "0.1"},
@@ -166,6 +177,7 @@ async fn bybit_markets(Query(query): Asked) -> Json<Value> {
     let list = match is_linear {
         true => vec![
             market("BTCUSDT", "LinearPerpetual", "0"),
+            market("NEWUSDT", "LinearPerpetual", "0"),
             market("BTCUSDT-25JUN27", "LinearFutures", "1813910400000"),
         ],
         false => Vec::new(),
@@ -231,22 +243,40 @@ async fn binance_open_interest(State(mock): State<Mock>, Query(query): Asked) ->
 }
 
 /// Settles every four hours.
-async fn variational() -> Json<Value> {
-    Json(json!({"listings": [{
-        "ticker": "BTC-PERP", "contract_type": "perpetual", "name": "Bitcoin",
-        "mark_price": "49315.56", "volume_24h": "1", "quotes": null,
+async fn variational(State(mock): State<Mock>) -> Response {
+    let refused = mock.note("variational", &HashMap::new());
+    refused.unwrap_or_else(|| {
+        Json(json!({"listings": [variational_swap(), {
+            "ticker": "BTC-PERP", "contract_type": "perpetual", "name": "Bitcoin",
+            "mark_price": "49315.56", "volume_24h": "1", "quotes": null,
+            "open_interest": {"long_open_interest": "1", "short_open_interest": "2"},
+            "funding": {
+                "interval_seconds": 14_400, "next_timestamp": now() / 1_000 + 3_600,
+                "last": {"annualized_rate": "0.1095", "interval_rate": "0.00005"}
+            }
+        }]}))
+        .into_response()
+    })
+}
+
+/// Pays at 17:00 New York time, and says so with an interval of a day.
+fn variational_swap() -> Value {
+    json!({
+        "ticker": "US500-SWAP", "contract_type": "swap", "name": "S&P 500",
+        "mark_price": "7000", "volume_24h": "1", "quotes": null,
         "open_interest": {"long_open_interest": "1", "short_open_interest": "2"},
         "funding": {
-            "interval_seconds": 14_400, "next_timestamp": now() / 1_000 + 3_600,
-            "last": {"annualized_rate": "0.1095", "interval_rate": "0.00005"}
+            "interval_seconds": 86_400, "next_timestamp": now() / 1_000 + 3_600,
+            "last": {"annualized_long_rate": "0.0365"}
         }
-    }]}))
+    })
 }
 
 struct Harness {
     mock: Mock,
     base: String,
     service: CcxtService,
+    history: MarketHistory,
 }
 
 impl Harness {
@@ -311,24 +341,17 @@ impl Harness {
         let adapter = VariationalExchange::with_base_url(format!("{url}/variational"));
         registry.register(Arc::new(adapter.unwrap()));
         let registry = Arc::new(registry);
-        let statistics = MarketStatsCoordinator::new(registry.clone());
-        let history = MarketHistory::new(
-            &config,
-            service.clone(),
-            registry,
-            statistics,
-            recorder,
-            is_off,
-        )
-        .unwrap();
+        let history =
+            MarketHistory::new(&config, service.clone(), registry, recorder, is_off).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = market_history::router(history);
+        let app = market_history::router(history.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         Self {
             mock,
             base,
             service,
+            history,
         }
     }
 
@@ -339,6 +362,11 @@ impl Harness {
             .query(query)
             .timeout(Duration::from_secs(20));
         let response = request.send().await.unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        let response = reqwest::get(format!("{}{path}", self.base)).await.unwrap();
         (response.status(), response.json().await.unwrap())
     }
 
@@ -644,9 +672,9 @@ impl Drop for Folder {
     }
 }
 
-/// A recorder that has just seen its first round: this market, with an open
-/// interest of 777.
-async fn recording(name: &str, exchange: &str, market_id: &str) -> (Recorder, Folder) {
+/// A recorder that has just seen its first round: these markets, each with an
+/// open interest of 777.
+async fn recording(name: &str, exchange: &str, market_ids: &[&str]) -> (Recorder, Folder) {
     let name = format!("ferris-market-history-{}-{name}", std::process::id());
     let folder = Folder(std::env::temp_dir().join(name));
     let _ = std::fs::remove_dir_all(&folder.0);
@@ -659,29 +687,32 @@ async fn recording(name: &str, exchange: &str, market_id: &str) -> (Recorder, Fo
     let round = Round {
         slot,
         exchange: exchange.into(),
-        rows: vec![RoundRow {
-            identity: Identity {
-                market_id: market_id.into(),
-                exchange: exchange.into(),
-                native_id: "BTCUSDT".into(),
-                symbol: "BTC/USDT".into(),
-                market_type: UnifiedMarketType::Perp,
-                base: "BTC".into(),
-                quote: "USDT".into(),
-                settle: Some("USDT".into()),
-                asset_class: None,
-            },
-            oi_sides: Sides::One,
-            open_interest: Some(Amount {
-                coins: Some(777.0),
-                dollars: None,
-                received_at: slot,
-            }),
-            mark: None,
-            index: None,
-            funding: None,
-            volume: None,
-        }],
+        rows: market_ids
+            .iter()
+            .map(|market_id| RoundRow {
+                identity: Identity {
+                    market_id: market_id.to_string(),
+                    exchange: exchange.into(),
+                    native_id: market_id.rsplit('"').nth(1).unwrap().into(),
+                    symbol: "BTC/USDT".into(),
+                    market_type: UnifiedMarketType::Perp,
+                    base: "BTC".into(),
+                    quote: "USDT".into(),
+                    settle: Some("USDT".into()),
+                    asset_class: None,
+                },
+                oi_sides: Sides::One,
+                open_interest: Some(Amount {
+                    coins: Some(777.0),
+                    dollars: None,
+                    received_at: slot,
+                }),
+                mark: None,
+                index: None,
+                funding: None,
+                volume: None,
+            })
+            .collect(),
     };
     recorder.record(round).await.unwrap();
     (recorder, folder)
@@ -692,7 +723,7 @@ async fn recording(name: &str, exchange: &str, market_id: &str) -> (Recorder, Fo
 #[tokio::test]
 async fn the_recorder_fills_only_what_the_exchange_lacks() {
     const BINANCE_BTC: &str = r#"["binance","perp",null,null,"BTCUSDT"]"#;
-    let (recorder, _folder) = recording("join", "binance", BINANCE_BTC).await;
+    let (recorder, _folder) = recording("join", "binance", &[BINANCE_BTC]).await;
     let today = now().div_euclid(DAY) * DAY;
     let (long_ago, lately) = (today - 40 * DAY, today - 5 * DAY);
     let fill = Fill {
@@ -709,7 +740,8 @@ async fn the_recorder_fills_only_what_the_exchange_lacks() {
     let more = [("interval", "1d"), ("limit", "60")];
     let body = h.history(BINANCE_BTC, "openInterest", &more).await;
     let points = body["points"].as_array().unwrap();
-    assert_eq!(points[0], json!([long_ago, 400, null]));
+    // How the day before ended.
+    assert_eq!(points[0], json!([long_ago - DAY, 400, null]));
     assert_eq!(*points.last().unwrap(), json!([today, 777, null]));
     let own = &points[1..points.len() - 1];
     assert!(own
@@ -721,46 +753,85 @@ async fn the_recorder_fills_only_what_the_exchange_lacks() {
     assert_eq!(
         body["segments"],
         json!([
-            {"from": long_ago, "until": long_ago + DAY, "by": "recorder"},
+            {"from": long_ago - DAY, "until": long_ago, "by": "recorder"},
             {"from": times[1], "until": today, "by": "venue"},
             {"from": today, "until": today + DAY, "by": "recorder"}
         ])
     );
     assert_eq!(
         (&body["availableFrom"], &body["older"]),
-        (&json!(long_ago), &Value::Null)
+        (&json!(long_ago - 5 * MINUTE), &Value::Null)
     );
     h.stop().await;
     recorder.stop().await;
 }
 
+const VARIATIONAL_BTC: &str = r#"["variational","perp",null,null,"BTC-PERP"]"#;
+const VARIATIONAL_SWAP: &str = r#"["variational","perp",null,null,"US500-SWAP"]"#;
+
+async fn write(recorder: &Recorder, sql: String) {
+    let store = recorder.store(true).unwrap();
+    let written = store.write(move |db| db.execute_batch(&sql));
+    written.await.unwrap();
+}
+
+/// Its interval was eight hours and is four now: the past keeps its own.
 #[tokio::test]
-async fn an_exchange_without_settled_rates_answers_what_was_recorded_at_them() {
-    const BTC: &str = r#"["variational","perp",null,null,"BTC-PERP"]"#;
-    const EVERY: i64 = 4 * HOUR;
-    let (recorder, _folder) = recording("sampled", "variational", BTC).await;
-    let settled = now().div_euclid(EVERY) * EVERY - 2 * EVERY;
-    let fill = Fill {
-        market_id: BTC.into(),
-        field: Field::Funding,
-        unit: None,
-        // Percent a year. Only what was seen in the last minutes counts.
-        points: vec![
-            (settled - EVERY - HOUR, 99.0),
-            (settled - 2 * MINUTE, 21.9),
-            (settled + MINUTE, 43.8),
-        ],
-    };
-    recorder.fill(fill).await.unwrap();
+async fn sampled_settlements_keep_the_interval_of_their_time() {
+    let ids = [VARIATIONAL_BTC, VARIATIONAL_SWAP];
+    let (recorder, _folder) = recording("sampled", "variational", &ids).await;
+    let h = Harness::start_on(recorder.clone(), |exchange| exchange != "bybit").await;
+    // Its tables.
+    Settlements::start(&h.history).await.stop().await;
+    let eight = now().div_euclid(DAY) * DAY - 8 * HOUR;
+    let rows = [(eight, 0.02, 8 * HOUR), (eight + 4 * HOUR, 0.01, 4 * HOUR)];
+    for (time, rate, interval) in rows {
+        let row = format!("INSERT INTO funding_settled VALUES (1, {time}, {rate}, {interval}, 1)");
+        write(&recorder, row).await;
+    }
+    h.stop().await;
+
     let h = Harness::start_on(recorder.clone(), |_| false).await;
-    let body = h.history(BTC, "funding", &[("limit", "10")]).await;
-    assert_eq!(body["points"], json!([[settled, 0.01, EVERY, 21.9]]));
+    let body = h.history(VARIATIONAL_BTC, "funding", &[]).await;
+    let points = [
+        json!([eight, 0.02, 8 * HOUR, 21.9]),
+        json!([eight + 4 * HOUR, 0.01, 4 * HOUR, 21.9]),
+    ];
+    assert_eq!(body["points"], json!(points));
     assert_eq!(body["segments"][0]["by"], "recorder");
+    assert_eq!(
+        (&body["older"], &body["availableFrom"], &body["stale"]),
+        (&Value::Null, &json!(eight), &json!(true)),
+        "nobody samples here"
+    );
     assert!(body["note"]
         .as_str()
         .unwrap()
         .starts_with("Variational publishes no settled rates"));
-    assert_eq!(body["older"], Value::Null);
+    let newest = h
+        .history(VARIATIONAL_BTC, "funding", &[("limit", "1")])
+        .await;
+    assert_eq!(newest["points"], json!(points[1..]));
+    let older = newest["older"].as_i64().unwrap().to_string();
+    let more = [("limit", "1"), ("until", older.as_str())];
+    let older = h.history(VARIATIONAL_BTC, "funding", &more).await;
+    assert_eq!(
+        (&older["points"], &older["older"]),
+        (&json!(points[..1]), &Value::Null)
+    );
+
+    let (status, body) = h
+        .ask(&[
+            ("exchange", "variational"),
+            ("marketId", VARIATIONAL_SWAP),
+            ("metric", "funding"),
+        ])
+        .await;
+    assert_eq!(
+        (status.as_u16(), &body["code"]),
+        (501, &json!("UNSUPPORTED_FEATURE"))
+    );
+    assert!(body["message"].as_str().unwrap().contains("17:00 New York"));
     h.stop().await;
     recorder.stop().await;
 }
@@ -785,5 +856,237 @@ async fn a_coin_margined_market_of_binance_is_found_and_has_no_open_interest_of_
         (status.as_u16(), &body["code"]),
         (503, &json!("RECORDER_OFF"))
     );
+    h.stop().await;
+}
+
+/// Rows of the table, by market.
+async fn stored(recorder: &Recorder) -> Vec<(u32, i64)> {
+    let store = recorder.store(true).unwrap();
+    store
+        .read(|db| {
+            db.prepare(
+                "SELECT market, COUNT(*) FROM funding_settled GROUP BY market ORDER BY market",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+        })
+        .await
+        .unwrap()
+}
+
+async fn filled(recorder: &Recorder) -> i64 {
+    let store = recorder.store(true).unwrap();
+    let count = store.read(|db| {
+        db.query_row("SELECT COUNT(*) FROM funding_fill WHERE done", [], |row| {
+            row.get(0)
+        })
+    });
+    count.await.unwrap()
+}
+
+#[tokio::test]
+async fn the_first_fill_brings_90_days_and_both_figures_read_only_the_table() {
+    const BYBIT_NEW: &str = r#"["bybit","perp","linear",null,"NEWUSDT"]"#;
+    let markets = [BYBIT_BTC, BYBIT_NEW];
+    let (recorder, _folder) = recording("settled", "bybit", &markets).await;
+    let h = Harness::start_on(recorder.clone(), |exchange| exchange != "bybit").await;
+    let job = Settlements::start(&h.history).await;
+    for _ in 0..200 {
+        if filled(&recorder).await == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let today = now().div_euclid(DAY) * DAY;
+    let last = now().div_euclid(8 * HOUR) * 8 * HOUR;
+    let calls = h.mock.count();
+    // 91 days in pages of 200 settlements, and of the new one a single page.
+    assert_eq!(calls, 3);
+    assert_eq!(stored(&recorder).await.len(), 2);
+    job.stop().await;
+
+    let (status, summary) = h.get("/v1/funding-summary/bybit").await;
+    assert_eq!(status, 200, "{summary}");
+    assert_eq!(
+        (&summary["by"], &summary["complete"], &summary["stale"]),
+        (&json!("venue"), &json!(true), &json!(false)),
+        "{summary}"
+    );
+    let row = |id: &str| {
+        let rows = summary["rows"].as_array().unwrap();
+        rows.iter().find(|row| row[0] == id).unwrap().clone()
+    };
+    let btc = row(BYBIT_BTC);
+    assert_eq!(
+        btc.as_array().unwrap()[2..],
+        [
+            json!(last),
+            json!(-0.01),
+            json!(8 * HOUR),
+            json!(-0.21),
+            json!(-0.9),
+            json!(-2.7),
+            json!(100.0)
+        ]
+    );
+    // Ten days: a week is known, and no more.
+    let new = row(BYBIT_NEW);
+    assert_eq!(new[1], today - 10 * DAY + 8 * HOUR);
+    assert_eq!(
+        new.as_array().unwrap()[5..],
+        [json!(-0.21), json!(null), json!(null), json!(null)]
+    );
+
+    let (status, grid) = h.get("/v1/funding-grid/bybit").await;
+    assert_eq!(status, 200, "{grid}");
+    let times: Vec<_> = (0..30).map(|day| today - (29 - day) * DAY).collect();
+    assert_eq!(grid["times"], json!(times));
+    let grids = grid["markets"].as_array().unwrap();
+    assert_eq!(grids.len(), 2, "one row a perpetual");
+    for market in grids {
+        let values = market["annualizedPercent"].as_array().unwrap();
+        assert_eq!(values.len(), 30);
+        let since = match market["marketId"] == BYBIT_NEW {
+            true => 19,
+            false => 0,
+        };
+        assert!(values[..since].iter().all(Value::is_null));
+        assert!(values[since + 1..]
+            .iter()
+            .all(|value| *value == json!(-10.95)));
+    }
+    let (_, grid) = h.get("/v1/funding-grid/bybit?bucket=8h&count=3").await;
+    assert_eq!(
+        grid["times"],
+        json!([last - 16 * HOUR, last - 8 * HOUR, last])
+    );
+    assert_eq!(h.mock.count(), calls, "neither asks the exchange");
+
+    // A restart goes on from there: nothing is due.
+    let job = Settlements::start(&h.history).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let is_due = now() - last >= 2 * MINUTE;
+    assert!(h.mock.count() == calls || !is_due);
+    job.stop().await;
+    h.stop().await;
+    recorder.stop().await;
+}
+
+/// How far settlements of Variational were looked for.
+async fn looked_until(recorder: &Recorder) -> i64 {
+    let store = recorder.store(true).unwrap();
+    let until = store.read(|db| {
+        let sql = "SELECT until FROM funding_sampled WHERE exchange = 'variational'";
+        db.query_row(sql, [], |row| row.get(0))
+    });
+    until.await.unwrap()
+}
+
+#[tokio::test]
+async fn an_exchange_that_publishes_none_is_sampled_at_its_settlements() {
+    const EVERY: i64 = 4 * HOUR;
+    let ids = [VARIATIONAL_BTC, VARIATIONAL_SWAP];
+    let (recorder, _folder) = recording("samples", "variational", &ids).await;
+    let last = (now() - 5 * MINUTE).div_euclid(EVERY) * EVERY;
+    let midnight = (now() - 5 * MINUTE).div_euclid(DAY) * DAY;
+    for market_id in ids {
+        let fill = Fill {
+            market_id: market_id.into(),
+            field: Field::Funding,
+            unit: None,
+            // Percent a year. The second is of an hour when nothing is settled.
+            points: vec![
+                (last - EVERY - MINUTE, 21.9),
+                (last - HOUR - MINUTE, 99.0),
+                (last - MINUTE, 43.8),
+                (midnight - 2 * MINUTE, 3.65),
+            ],
+        };
+        recorder.fill(fill).await.unwrap();
+    }
+    let h = Harness::start_on(recorder.clone(), |exchange| exchange != "variational").await;
+    // Its tables, since when to look, and what the exchange said until three
+    // hours before the last settlement.
+    Settlements::start(&h.history).await.stop().await;
+    let (since, said) = (last - EVERY - HOUR, last - 3 * HOUR);
+    write(
+        &recorder,
+        format!(
+            "DELETE FROM funding_settled; DELETE FROM funding_interval;
+             INSERT OR REPLACE INTO funding_sampled VALUES ('variational', {since});
+             INSERT INTO funding_interval VALUES (1, {since}, {said}, {EVERY})"
+        ),
+    )
+    .await;
+
+    // It does not say how often they settle: what nobody can tell has to wait.
+    let refusal = (StatusCode::SERVICE_UNAVAILABLE, json!({}));
+    *h.mock.refusal.lock().unwrap() = Some(refusal);
+    let job = Settlements::start(&h.history).await;
+    for _ in 0..200 {
+        if looked_until(&recorder).await > since {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    job.stop().await;
+    assert_eq!(looked_until(&recorder).await, said + HOUR);
+
+    // The adapter waits 30 seconds after a refusal, a new one doesn't.
+    h.stop().await;
+    let h = Harness::start_on(recorder.clone(), |exchange| exchange != "variational").await;
+    let job = Settlements::start(&h.history).await;
+    for _ in 0..200 {
+        if looked_until(&recorder).await >= last {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    job.stop().await;
+    let (_, body) = h.get("/v1/funding-summary/variational").await;
+    assert_eq!(
+        (&body["by"], &body["since"]),
+        (&json!("recorder"), &json!(last - EVERY))
+    );
+    assert!(body["note"].as_str().unwrap().contains("17:00 New York"));
+    let empty: [Value; 8] = Default::default();
+    let mut swap = vec![json!(VARIATIONAL_SWAP)];
+    swap.extend(empty);
+    let btc = json!([
+        VARIATIONAL_BTC,
+        last - EVERY,
+        last,
+        0.02,
+        EVERY,
+        null,
+        null,
+        null,
+        null
+    ]);
+    assert_eq!(body["rows"], json!([btc, swap]));
+    h.stop().await;
+    recorder.stop().await;
+}
+
+#[tokio::test]
+async fn the_figures_say_why_there_are_none() {
+    let h = Harness::start_with(RecorderConfig::default(), |exchange| exchange == "nado").await;
+    let cases = [
+        ("/v1/funding-summary/bybit", 503, "RECORDER_OFF"),
+        ("/v1/funding-grid/nado", 503, "SOURCE_OFF"),
+        ("/v1/funding-grid/mtgox", 422, "INVALID_EXCHANGE"),
+        ("/v1/funding-summary/bybit?days=7", 400, "VALIDATION_ERROR"),
+        ("/v1/funding-grid/bybit?bucket=4h", 400, "VALIDATION_ERROR"),
+        ("/v1/funding-grid/bybit?count=91", 400, "VALIDATION_ERROR"),
+        ("/v1/funding-grid/bybit?count=0", 400, "VALIDATION_ERROR"),
+    ];
+    for (path, status, code) in cases {
+        let (answered, body) = h.get(path).await;
+        assert_eq!(
+            (answered.as_u16(), &body["code"]),
+            (status, &json!(code)),
+            "{path}"
+        );
+    }
     h.stop().await;
 }

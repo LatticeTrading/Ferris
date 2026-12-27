@@ -36,6 +36,8 @@ type Answer = dyn Fn(&str) -> Option<String> + Send + Sync;
 pub struct Upstream {
     pub base: String,
     calls: Mutex<Vec<String>>,
+    /// The headers of the last request.
+    headers: Mutex<HeaderMap>,
     forced_status: AtomicU16,
     /// Nothing is answered while a test holds this for writing.
     pub gate: tokio::sync::RwLock<()>,
@@ -52,6 +54,7 @@ impl Upstream {
         let upstream = Arc::new(Self {
             base: format!("http://{}", listener.local_addr().unwrap()),
             calls: Mutex::default(),
+            headers: Mutex::default(),
             forced_status: AtomicU16::new(0),
             gate: Default::default(),
             answer: Box::new(answer),
@@ -66,13 +69,20 @@ impl Upstream {
         self.calls.lock().unwrap().clone()
     }
 
+    /// A header of the last request.
+    pub fn header(&self, name: &str) -> Option<String> {
+        let headers = self.headers.lock().unwrap();
+        Some(headers.get(name)?.to_str().unwrap().to_string())
+    }
+
     /// Answers everything with this status; 0 ends it. 429 asks for 7 seconds.
     pub fn fail_with(&self, status: u16) {
         self.forced_status.store(status, Ordering::SeqCst);
     }
 }
 
-async fn respond(State(upstream): State<Arc<Upstream>>, uri: Uri) -> Response {
+async fn respond(State(upstream): State<Arc<Upstream>>, uri: Uri, headers: HeaderMap) -> Response {
+    *upstream.headers.lock().unwrap() = headers;
     let asked = uri.path_and_query().unwrap().to_string();
     upstream.calls.lock().unwrap().push(asked.clone());
     let _open = upstream.gate.read().await;
@@ -97,7 +107,25 @@ pub struct Setup {
 
 impl Setup {
     pub fn new() -> Self {
-        let settings = ["COINGECKO_BASE_URL"].map(|name| (name.to_string(), NOWHERE.to_string()));
+        let settings = [
+            "CFTC_BASE_URL",
+            "COINBASE_BASE_URL",
+            "COINGECKO_BASE_URL",
+            "COINMETRICS_BASE_URL",
+            "ETHBEAT_BASE_URL",
+            "EXPLORE21_BASE_URL",
+            "FEDERALRESERVE_BASE_URL",
+            "FISCALDATA_BASE_URL",
+            "FRANKFURTER_BASE_URL",
+            "HACKER_NEWS_BASE_URL",
+            "NEWYORKFED_BASE_URL",
+            "SEC_BASE_URL",
+            "SEC_DATA_BASE_URL",
+            "TREASURY_BASE_URL",
+            "UPBIT_BASE_URL",
+            "WIKIMEDIA_BASE_URL",
+        ]
+        .map(|name| (name.to_string(), NOWHERE.to_string()));
         Self {
             config: SeriesConfig {
                 settings: HashMap::from(settings),
@@ -149,6 +177,13 @@ impl Setup {
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Harness { base, task }
     }
+}
+
+/// `setup` with the real sources that a setting names.
+pub async fn live(mut setup: Setup) -> Harness {
+    setup.config.settings.clear();
+    setup.config.request_timeout = Duration::from_secs(20);
+    setup.start().await
 }
 
 /// The routes of `/v1/series`, and DefiLlama's.

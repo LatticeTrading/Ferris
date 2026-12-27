@@ -1,0 +1,88 @@
+{
+  "data": [
+    {
+      "id": "eth_0xd51a44d3fae010294c616388b506acda1bfaae46",
+      "type": "pool",
+      "attributes": {
+        "address": "0xd51a44d3fae010294c616388b506acda1bfaae46",
+        "name": "USDT / WBTC / WETH",
+        "base_token_price_usd": "0.9986658566",
+        "quote_token_price_usd": "49720.7368277458",
+        "token_price_usd": "0.9986658566",
+        "reserve_in_usd": "7550110.3836",
+        "volume_usd": {
+          "h24": "2254961.31204757"
+        },
+        "pool_created_at": "2022-07-13T11:48:12Z"
+      },
+      "relationships": {
+        "quote_tokens": {
+          "data": [
+            {
+              "id": "eth_0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+              "type": "token"
+            },
+            {
+              "id": "eth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+              "type": "token"
+            }
+          ]
+        },
+        "base_token": {
+          "data": {
+            "id": "eth_0xdac17f958d2ee523a2206206994597c13d831ec7",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "curve",
+            "type": "dex"
+          }
+        }
+      }
+    },
+    {
+      "id": "eth_0xa43fe16908251ee70ef74718545e4fe6c5ccec9f",
+      "type": "pool",
+      "attributes": {
+        "address": "0xa43fe16908251ee70ef74718545e4fe6c5ccec9f",
+        "name": "PEPE / WETH",
+        "base_token_price_usd": "0.00000379023811",
+        "quote_token_price_usd": "1593.98",
+        "token_price_usd": "1593.98",
+        "reserve_in_usd": "23508624.0276",
+        "volume_usd": {
+          "h24": "642040.496318205"
+        },
+        "pool_created_at": "2023-04-14T17:21:11Z"
+      },
+      "relationships": {
+        "base_token": {
+          "data": {
+            "id": "eth_0x6982508145454ce325ddbe47a25d4ec3d2311933",
+            "type": "token"
+          }
+        },
+        "quote_token": {
+          "data": {
+            "id": "eth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+            "type": "token"
+          }
+        },
+        "dex": {
+          "data": {
+            "id": "uniswap_v2",
+            "type": "dex"
+          }
+        }
+      }
+    }
+  ]
+}

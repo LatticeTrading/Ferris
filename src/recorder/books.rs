@@ -16,11 +16,16 @@ use super::{
     figures::{Figures, MarketFigures, DEPTH_MIN_OI_USD},
     hour_of,
     market::{is_dollar, Market},
-    rounds::{is_refusal, next_round},
-    Job, Recorder, StoreError, HOUR, MINUTE,
+    rounds::next_round,
+    Job, Keep, Recorder, StoreError, HOUR, MINUTE,
 };
 use crate::{
-    exchanges::{registry::ExchangeRegistry, traits::ExchangeError, traits::MarketDataExchange},
+    exchanges::{
+        budget::{refusal, Ban},
+        registry::ExchangeRegistry,
+        traits::ExchangeError,
+        traits::MarketDataExchange,
+    },
     hyperliquid::budget::{budget, weight},
     impact,
     models::{CcxtOrderBook, FetchOhlcvParams},
@@ -112,6 +117,7 @@ impl Books {
                     continue;
                 };
                 let reader = Reader {
+                    ban: recorder.ban(id),
                     recorder: recorder.clone(),
                     exchange,
                     live: LIVE.contains(&id).then(|| realtime.clone()),
@@ -140,6 +146,7 @@ impl Books {
 
 struct Reader {
     recorder: Recorder,
+    ban: Arc<Ban>,
     exchange: Arc<dyn MarketDataExchange>,
     live: Option<RealtimeService>,
     levels: Option<usize>,
@@ -202,7 +209,7 @@ impl Reader {
             let Ok(figures) = self.recorder.figures().await else {
                 return;
             };
-            if slot < paused_until {
+            if slot < paused_until || self.ban.until().is_some() {
                 continue;
             }
             let minute = slot / MINUTE;
@@ -226,7 +233,10 @@ impl Reader {
                     Err(error) => {
                         let error = error.to_string();
                         let market = &row.market.identity.market_id;
-                        if is_refusal(&error) {
+                        if let Some(refused) = refusal(&error) {
+                            if refused.is_ban {
+                                self.ban.banned(refused.retry_after);
+                            }
                             tracing::warn!(
                                 exchange = id,
                                 error,
@@ -446,6 +456,15 @@ fn measure(
 }
 
 async fn compare_volumes(recorder: Recorder, registry: Arc<ExchangeRegistry>) {
+    if let Ok(store) = recorder.store(true) {
+        let daily = Keep::Daily {
+            column: "hour",
+            unit: HOUR,
+        };
+        if let Err(error) = store.keep("volume_timing", daily).await {
+            tracing::error!(%error, "comparisons of volumes stay out of the backups");
+        }
+    }
     tokio::time::sleep(COMPARE_AFTER).await;
     let mut compared = last_comparison(&recorder).await;
     loop {
@@ -459,7 +478,7 @@ async fn compare_volumes(recorder: Recorder, registry: Arc<ExchangeRegistry>) {
         let Ok(figures) = recorder.figures().await else {
             return;
         };
-        let volumes = volumes(&registry, &figures, now).await;
+        let volumes = volumes(&recorder, &registry, &figures, now).await;
         if volumes.len() < 2 {
             // Right after a first start there are no markets yet.
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -488,7 +507,12 @@ struct Volumes {
 }
 
 /// Of each exchange's main BTC market.
-async fn volumes(registry: &ExchangeRegistry, figures: &Figures, now: i64) -> Vec<Volumes> {
+async fn volumes(
+    recorder: &Recorder,
+    registry: &ExchangeRegistry,
+    figures: &Figures,
+    now: i64,
+) -> Vec<Volumes> {
     let mut volumes = Vec::new();
     let until = now.div_euclid(MINUTE) * MINUTE;
     let since = until - TIMING_MINUTES * MINUTE;
@@ -496,6 +520,10 @@ async fn volumes(registry: &ExchangeRegistry, figures: &Figures, now: i64) -> Ve
         let Some(exchange) = registry.get(id).filter(|_| !sources::is_off(id)) else {
             continue;
         };
+        let ban = recorder.ban(id);
+        if ban.until().is_some() {
+            continue;
+        }
         let Some(row) = main_market(&figures.markets, id, MAJORS[0]) else {
             continue;
         };
@@ -520,6 +548,9 @@ async fn volumes(registry: &ExchangeRegistry, figures: &Figures, now: i64) -> Ve
                 by_minute(traded, since)
             }
             Err(error) => {
+                if let Some(refused) = refusal(&error.to_string()).filter(|r| r.is_ban) {
+                    ban.banned(refused.retry_after);
+                }
                 tracing::warn!(exchange = id, %error, "no candles to compare volumes by");
                 None
             }

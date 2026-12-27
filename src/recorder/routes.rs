@@ -1,6 +1,7 @@
-//! `GET /v1/recorder`, `GET /v1/recorder/markets`,
-//! `GET /v1/market-totals` and `GET /v1/exchanges`, answered from what the
-//! last round left in memory.
+//! `GET /v1/recorder`, `GET /v1/recorder/markets`, `GET /v1/recorder/unusual`,
+//! `GET /v1/market-totals` and `GET /v1/exchanges`, answered from what the last
+//! round left in memory. The other route of the recorder is in
+//! [`super::oi_profile`].
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -21,17 +22,21 @@ use super::{
     block::six_digits,
     compared::MAJORS,
     figures::{MarketFigures, WINDOWS},
+    oi_profile::{get_profile, Profiles},
     read::Total,
+    unusual::{LISTED_FROM, NEEDED_HOURS},
     Funding, Group, Recorder, StoreError, MINUTE,
 };
 use crate::{
+    errors::ApiError,
+    exchanges::traits::ExchangeError,
     models::UnifiedMarketType,
     proxy_cache::{self, now_ms},
 };
 
-const SOURCE: &str = "ferris";
+pub(super) const SOURCE: &str = "ferris";
 const STALE_AFTER: i64 = 3 * MINUTE;
-/// Both are worked out once a minute.
+/// All are worked out once a minute.
 const CLIENT_CACHE_CONTROL: &str = "public, max-age=30";
 
 const COLUMNS: [&str; 21] = [
@@ -64,6 +69,17 @@ pub(crate) enum RouteError {
     Validation(String),
     #[error("Exchange '{0}' is not supported")]
     InvalidExchange(String),
+    #[error("{0}")]
+    BadSymbol(String),
+    /// Neither the exchange nor the recorder will ever have it.
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0} was never recorded")]
+    NotRecorded(String),
+    #[error("{0} is switched off on this server")]
+    SourceOff(String),
+    #[error(transparent)]
+    Exchange(#[from] ExchangeError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -71,8 +87,13 @@ pub(crate) enum RouteError {
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
+            Self::Exchange(error) => return ApiError::Exchange(error.clone()).into_response(),
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             Self::InvalidExchange(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EXCHANGE"),
+            Self::BadSymbol(_) => (StatusCode::BAD_REQUEST, "BAD_SYMBOL"),
+            Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE"),
+            Self::NotRecorded(_) => (StatusCode::NOT_FOUND, "NOT_RECORDED"),
+            Self::SourceOff(_) => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::Store(StoreError::Off | StoreError::Stopped) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "RECORDER_OFF")
             }
@@ -83,8 +104,9 @@ impl IntoResponse for RouteError {
     }
 }
 
-struct Routes {
-    recorder: Recorder,
+pub(super) struct Routes {
+    pub(super) recorder: Recorder,
+    pub(super) profiles: Profiles,
     /// Ids of the exchanges Ferris serves.
     exchanges: BTreeSet<String>,
 }
@@ -93,7 +115,7 @@ pub(super) fn is_stale(recorded_at: Option<i64>, now: i64) -> bool {
     recorded_at.is_none_or(|at| now - at >= STALE_AFTER)
 }
 
-fn cached(body: impl Serialize, stale: bool) -> Response {
+pub(super) fn cached(body: impl Serialize, stale: bool) -> Response {
     let mut response = Json(body).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -261,6 +283,73 @@ async fn get_markets(
             columns: COLUMNS,
             rows,
         },
+        stale,
+    ))
+}
+
+const UNUSUAL_LIMIT: usize = 200;
+const MAX_UNUSUAL_LIMIT: usize = 500;
+const MAX_TIMES: f64 = 100.0;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnusualQuery {
+    min_times: Option<f64>,
+    limit: Option<usize>,
+}
+
+async fn get_unusual(
+    State(routes): State<Arc<Routes>>,
+    query: Result<Query<UnusualQuery>, QueryRejection>,
+) -> Result<Response, RouteError> {
+    let figures = routes.recorder.figures().await?;
+    let Query(query) = query.map_err(|error| RouteError::Validation(error.body_text()))?;
+    let min_times = query.min_times.unwrap_or(LISTED_FROM);
+    if !(LISTED_FROM..=MAX_TIMES).contains(&min_times) {
+        return Err(RouteError::Validation(format!(
+            "`minTimes` must be {LISTED_FROM} to {MAX_TIMES}"
+        )));
+    }
+    let limit = query.limit.unwrap_or(UNUSUAL_LIMIT);
+    if !(1..=MAX_UNUSUAL_LIMIT).contains(&limit) {
+        return Err(RouteError::Validation(format!(
+            "`limit` must be 1 to {MAX_UNUSUAL_LIMIT}"
+        )));
+    }
+    let unusual = &figures.unusual;
+    let rows: Vec<_> = unusual
+        .rows
+        .iter()
+        .take_while(|row| row.times >= min_times)
+        .take(limit)
+        .map(|row| {
+            let identity = &row.market.identity;
+            json!({
+                "exchange": identity.exchange,
+                "marketId": identity.market_id,
+                "symbol": identity.symbol,
+                "coin": row.market.coin,
+                "measure": row.measure,
+                "value": six_digits(row.value),
+                "usual": six_digits(row.usual),
+                "usualLarge": six_digits(row.usual_large),
+                "times": six_digits(row.times),
+                "since": row.since,
+                "oiUsd": six_digits(row.oi_usd),
+            })
+        })
+        .collect();
+    let stale = is_stale(figures.recorded_at, now_ms() as i64);
+    Ok(cached(
+        json!({
+            "source": SOURCE,
+            "recordedAt": figures.recorded_at,
+            "stale": stale,
+            "historyDays": unusual.history_days,
+            "neededDays": NEEDED_HOURS / 24,
+            "learning": unusual.learning,
+            "rows": rows,
+        }),
         stale,
     ))
 }
@@ -545,10 +634,13 @@ pub fn router(recorder: Recorder, exchanges: impl IntoIterator<Item = String>) -
     Router::new()
         .route("/v1/recorder", get(get_recorder))
         .route("/v1/recorder/markets", get(get_markets))
+        .route("/v1/recorder/unusual", get(get_unusual))
+        .route("/v1/recorder/oi-profile", get(get_profile))
         .route("/v1/market-totals", get(get_totals))
         .route("/v1/exchanges", get(get_exchanges))
         .with_state(Arc::new(Routes {
             recorder,
+            profiles: Profiles::default(),
             exchanges: exchanges.into_iter().collect(),
         }))
 }

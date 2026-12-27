@@ -59,8 +59,10 @@ pub(in crate::exchanges::ccxt) fn configure(
     value["options"]["fetchMarkets"]["hip3"]["limit"] = json!(HIP3_DEX_LIMIT);
     // Stock paces these at costs of 2, 4 and 10, as if they had the per-minute
     // budget to themselves. Metadata loads and statistics polls run beside them.
+    // What candles and trades cost by their rows, `spending` adds.
+    let by_rows = spending::BASE;
     value["api"]["public"]["post"]["info"]["byType"] =
-        json!({"l2Book": 3, "candleSnapshot": 5, "recentTrades": 15});
+        json!({"l2Book": 3, "candleSnapshot": by_rows, "recentTrades": by_rows});
     let ws = crate::hyperliquid::ws_url(&config.hyperliquid_base_url)?;
     value["urls"]["api"]["ws"] = json!({"public": ws, "private": ws});
     Ok(())

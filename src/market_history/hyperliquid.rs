@@ -23,6 +23,7 @@ pub(super) fn feed(read: fn(&Values) -> Values) -> Feed {
         step: HOUR,
         page: ROWS * HOUR,
         late: HOUR,
+        runs: false,
         fetch,
         read,
     }
@@ -38,6 +39,7 @@ fn fetch<'a>(upstream: &'a Upstream, market: &'a Market, window: Window) -> Rows
     }
     async move {
         let (first, last) = window.starts();
+        let rows = ((last - first) / HOUR + 1).clamp(1, 500);
         let body = json!({
             "type": "fundingHistory",
             "coin": market.native_id,
@@ -45,7 +47,7 @@ fn fetch<'a>(upstream: &'a Upstream, market: &'a Market, window: Window) -> Rows
             "endTime": last,
         });
         let items: Vec<Item> = upstream
-            .ask_hyperliquid(&body, weight("fundingHistory", ROWS as usize))
+            .ask_hyperliquid(&body, weight("fundingHistory", rows as usize))
             .await?;
         Ok(items
             .iter()

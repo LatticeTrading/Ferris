@@ -6,17 +6,19 @@ use std::{
 };
 
 use parking_lot::RwLock;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{
     block, day_of, hour_of,
     live::{stored_block, unpack, Live},
     market::{is_dollar, is_main_dollar, Market, Markets, Unit},
-    Field, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
+    oi_profile::{profile, Change},
+    store::or_empty,
+    Field, OiProfile, Recorder, StoreError, DAY, HOUR, MINUTE, MINUTES,
 };
 
 /// An instant is answered with the last value at most this old.
-const MAX_AGE_MINUTES: i64 = 10;
+pub(super) const MAX_AGE_MINUTES: i64 = 10;
 
 /// A stretch of the past, and how fine it is wanted.
 #[derive(Debug, Clone, Copy)]
@@ -42,12 +44,23 @@ pub enum In {
     Dollars,
 }
 
-/// The last value of a bucket. A bucket without one is left out.
+/// The last value of a bucket. A bucket without one is left out. What an
+/// exchange published of the time before recording are values at full marks:
+/// one at 13:00 says how the bucket before ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     /// Start of the bucket, ms.
     pub time: i64,
     pub value: f64,
+}
+
+/// Of one market.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Closes {
+    /// The days the exchange was asked for, from (inclusive) and until
+    /// (exclusive), ms. One of them without a point had no candle.
+    pub asked: Option<(i64, i64)>,
+    pub points: Vec<Point>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +129,22 @@ impl Recorder {
         live.markets.find(market_id).cloned()
     }
 
+    /// The markets of an exchange that had a value since then, ms.
+    pub fn markets_since(&self, exchange: &str, since: i64) -> Vec<Arc<Market>> {
+        let Ok(recorded) = self.recorded() else {
+            return Vec::new();
+        };
+        let live = recorded.live.read();
+        let of_exchange = live
+            .markets
+            .iter()
+            .filter(|market| market.identity.exchange == exchange);
+        of_exchange
+            .filter(|market| live.markets.last_seen(market.id).max(market.first_seen) >= since)
+            .cloned()
+            .collect()
+    }
+
     /// Whether the newest round is older than it should be.
     pub(crate) fn is_behind(&self, now: i64) -> bool {
         self.recorded().map_or(true, |recorded| {
@@ -182,6 +211,32 @@ impl Recorder {
         recorded
             .readers
             .read(move |conn| histories(&live, conn, markets, field, In::Stored, span))
+            .await
+    }
+
+    /// How much of a market's open interest was added and removed at each
+    /// price, in `rows` price ranges. `until` is exclusive. `None` for a market
+    /// never recorded.
+    pub async fn oi_profile(
+        &self,
+        market_id: &str,
+        from: i64,
+        until: i64,
+        rows: usize,
+    ) -> Result<Option<OiProfile>, StoreError> {
+        let recorded = self.recorded()?;
+        let Some(market) = recorded.live.read().markets.find(market_id).cloned() else {
+            return Ok(None);
+        };
+        let live = recorded.live.clone();
+        let span = Span {
+            from,
+            until,
+            step: MINUTE,
+        };
+        recorded
+            .readers
+            .read(move |conn| oi_profile(&live, conn, &market, span, rows).map(Some))
             .await
     }
 
@@ -276,35 +331,49 @@ impl Recorder {
     }
 
     /// Daily closes of `market_ids`, oldest first, each with its day's start
-    /// in ms.
+    /// in ms. A market never recorded is absent.
     pub async fn closes(
         &self,
         market_ids: Vec<String>,
         from: i64,
         until: i64,
-    ) -> Result<HashMap<String, Vec<Point>>, StoreError> {
+    ) -> Result<HashMap<String, Closes>, StoreError> {
         let live = self.recorded()?.live.clone();
         self.store(self.runs(super::Job::Closes))?
             .read(move |conn| {
-                let mut closes = HashMap::new();
-                let mut query = conn.prepare_cached(
-                    "SELECT day, close FROM daily_close
-                     WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
-                )?;
-                for market_id in market_ids {
-                    let id = live.read().markets.find(&market_id).map(|market| market.id);
-                    let Some(id) = id else { continue };
-                    let days = query
-                        .query_map((id, ceil_day(from), ceil_day(until)), |row| {
-                            Ok(Point {
-                                time: row.get::<_, i64>(0)? * DAY,
-                                value: row.get(1)?,
+                let read = || {
+                    let mut closes = HashMap::new();
+                    let mut asked = conn.prepare_cached(
+                        "SELECT first, until FROM daily_close_asked WHERE market = ?1",
+                    )?;
+                    let mut query = conn.prepare_cached(
+                        "SELECT day, close FROM daily_close
+                         WHERE market = ?1 AND day >= ?2 AND day < ?3 ORDER BY day",
+                    )?;
+                    for market_id in market_ids {
+                        let id = live.read().markets.find(&market_id).map(|market| market.id);
+                        let Some(id) = id else { continue };
+                        let asked = asked
+                            .query_row([id], |row| {
+                                let day = |column| {
+                                    Ok::<_, rusqlite::Error>(row.get::<_, i64>(column)? * DAY)
+                                };
+                                Ok((day(0)?, day(1)?))
                             })
-                        })?
-                        .collect::<rusqlite::Result<_>>()?;
-                    closes.insert(market_id, days);
-                }
-                Ok(closes)
+                            .optional()?;
+                        let points = query
+                            .query_map((id, ceil_day(from), ceil_day(until)), |row| {
+                                Ok(Point {
+                                    time: row.get::<_, i64>(0)? * DAY,
+                                    value: row.get(1)?,
+                                })
+                            })?
+                            .collect::<rusqlite::Result<_>>()?;
+                        closes.insert(market_id, Closes { asked, points });
+                    }
+                    Ok(closes)
+                };
+                or_empty(read())
             })
             .await
     }
@@ -356,7 +425,19 @@ pub(super) fn stored_instant(
     at: i64,
 ) -> rusqlite::Result<Vec<f32>> {
     let mut values = vec![f32::NAN; live.read().markets.len()];
-    if at % HOUR != 0 || !read_hour(conn, field, hour_of(at), &mut values)? {
+    let mut hourly = values.clone();
+    if at % HOUR == 0 && read_hour(conn, field, hour_of(at), &mut hourly)? {
+        // The running day may have got that minute later, from a fetch. What
+        // the hour has of the minutes before stays the second choice.
+        let last = (at.rem_euclid(DAY) / MINUTE) as usize;
+        let window = last.saturating_sub(MAX_AGE_MINUTES as usize - 1)..=last;
+        unpacked(live, day_of(at), field, window, &mut values);
+        for (value, hourly) in values.iter_mut().zip(hourly) {
+            if value.is_nan() {
+                *value = hourly;
+            }
+        }
+    } else {
         let last = at.div_euclid(MINUTE);
         let first = last - MAX_AGE_MINUTES + 1;
         let day = |minute: i64| minute.div_euclid(MINUTES as i64);
@@ -427,8 +508,31 @@ pub(super) fn read_hour(
     Ok(true)
 }
 
+/// The hourly values of every market as stored: those of id 0 first, oldest
+/// first, then those of id 1. NaN where there is none.
+pub(super) fn read_hours(
+    conn: &Connection,
+    field: Field,
+    hours: std::ops::RangeInclusive<i64>,
+    ids: usize,
+) -> rusqlite::Result<Vec<f32>> {
+    let length = hours.clone().count();
+    let mut values = vec![f32::NAN; length * ids];
+    let mut of_hour = vec![f32::NAN; ids];
+    for (place, hour) in hours.enumerate() {
+        of_hour.fill(f32::NAN);
+        if read_hour(conn, field, hour, &mut of_hour)? {
+            let places = values.iter_mut().skip(place).step_by(length);
+            for (value, found) in places.zip(&of_hour) {
+                *value = *found;
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// One market's stored values, the last of each bucket.
-fn thinned(
+pub(super) fn thinned(
     live: &RwLock<Live>,
     conn: &Connection,
     market: &Market,
@@ -440,15 +544,21 @@ fn thinned(
         return Ok(points);
     }
     let step = span.step.max(MINUTE);
-    let days = day_of(span.from)..=day_of(span.until - 1);
+    // A round's value was seen within its minute. All that is older than the
+    // first round was fetched, and each such value is of the moment itself.
+    // Minutes are answered as they are stored.
+    let ends_bucket = |time: i64| step > MINUTE && time < market.first_seen;
+    let last = span.until - i64::from(!ends_bucket(span.until));
+    let days = day_of(span.from)..=day_of(last);
     let mut take = |day: i64, values: &block::Values| {
         for (time, value) in (day * DAY..).step_by(MINUTE as usize).zip(values) {
-            if !value.is_nan() && time >= span.from && time < span.until {
+            let moment = time - i64::from(ends_bucket(time));
+            if !value.is_nan() && (span.from..span.until).contains(&moment) {
                 let value = match field {
                     Field::OpenInterest => market.one_side(*value, time),
                     _ => *value,
                 };
-                points.insert(time.div_euclid(step) * step, value.into());
+                points.insert(moment.div_euclid(step) * step, value.into());
             }
         }
     };
@@ -523,6 +633,32 @@ pub(super) fn histories(
             Ok(History { market, points })
         })
         .collect()
+}
+
+pub(super) fn oi_profile(
+    live: &RwLock<Live>,
+    conn: &Connection,
+    market: &Market,
+    span: Span,
+    rows: usize,
+) -> rusqlite::Result<OiProfile> {
+    let mut oi = thinned(live, conn, market, Field::OpenInterest, span)?;
+    let marks = thinned(live, conn, market, Field::Mark, span)?;
+    let units = market.coin_units;
+    let change = match market.oi_unit {
+        Some(Unit::Dollars) if market.identity.is_inverse() => Change::Dollars(units),
+        Some(Unit::Dollars) => {
+            // The exchange multiplied coins by its own price. At the median of
+            // the coin's markets their difference would look like trading.
+            oi.retain(|time, dollars| {
+                let mark = marks.get(time).filter(|mark| **mark > 0.0);
+                mark.map(|mark| *dollars /= mark).is_some()
+            });
+            Change::Coins(units)
+        }
+        _ => Change::Coins(units),
+    };
+    Ok(profile(&oi, &marks, change, rows))
 }
 
 /// A coin's price in dollars at the end of each bucket: the median of its

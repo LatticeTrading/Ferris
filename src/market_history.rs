@@ -37,7 +37,6 @@ use tokio::time::Instant;
 use crate::{
     config::Config,
     exchanges::{ccxt::CcxtService, registry::ExchangeRegistry, traits::ExchangeError},
-    market_stats::MarketStatsCoordinator,
     models::HistoryMetric,
     proxy_cache::{self, now_ms, Downloads, RefreshError},
     recorder::{Recorder, StoreError, DAY, HOUR, MINUTE},
@@ -58,12 +57,11 @@ mod premium;
 mod settled;
 mod upstream;
 
-pub(crate) use offer::capabilities;
-pub use settled::create as create_tables;
+pub(crate) use offer::{about, capabilities};
+pub use settled::Settlements;
 
 use join::{By, Page, Point};
 use market::Market;
-use offer::about;
 use upstream::Upstream;
 
 const DEFAULT_LIMIT: usize = 500;
@@ -103,10 +101,15 @@ pub enum HistoryError {
     Unsupported(String),
     #[error("the recorder is switched off")]
     RecorderOff,
+    /// The operator took this exchange out.
+    #[error("{0} is switched off on this server")]
+    SourceOff(&'static str),
     #[error("{exchange} may not be asked again yet")]
     RateLimited {
         exchange: &'static str,
         retry_after: Option<Duration>,
+        /// By Ferris's own budget, not by the exchange.
+        ours: bool,
     },
     #[error("{0}")]
     UpstreamRequest(String),
@@ -126,6 +129,10 @@ impl RefreshError for HistoryError {
 
     fn is_definitive(&self) -> bool {
         false
+    }
+
+    fn is_own_refusal(&self) -> bool {
+        matches!(self, Self::RateLimited { ours: true, .. })
     }
 
     fn internal(message: String) -> Self {
@@ -165,6 +172,7 @@ impl IntoResponse for HistoryError {
             Self::BadSymbol(_) => (StatusCode::BAD_REQUEST, "BAD_SYMBOL"),
             Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED_FEATURE"),
             Self::RecorderOff => (StatusCode::SERVICE_UNAVAILABLE, "RECORDER_OFF"),
+            Self::SourceOff(_) => (StatusCode::SERVICE_UNAVAILABLE, "SOURCE_OFF"),
             Self::RateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, "UPSTREAM_RATE_LIMITED"),
             Self::UpstreamRequest(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_REQUEST_FAILED"),
             Self::UpstreamData(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_DATA_INVALID"),
@@ -192,13 +200,14 @@ struct Entry {
 struct Inner {
     ccxt: CcxtService,
     registry: Arc<ExchangeRegistry>,
-    statistics: MarketStatsCoordinator,
     recorder: Recorder,
     upstream: Upstream,
     /// By exchange id.
     downloads: BTreeMap<String, Downloads>,
     pages: parking_lot::Mutex<HashMap<String, Entry>>,
     is_off: fn(&str) -> bool,
+    /// Answers from the table of settlements, by exchange id.
+    settled: BTreeMap<String, settled::Kept>,
 }
 
 #[derive(Clone)]
@@ -213,7 +222,6 @@ impl MarketHistory {
         config: &Config,
         ccxt: CcxtService,
         registry: Arc<ExchangeRegistry>,
-        statistics: MarketStatsCoordinator,
         recorder: Recorder,
         is_off: fn(&str) -> bool,
     ) -> Result<Self, HistoryError> {
@@ -222,16 +230,21 @@ impl MarketHistory {
             .into_iter()
             .map(|id| (id.to_string(), Downloads::new(PER_EXCHANGE, PATIENCE)))
             .collect();
+        let settled = registry
+            .ids()
+            .into_iter()
+            .map(|id| (id.to_string(), Default::default()))
+            .collect();
         Ok(Self {
             inner: Arc::new(Inner {
                 upstream: Upstream::new(config)?,
                 ccxt,
                 registry,
-                statistics,
                 recorder,
                 downloads,
                 pages: Default::default(),
                 is_off,
+                settled,
             }),
         })
     }
@@ -319,7 +332,7 @@ impl MarketHistory {
             interval: query.interval.as_deref(),
             method: offer.method,
             available_from: series.available_from,
-            partial: false,
+            partial: series.partial,
             note: offer.note.map(|note| note.replace("{exchange}", name)),
             segments: segments(&series.points, step),
             columns: columns(query.metric),
@@ -466,6 +479,8 @@ async fn get_history(
 pub fn router(history: MarketHistory) -> Router {
     Router::new()
         .route("/v1/market-history", get(get_history))
+        .route("/v1/funding-summary/:exchange", get(settled::get_summary))
+        .route("/v1/funding-grid/:exchange", get(settled::get_grid))
         .with_state(history)
 }
 

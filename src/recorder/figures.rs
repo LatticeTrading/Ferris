@@ -17,6 +17,7 @@ use super::{
     read::{instant, median, value},
     store::or_empty,
     totals::{self, MarketTotals},
+    unusual::{Scanner, Unusual},
     Field, DAY, HOUR, MINUTE,
 };
 
@@ -47,6 +48,7 @@ pub struct Figures {
     pub totals: MarketTotals,
     /// By exchange, how it trades beside the others.
     pub compared: Vec<Compared>,
+    pub unusual: Unusual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,11 +200,13 @@ pub(super) fn change(now: Option<f64>, then: Option<f64>) -> Option<f64> {
     change.is_finite().then_some(change)
 }
 
-/// `books` is the database whose job reads the books.
+/// `books` is the database whose job reads the books, `scanner` what the round
+/// before left.
 pub(super) fn figures(
     live: &RwLock<Live>,
     conn: &Connection,
     books: &Connection,
+    scanner: &mut Scanner,
     now: i64,
 ) -> rusqlite::Result<Figures> {
     let at = now.div_euclid(MINUTE) * MINUTE;
@@ -241,6 +245,8 @@ pub(super) fn figures(
         }
     }
 
+    let unusual = scanner.round(live, conn, at, &rows, &current.volume)?;
+
     let fetched = or_empty(oldest_fetched(conn))?;
     let last_backup_at =
         or_empty(conn.query_row("SELECT MAX(backed_up_at) FROM day", [], |row| row.get(0)))?;
@@ -256,6 +262,7 @@ pub(super) fn figures(
         compared: compared::work_out(books, &rows, &exchanges, at)?,
         exchanges,
         markets: rows,
+        unusual,
     })
 }
 

@@ -1,5 +1,5 @@
 //! Cache slot behind the read-through proxies (DefiLlama, Ethos, Fear & Greed,
-//! mempool.space).
+//! mempool.space, Hyperliquid's statistics files).
 //!
 //! A slot has at most one refresh at a time. It runs as its own task, so it
 //! can fill the cache after the caller that started it disconnected. A caller
@@ -34,6 +34,11 @@ pub(crate) trait RefreshError: Clone + Display + Send + 'static {
     fn retry_after(&self) -> Option<Duration>;
     /// Says the key itself is wrong, so its cached value is dropped.
     fn is_definitive(&self) -> bool;
+    /// Our own budget had no room, so nobody was asked. Only who waited hears
+    /// of it: the next caller asks the budget again.
+    fn is_own_refusal(&self) -> bool {
+        false
+    }
     fn internal(message: String) -> Self;
 }
 
@@ -128,6 +133,18 @@ impl<T, E: RefreshError> Slot<T, E> {
         }
     }
 
+    /// The value it holds, unless that is older than `max_age`. Asks for
+    /// nothing, so it is for a caller that does not wait for the refresh.
+    pub fn last(&self, max_age: Duration) -> Option<Snapshot<T>> {
+        let state = self.state.lock();
+        let value = state.value.as_ref()?;
+        (value.at.elapsed() <= max_age).then(|| Snapshot {
+            data: value.data.clone(),
+            fetched_at: value.wall_ms,
+            stale: state.error.is_some(),
+        })
+    }
+
     fn record(&self, policy: Policy, key: &str, outcome: Result<T, E>) {
         let mut state = self.state.lock();
         let now = Instant::now();
@@ -144,9 +161,11 @@ impl<T, E: RefreshError> Slot<T, E> {
             }
             Err(error) => {
                 let backoff = policy.failure_backoff;
-                let wait = error
-                    .retry_after()
-                    .map_or(backoff, |wait| wait.min(MAX_RETRY_AFTER).max(backoff));
+                let wait = match error.retry_after() {
+                    _ if error.is_own_refusal() => Duration::ZERO,
+                    Some(wait) => wait.min(MAX_RETRY_AFTER).max(backoff),
+                    None => backoff,
+                };
                 if error.is_definitive() {
                     state.value = None;
                 } else {
@@ -408,6 +427,35 @@ mod tests {
         let cold = Arc::default();
         let answer = read(&cold, &downloads, POLICY, "c", count).await.unwrap();
         assert_eq!((*answer.data, answer.stale), (2, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_by_our_own_budget_is_not_kept() {
+        #[derive(Clone, Debug, thiserror::Error)]
+        #[error("no room")]
+        struct NoRoom;
+
+        impl RefreshError for NoRoom {
+            fn retry_after(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
+            fn is_definitive(&self) -> bool {
+                false
+            }
+            fn is_own_refusal(&self) -> bool {
+                true
+            }
+            fn internal(_: String) -> Self {
+                Self
+            }
+        }
+
+        let downloads = Downloads::new(2, PATIENCE);
+        let slot = Arc::<Slot<u32, NoRoom>>::default();
+        let refused = read(&slot, &downloads, POLICY, "k", || async { Err(NoRoom) }).await;
+        assert!(refused.is_err());
+        let next = read(&slot, &downloads, POLICY, "k", || async { Ok(1) }).await;
+        assert_eq!(*next.unwrap().data, 1);
     }
 
     #[tokio::test(start_paused = true)]

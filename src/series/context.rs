@@ -48,13 +48,15 @@ pub(super) struct Inputs {
     pub stale: bool,
 }
 
+/// A clone counts as the same load, for a part that outlives its caller.
+#[derive(Clone)]
 pub struct Context {
     pub(super) service: SeriesService,
     pub(super) source: Source,
     pub(super) turn: Arc<Turn>,
     /// The series it loads named its `inputs`.
     pub(super) is_computed: bool,
-    pub(super) inputs: Mutex<Inputs>,
+    pub(super) inputs: Arc<Mutex<Inputs>>,
 }
 
 impl Context {
@@ -82,6 +84,15 @@ impl Context {
     /// Sends a request and reads its answer, with the source's budget, a limit
     /// on its size, and the errors the routes know.
     pub async fn send(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>, SeriesError> {
+        let body = self.find(request).await?;
+        body.ok_or_else(|| self.failed("HTTP 404"))
+    }
+
+    /// [`Context::send`] for a page that may not be there: `None` for a 404.
+    pub async fn find(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<Option<Vec<u8>>, SeriesError> {
         let budget = match &*self.turn {
             Turn::AtOnce(budget) => {
                 budget.user().map_err(|wait| self.limited(Some(wait)))?;
@@ -111,6 +122,9 @@ impl Context {
             return Err(self.limited(Some(budget.refused(retry_after))));
         }
         budget.answered();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
         if !status.is_success() {
             return Err(self.failed(format!("HTTP {}", status.as_u16())));
         }
@@ -121,7 +135,7 @@ impl Context {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(body)
+        Ok(Some(body))
     }
 
     /// The error for a request that brought nothing.

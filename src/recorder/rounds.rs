@@ -5,6 +5,8 @@
 //! minute. Where a viewer's statistics poll has just brought the same figures,
 //! those are taken. Two exchanges send theirs over a socket, which stays open.
 //! Nothing here counts as a viewer. A round that fails leaves its minute empty.
+//! While an exchange shuts this server's address out, only what viewers' polls
+//! bring is recorded.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -18,6 +20,7 @@ use tokio::{sync::broadcast::error::RecvError, task::JoinHandle, time::Instant};
 use super::{Amount, Job, Recorder, Round, RoundRow, HOUR, MINUTE};
 use crate::{
     exchanges::{
+        budget::{refusal, Ban},
         open_interest::{Hold, Sweep},
         registry::ExchangeRegistry,
         traits::{ExchangeError, MarketDataExchange},
@@ -133,18 +136,18 @@ impl Rounds {
         let planned: Vec<_> = plan()
             .into_iter()
             .filter(|(id, _)| !sources::is_off(id))
-            .filter_map(|(id, source)| Some((registry.get(id)?, source)))
+            .filter_map(|(id, source)| Some((id, registry.get(id)?, source)))
             .collect();
         let count = planned.len() as i64;
         let tasks = planned
             .into_iter()
             .zip(0..)
-            .map(|((exchange, source), place)| {
+            .map(|((id, exchange, source), place)| {
                 let offset = SPREAD * place / count;
                 let recorder = recorder.clone();
                 match source {
                     Source::Polled(requests) => tokio::spawn(poll(
-                        Poller::new(exchange, statistics.clone(), requests),
+                        Poller::new(exchange, statistics.clone(), requests, recorder.ban(id)),
                         recorder,
                         offset,
                     )),
@@ -212,8 +215,9 @@ struct Polled {
     request: Request,
     /// The last answer. Between two of them the sweep's values join it.
     rows: Vec<RoundRow>,
-    /// Where open interest is read one market at a time. It runs while held.
-    sweep: Option<(Sweep, Hold)>,
+    /// Where open interest is read one market at a time. It runs while held,
+    /// and is held except during a ban.
+    sweep: Option<(Sweep, Option<Hold>)>,
 }
 
 /// An exchange that is asked.
@@ -223,6 +227,9 @@ struct Poller {
     requests: Vec<Polled>,
     /// It refused a request: asked half as often until then.
     slow_until: i64,
+    /// It said how long not to ask.
+    quiet_until: Instant,
+    ban: Arc<Ban>,
 }
 
 impl Poller {
@@ -230,6 +237,7 @@ impl Poller {
         exchange: Arc<dyn MarketDataExchange>,
         statistics: MarketStatsCoordinator,
         requests: Vec<Request>,
+        ban: Arc<Ban>,
     ) -> Self {
         let requests = requests
             .into_iter()
@@ -237,7 +245,10 @@ impl Poller {
                 sweep: exchange
                     .market_stats_source()
                     .and_then(|source| source.open_interest_sweep(&request.params))
-                    .map(|sweep| (sweep.clone(), sweep.hold())),
+                    .map(|sweep| {
+                        sweep.report_bans(ban.clone());
+                        (sweep.clone(), Some(sweep.hold()))
+                    }),
                 rows: Vec::new(),
                 request,
             })
@@ -247,6 +258,8 @@ impl Poller {
             statistics,
             requests,
             slow_until: i64::MIN,
+            quiet_until: Instant::now(),
+            ban,
         }
     }
 
@@ -255,6 +268,15 @@ impl Poller {
         let mut refused = false;
         let slow = slot < self.slow_until;
         for polled in &mut self.requests {
+            let is_banned = self.ban.until().is_some();
+            if let Some((sweep, hold)) = &mut polled.sweep {
+                // A viewer's goes on.
+                if is_banned {
+                    *hold = None;
+                } else if hold.is_none() {
+                    *hold = Some(sweep.hold());
+                }
+            }
             let request = &polled.request;
             let mut answer = None;
             for params in std::iter::once(&request.params).chain(&request.also) {
@@ -266,10 +288,25 @@ impl Poller {
                     break;
                 }
             }
-            if answer.is_none() && is_due(request.every, slow, polled.rows.is_empty(), slot) {
+            let may_ask = !is_banned && Instant::now() >= self.quiet_until;
+            if answer.is_none()
+                && may_ask
+                && is_due(request.every, slow, polled.rows.is_empty(), slot)
+            {
                 answer = Some(fetch(&self.exchange, &request.params).await.map(Arc::new));
             }
             let answered = matches!(answer, Some(Ok(_)));
+            let mut note = |message: &str| {
+                let Some(refused) = refusal(message) else {
+                    return false;
+                };
+                if refused.is_ban {
+                    self.ban.banned(refused.retry_after);
+                } else if let Some(wait) = refused.retry_after {
+                    self.quiet_until = self.quiet_until.max(Instant::now() + wait);
+                }
+                true
+            };
             match answer {
                 Some(Ok(snapshot)) => {
                     polled.rows = snapshot
@@ -278,7 +315,7 @@ impl Poller {
                         .filter_map(RoundRow::from_stats)
                         .collect();
                     for failure in &snapshot.source_failures {
-                        let is_refusal = is_refusal(&failure.message);
+                        let is_refusal = note(&failure.message);
                         refused |= is_refusal;
                         // One market that did not answer is no failed round.
                         let of_sweep = polled
@@ -294,8 +331,8 @@ impl Poller {
                     }
                 }
                 Some(Err(error)) => {
-                    refused |= matches!(error, ExchangeError::UpstreamRateLimited(_))
-                        || is_refusal(&error.to_string());
+                    refused |= note(&error.to_string())
+                        || matches!(error, ExchangeError::UpstreamRateLimited(_));
                     outcome.failures.push(error.to_string());
                 }
                 None => {}
@@ -318,6 +355,11 @@ impl Poller {
             // answers only new open interest counts.
             outcome.rows.extend(polled.rows.iter().cloned());
         }
+        if let Some(until) = self.ban.until().filter(|_| outcome.failures.is_empty()) {
+            let seconds = (until - Instant::now()).as_secs();
+            let message = format!("shut this server out; not asked for {seconds} s");
+            outcome.failures.push(message);
+        }
         if refused {
             self.slow_until = slot + SLOW_FOR;
         }
@@ -333,21 +375,6 @@ fn is_due(every: i64, slow: bool, fresh: bool, slot: i64) -> bool {
     } else {
         fresh || minute % every == 0
     }
-}
-
-/// Whether an exchange refused a request for its rate. A failed part of an
-/// answer is only a message; stock CCXT puts the kind of error in it.
-pub(super) fn is_refusal(message: &str) -> bool {
-    [
-        "[RateLimitExceeded]",
-        "[DDoSProtection]",
-        "HTTP 429",
-        "HTTP 418",
-        "rate limited",
-        "refused for its rate",
-    ]
-    .iter()
-    .any(|sign| message.contains(sign))
 }
 
 async fn fetch(
@@ -411,6 +438,7 @@ impl Newest {
 /// An exchange that sends its values by itself.
 async fn listen(exchange: Arc<dyn MarketDataExchange>, recorder: Recorder, offset: i64) {
     let mut newest = Newest::default();
+    let ban = recorder.ban(exchange.id());
     let mut listed_at = i64::MIN;
     let mut receiver: Option<RealtimeReceiver> = None;
     let mut subscribe_at = Instant::now();
@@ -418,7 +446,7 @@ async fn listen(exchange: Arc<dyn MarketDataExchange>, recorder: Recorder, offse
     loop {
         // Also at once after a start, so that the first values find a market.
         let now = now_ms() as i64;
-        if listed_at.saturating_add(LIST_EVERY) <= now {
+        if listed_at.saturating_add(LIST_EVERY) <= now && ban.until().is_none() {
             let list = exchange.fetch_markets(FetchMarketsParams {
                 params: json!({}),
                 include_inactive: false,
@@ -434,6 +462,9 @@ async fn listen(exchange: Arc<dyn MarketDataExchange>, recorder: Recorder, offse
                         Ok(Err(error)) => error.to_string(),
                         _ => "no answer in time".into(),
                     };
+                    if let Some(refused) = refusal(&error).filter(|refused| refused.is_ban) {
+                        ban.banned(refused.retry_after);
+                    }
                     trouble = Some(format!("list of markets: {error}"));
                 }
             }

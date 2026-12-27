@@ -148,11 +148,12 @@ async fn ccxt_calls_are_counted_and_a_429_stops_background_work() {
         symbol: "BTC".into(),
         timeframe: Some("1m".into()),
         since: Some(1_700_000_040_000),
-        limit: Some(5_000),
+        // More would hold up the books below: its weight is taken from the pace.
+        limit: Some(120),
         params: Value::Null,
     };
     exchange.fetch_ohlcv(candles).await.unwrap();
-    assert_eq!(spent("candleSnapshot"), of(1, 22), "61 rows came of 5,000");
+    assert_eq!(spent("candleSnapshot"), of(1, 22), "61 rows came of 120");
 
     assert!(budget().ask("test", 2).is_ok());
     refusing.store(true, Ordering::SeqCst);

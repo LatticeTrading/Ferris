@@ -11,7 +11,7 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{AssetClass, UnifiedMarketType};
 
@@ -31,6 +31,19 @@ const UNIT_PREFIXES: [(&str, f64); 4] = [
 
 static TABLE: LazyLock<Table> =
     LazyLock::new(|| Table::parse(include_str!("data/coins.json")).expect("src/data/coins.json"));
+
+/// Changes with every edit of the table.
+pub fn version() -> u32 {
+    static VERSION: LazyLock<u32> = LazyLock::new(|| {
+        // FNV-1a.
+        include_bytes!("data/coins.json")
+            .iter()
+            .fold(0x811c_9dc5, |hash, byte| {
+                (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+            })
+    });
+    *VERSION
+}
 
 /// The coin of a market.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,8 +93,12 @@ pub enum Sector {
 pub struct Llama {
     /// For `/summary/fees/{slug}`. Some of these earn fees but no revenue.
     pub fees: Option<String>,
+    /// Which of `revenue` and `holders-revenue` it has only zeros for, or
+    /// nothing. Looked up for every coin on 2026-12-27.
+    #[serde(default)]
+    pub without: Vec<String>,
     /// The coin's venues in `/overview/open-interest`, by their slugs in
-    /// `/v2/metrics/open-interest`.
+    /// `/v2/metrics/open-interest`, with those that came before.
     #[serde(default)]
     pub perp_dexes: Vec<String>,
 }
@@ -98,6 +115,8 @@ pub struct ExchangeVolume {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EthosAccount {
     pub role: EthosRole,
+    /// The role in words, such as `Co-founder`. Not for a project.
+    pub role_name: Option<String>,
     /// The name of the project or the person.
     pub name: String,
     /// Numeric X id, which survives a rename.
@@ -106,7 +125,7 @@ pub struct EthosAccount {
     pub checked_on: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EthosRole {
     Project,
@@ -661,11 +680,18 @@ mod tests {
             if let Some(llama) = &line.llama {
                 let any = llama.fees.is_some() || !llama.perp_dexes.is_empty();
                 assert!(any, "{name}");
+                let known = ["revenue", "holders-revenue"];
+                assert!(llama
+                    .without
+                    .iter()
+                    .all(|one| known.contains(&one.as_str())));
             }
+            assert!(line.ethos.len() <= 5, "{name} costs five requests at most");
             for (index, account) in line.ethos.iter().enumerate() {
                 assert!(account.x_id.bytes().all(|b| b.is_ascii_digit()), "{name}");
                 assert_eq!(accounts.insert(&account.x_id, name), None, "{name}");
                 assert_eq!(account.role == EthosRole::Project, index == 0, "{name}");
+                assert_eq!(account.role_name.is_none(), index == 0, "{name}");
             }
         }
     }
