@@ -74,10 +74,34 @@ impl Market {
         }
     }
 
+    /// The coin the price check took this market out of.
+    pub(super) fn split_from(&self) -> Option<String> {
+        split_from(&self.coin, &self.identity)
+    }
+
     /// The key this market gets when its price disagrees with its coin's.
     pub(super) fn own_coin(&self) -> String {
         own_coin(&self.coin, &self.identity)
     }
+}
+
+fn split_from(coin: &str, identity: &Identity) -> Option<String> {
+    // Some tickers have such a key from the table of coins.
+    let named = coins::of(
+        &identity.exchange,
+        &identity.native_id,
+        &identity.base,
+        identity.asset_class,
+    );
+    if named.coin == coin {
+        return None;
+    }
+    let of_exchange = format!("@{}", identity.exchange);
+    let parent = match coin.strip_suffix(&format!("/{}", identity.native_id)) {
+        Some(parent) => parent.ends_with(&of_exchange).then_some(parent),
+        None => coin.strip_suffix(&of_exchange),
+    };
+    parent.map(String::from)
 }
 
 fn own_coin(coin: &str, identity: &Identity) -> String {
@@ -274,6 +298,13 @@ impl Markets {
     pub fn next_id(&self) -> u32 {
         // SQLite counts from 1 as well.
         self.by_id.len().max(1) as u32
+    }
+
+    /// Gives no number below `next_id` to a new market.
+    pub fn reserve(&mut self, next_id: u32) {
+        let len = self.by_id.len().max(next_id as usize);
+        self.by_id.resize(len, None);
+        self.last_seen.resize(len, 0);
     }
 
     pub fn get(&self, id: u32) -> Option<&Arc<Market>> {

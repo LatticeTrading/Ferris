@@ -49,6 +49,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
 - Published figures over time from many sources, one catalog and one shape: `GET /v1/series`, `GET /v1/series/{id}`, `GET /v1/series/latest`; see [Series](#series)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
+- The liquidations that were recorded, and those Bitfinex and Nado publish: `GET /v1/liquidations`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
 - Realtime endpoint:
@@ -408,7 +409,7 @@ Delivery:
 2. Exactly one `{"type":"liquidations","mode":"snapshot",...}` frame with the rows the shared topic still retains (at most 100, oldest first, possibly `[]`), so a viewer that joins between liquidations is not empty.
 3. `{"type":"liquidations","mode":"update",...}` frames with new rows only.
 
-**There is no durable history.** The retained rows live only in the shared topic: they start when its first viewer subscribes and are discarded when its last viewer leaves. A print the venue replays after a reconnect is recognised by its native id and not sent twice; venues without ids (Binance, Bybit) do not replay. `UPSTREAM_ERROR` means rows may have been missed while the source was down; a `CLIENT_LAGGED` warning on this channel means `droppedMessages` updates or rows were missed while it stayed up (see the control frames above).
+**This channel has no history.** What Binance and Bybit published is at [`GET /v1/liquidations`](#get-v1liquidations), on a server with a recorder. The retained rows live only in the shared topic: they start when its first viewer subscribes and are discarded when its last viewer leaves. A print the venue replays after a reconnect is recognised by its native id and not sent twice; venues without ids (Binance, Bybit) do not replay. `UPSTREAM_ERROR` means rows may have been missed while the source was down; a `CLIENT_LAGGED` warning on this channel means `droppedMessages` updates or rows were missed while it stayed up (see the control frames above).
 
 ```json
 {
@@ -1182,6 +1183,37 @@ About ninety rates to hold against a perpetual's funding: staked ETH, SOL and HY
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 PROTOCOL_NOT_FOUND`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`, and `503 SOURCE_OFF` when `SOURCES_OFF` names `defillama`.
 
+### Hyperliquid as a business
+
+#### `GET /v1/hyperliquid/network`
+
+The Assistance Fund that buys HYPE with the trading fees, HYPE's supply and staking, the listing auctions, and the revenue as DefiLlama counts it. No parameters.
+
+```json
+{
+  "source": "hyperliquid", "sourceUrl": "https://app.hyperliquid.xyz",
+  "fetchedAt": 1798344000000, "stale": false, "failed": [],
+  "assistanceFund": { "hype": 50569664.85, "costUsd": 1543516155.47, "bought24hUsd": 659250.59 },
+  "supply": { "circulating": 300393728.56, "total": 998509215.84 },
+  "staking": { "hype": 438290873.46, "aprPercent": 2.15, "validators": 35, "active": 27, "jailed": 6 },
+  "revenue": { "source": "defillama", "day": 1798243200000, "dayUsd": 1320612, "days30Usd": 84930006 },
+  "auctions": [
+    { "kind": "perp", "startedAt": 1798322400000, "durationMs": 111600000,
+      "startHype": 1205.95568, "currentHype": 1064.587005 },
+    { "kind": "spot", "startedAt": 1798322400000, "durationMs": 111600000,
+      "startHype": 500, "currentHype": 500 }
+  ]
+}
+```
+
+- `costUsd` is what Hyperliquid counts the fund's HYPE to have cost. `bought24hUsd` adds up what it paid in the last 24 hours.
+- More HYPE is staked than circulates, because holders of coins that do not circulate stake too: a share must be one of `total`. `staking.hype` counts every validator, `aprPercent` is the active ones' daily figure weighted by stake, in percent.
+- `revenue.day` is the start of the last full UTC day. `days30Usd` ends with it, and is `null` if DefiLlama lacks one of the days.
+- An auction's price falls evenly to 500 HYPE until somebody pays it. `currentHype` is the price when it was asked.
+- Each figure is a request of its own. The auctions are kept for 2 minutes, the revenue for `DEFILLAMA_CACHE_TTL_SECONDS`, the others for 10 minutes. After a failure the last copy is served with `stale: true`, an auction for 10 minutes and the rest for 6 hours; after that the member is `null` and named in `failed`. `fetchedAt` is the oldest part's. Only when nothing at all could be read is the answer an error: `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`; `503 SOURCE_OFF` when `SOURCES_OFF` names `hyperliquid`.
+
+The recorder's job `network` stores the fund's balance and the staked HYPE once a day, soon after midnight UTC, as `asset.hype.assistance-fund` and `asset.hype.staked` of `/v1/series`. Hyperliquid has no past of either.
+
 ### Bitcoin network data (mempool.space)
 
 Bitcoin network statistics from the free [mempool.space REST API](https://mempool.space/docs/api/rest), served from this backend so the frontend never calls mempool.space itself: difficulty and its adjustments, hashrate, mining pools, miner revenue, block fee/reward/fee-rate/size history, fee estimates, the mempool and its history, and the latest blocks. Price data is deliberately not proxied (no `/prices`, and the `USD` field on block series is dropped).
@@ -1721,7 +1753,7 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | Parameter | Meaning |
 |---|---|
 | `exchange`, `marketId` | As `fetchMarkets` gives them. |
-| `metric` | `funding`, `openInterest`, `premium`. `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions`, `marginPositions` and `liquidations` are known names that answer `501` so far. |
+| `metric` | `funding`, `openInterest`, `premium`, `liquidations`. `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions` and `marginPositions` are known names that answer `501` so far. |
 | `interval` | `5m`, `15m`, `1h`, `4h` or `1d`. Required, except for `funding`, which refuses it. |
 | `until` | ms, exclusive. Default: now. |
 | `limit` | 1 to 1,500, default 500. |
@@ -1750,6 +1782,7 @@ The past of one figure of one market. An exchange's own past is asked in pages t
 | `funding` | `ratePercent`, `intervalMs`, `annualizedPercent` | What was settled at that time, percent of the position, positive when longs pay. The interval is the time since the settlement before, `null` for the first one; the rate a year is simple. |
 | `openInterest` | `amount`, `value` | One side, in the base, and in the quote. An exchange that gives only one of them leaves the other `null`. |
 | `premium` | `premiumPercent` | `method` says over what: `mark` is the mark price over the index, as in the statistics; `markOverSpot` the mark over the spot price (Bitfinex, Phoenix); `impact` the price of a larger order over the oracle's, averaged over the hour (Hyperliquid). |
+| `liquidations` | `long`, `short`, `total`, `count` | What was closed by force in the bucket, in the quote: longs, shorts, both. Read from what [`GET /v1/liquidations`](#get-v1liquidations) stores: Binance USD-M and Bybit since the recorder's first day, Bitfinex since 2019-07-28, Nado since 2025-11-17 (at `5m` and `15m` since the recorder's first day). A bucket without liquidations is 0. One in which the recorder was not reading is `null`, or has what was seen in the rest of it and makes `partial` true. `partial` is always true for Binance, which leaves some out. `long`, `short` and `count` are `null` on Nado. |
 
 | Exchange | Funding since | Open interest | Premium |
 |---|---|---|---|
@@ -1788,7 +1821,9 @@ Ferris can keep the past of every perpetual and dated future: open interest, mar
 
 Each exchange has its place in the first 40 seconds of every minute. Its round takes what a viewer's statistics poll brought in the 45 seconds before, or else asks the exchange itself, as one poll does; it never counts as a viewer. Lighter and Hyperliquid send their values over a socket that stays open, so they cost no requests. Open interest on Binance and Aster comes from the sweep described under `/v1/fetchMarketStats`, which then runs all the time: 60 seconds apart for Binance's 80 largest markets, 5 minutes for the others. Binance COIN-M is asked every 5 minutes. A value is stored once, in the minute of the first round after it was received, so a figure that has not been read again leaves its minute empty. An exchange that refuses a request for its rate is asked half as often for an hour. A failed round leaves only that exchange's minute empty.
 
-The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. On Sundays SQLite checks the whole file; the result is in the log.
+The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. What a start cuts off a damaged log is kept beside it as `2026-12-28.log.torn`. On Sundays SQLite checks the whole file; the result is in the log.
+
+A day's file also holds what other modules keep of that day and cannot fetch again: the liquidations, their markets and the times they were read. Rows that are added to a day after its file was written, such as Bitfinex's past, are not in it; they are fetched again.
 
 **The exchanges' own past** (job `past`). Seven exchanges publish the open interest of the time before. A background task per exchange fetches it once, after that whatever the rounds missed for more than 10 minutes, a time the server was down included. It goes back from now, the most traded markets first, and writes only into minutes that have no value: on 5-minute marks, or on full hours where the exchange has nothing finer. A restart goes on where it stopped. What it fetched shows in `openInterestSince`.
 
@@ -1802,7 +1837,7 @@ The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that i
 | Nado | since 17 November 2025, 5 min | index price | 60, for 4 markets each |
 | Bitfinex | 30 days, 5 min | mark price | 20 |
 
-Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
+Each value stands at the time it was true. Extended names an hour by its start and gives the value of its end, so that one is stored an hour later than its row says. Every figure counts one side, as the live one does: Bybit's is `singleOpenInterest`, Nado's and Extended's are halved, and KuCoin's is kept as it comes, because which sides it counts is not known. On a `429`, `418` or `403` an exchange is left alone for its `Retry-After`, or for a minute and twice as long each time. A `418`, or an answer that says the address is banned, stops the rounds, the open interest sweep and the fetched past of that exchange together, for as long as it says, or for two minutes and twice as long each time up to an hour. Viewers' requests go on, and what they bring is recorded. All of Binance's `/futures/data` addresses share one limit of 1,000 requests in 5 minutes, and in Ferris one budget (`src/exchanges/budget.rs`), in which a user's request goes before background work.
 
 To rebuild the database from the day files, name an empty folder and run the program once. It restores and exits:
 
@@ -1810,7 +1845,7 @@ To rebuild the database from the day files, name an empty folder and run the pro
 RECORDER_PATH=/var/lib/latticeterminal/recorder ferris-market-data-backend --restore /path/to/backup
 ```
 
-Values are stored to six significant digits as the exchange gave them, in coins or in dollars, and converted when they are read. Open interest counts one side. A missing value is never filled in: an exchange that updates a figure every 5 minutes has one value every 5 minutes. Markets of one coin share a key (`1000PEPE` and `kPEPE` are both `PEPE`), unless the price of one, per coin and in dollars, was more than 10% from the median for an hour: it then has a key of its own, such as `PRL@lighterxyz`, and the log says so. Markets quoted in test currencies are left out.
+Values are stored to six significant digits as the exchange gave them, in coins or in dollars, and converted when they are read. Open interest counts one side. A missing value is never filled in: an exchange that updates a figure every 5 minutes has one value every 5 minutes. Markets of one coin share a key (`1000PEPE` and `kPEPE` are both `PEPE`), unless the price of one, per coin and in dollars, was more than 10% from the median for an hour: it then has a key of its own, such as `PRL@lighterxyz`, and the log says so; six hours within 10% on end make it that coin again. When a market changes its key, the hourly totals of both coins are added up again for the last 7 days, within minutes. Markets quoted in test currencies are left out.
 
 #### `GET /v1/recorder`
 
@@ -1876,6 +1911,38 @@ No parameters. Worked out once a minute.
 - `closedAt` is the last regular close of the New York Stock Exchange: 16:00 there, 13:00 on short days. Closed and short days are a table in `src/us_close.rs`, copied from the [NYSE's calendar](https://www.nyse.com/markets/hours-calendars). It covers 2026 to 2029: add a year before its January.
 - `price` is the market's mark price of the recorded minute nearest to the close, at most 10 minutes away. Markets without one are left out.
 - `closedAt` is `null`, and `prices` empty, when nothing was recorded around the close or the table does not cover the year. `nextCloseAt` is `null` where the table ends.
+
+#### `GET /v1/liquidations`
+
+What the job `liquidations` stored, read from the database for each request. Query: `exchange`; `marketId` (default: all markets); `since` (ms, default 24 hours ago, at most 7 days ago); `until` (ms, exclusive, default now); `limit` (1 to 5,000, default 1,000, the newest).
+
+```json
+{
+  "source": "bybit", "sourceUrl": "https://www.bybit.com",
+  "fetchedAt": 1798344600000, "stale": false,
+  "recordedSince": 1798700000000, "partial": false, "more": false,
+  "rows": [{
+    "exchange": "bybit", "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"HYPEUSDT\"]",
+    "exchangeMarketId": "HYPEUSDT", "symbol": "HYPE/USDT", "kind": "liquidation",
+    "side": "buy", "positionSide": "short", "price": 64.488, "priceType": "bankruptcy",
+    "amount": 1.0, "amountUnit": "base", "amountCurrency": "HYPE",
+    "notional": 64.488, "notionalCurrency": "USDT", "timestamp": 1798344313889, "id": null
+  }]
+}
+```
+
+| Exchange | Since | How |
+| --- | --- | --- |
+| `binance` | the recorder's first day | One subscription to the all-market topic of USD-M. At most one order per symbol and second, so `partial` is always true |
+| `bybit` | the recorder's first day | `allLiquidation` of every linear and inverse contract, on three sockets of the recorder's own. New listings are added within five minutes |
+| `bitfinex` | 2019-07-28 | `/v2/liquidations/hist`, asked every minute, futures and margin positions. A position is one row, with the time it began to be closed, its size then and the average price it was closed at (`null` before September 2019). `id` is the position's |
+| `nado` | 2025-11-17 | The difference between two snapshots of `cumulative_liquidation_amounts`, five minutes apart (an hour in the past before the first start). A row has a value and the time of the later snapshot; side, price, `priceType` and amount are `null` |
+
+- Rows are the `liquidations` channel's, oldest first, without `info` and `datetime`. Two equal rows are two liquidations.
+- `more` says that `limit` cut older rows. To page back, ask with `until` = the time of the oldest row plus 1 and drop the rows you have.
+- `recordedSince` is where the record begins, `null` before it does. On Bitfinex and Nado it moves back while their past is fetched: about 2 hours for Nado, about a day for Bitfinex, at 3 requests a minute.
+- `partial` says that some of the time asked for, after `recordedSince`, was not read: the server or the connection was down. Nothing is known of it. `stale` is true while nothing is being read, and `fetchedAt` is when it last was.
+- Other exchanges answer `501 UNSUPPORTED_FEATURE`; a `marketId` of another exchange `400 BAD_SYMBOL`; one the operator switched off `503 SOURCE_OFF`.
 
 #### `GET /v1/market-totals`
 
@@ -1990,6 +2057,8 @@ Defaults:
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
 - `TREASURY_BASE_URL` (default: `https://home.treasury.gov`; the US Treasury's yield curves, for the `us.yield.*`, `us.real-yield.*`, `us.spread.*` and `us.breakeven.10y` series of `/v1/series`)
+- `NEWYORKFED_BASE_URL` (default: `https://markets.newyorkfed.org`), `FISCALDATA_BASE_URL` (default: `https://api.fiscaldata.treasury.gov/services/api/fiscal_service`) and `FEDERALRESERVE_BASE_URL` (default: `https://www.federalreserve.gov`): the Fed's rates and reverse repo, the Treasury's account, and the Fed's balance sheet and broad dollar index, for the other `us.*` series of `/v1/series`
+- `CFTC_BASE_URL` (default: `https://publicreporting.cftc.gov`; who holds CME's bitcoin and ether futures, for the `asset.btc.cme-*` and `asset.eth.cme-*` series of `/v1/series`)
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)

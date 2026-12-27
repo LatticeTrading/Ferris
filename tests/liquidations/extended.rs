@@ -547,17 +547,17 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
     assert_eq!(
         limits("binance"),
         json!({"maxUpstreamConnections": 64, "maxFeedsPerConnection": 1,
-            "globalMaxUpstreamConnections": 128})
+            "globalMaxUpstreamConnections": 131})
     );
     assert_eq!(
         limits("extended"),
         json!({"maxUpstreamConnections": 42, "maxFeedsPerConnection": 1,
-            "globalMaxUpstreamConnections": 128})
+            "globalMaxUpstreamConnections": 131})
     );
     assert_eq!(
         limits("bybit"),
         json!({"maxUpstreamConnections": 6, "maxFeedsPerConnection": 200,
-            "globalMaxUpstreamConnections": 128})
+            "globalMaxUpstreamConnections": 131})
     );
     // The budgets are reservations within the global ceiling.
     let budgeted: u64 = capabilities["exchanges"]
@@ -570,7 +570,7 @@ async fn extended_liquidations_share_the_trades_stream_over_the_public_contract(
                 .unwrap()
         })
         .sum();
-    assert_eq!(budgeted, 128);
+    assert_eq!(budgeted, 131);
 
     // --- The last viewer leaving closes the upstream stream. ---------------
     drop(first);

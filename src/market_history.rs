@@ -318,7 +318,7 @@ impl MarketHistory {
             interval: query.interval.as_deref(),
             method: offer.method,
             available_from: series.available_from,
-            partial: false,
+            partial: series.partial,
             note: offer.note.map(|note| note.replace("{exchange}", name)),
             segments: segments(&series.points, step),
             columns: columns(query.metric),
