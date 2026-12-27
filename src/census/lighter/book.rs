@@ -282,11 +282,11 @@ impl Book {
     /// nothing was seen for longer than that.
     pub fn restore(
         seed_days: i64,
-        memory: Value,
+        memory: &Value,
         shown: impl Iterator<Item = i64>,
         now: i64,
     ) -> anyhow::Result<Self> {
-        let memory: Memory = serde_json::from_value(memory)?;
+        let memory: Memory = Memory::deserialize(memory)?;
         let mut book = Self::new(seed_days);
         book.shown = shown.collect();
         book.known = memory.known;

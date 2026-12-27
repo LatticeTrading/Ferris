@@ -321,8 +321,8 @@ struct PositionRow(
 );
 
 impl PositionRow {
-    fn new(account: &Account, position: &Position, read_at: i64) -> Self {
-        let (price, liquidation) = match position.liquidation {
+    fn new(account: &Account, position: &Position, liquidation: Liquidation, read_at: i64) -> Self {
+        let (price, liquidation) = match liquidation {
             Liquidation::Price(price) => (Some(price), "price"),
             Liquidation::None => (None, "none"),
             Liquidation::NotRead => (None, "notRead"),
@@ -382,16 +382,17 @@ impl Positions {
             let Some(reading) = &entry.reading else {
                 continue;
             };
-            for position in &reading.positions {
+            for (place, position) in reading.positions.iter().enumerate() {
                 if (wanted.as_ref()).is_some_and(|wanted| *wanted != position.market) {
                     continue;
                 }
                 let Some(value) = venue.value(position) else {
                     continue;
                 };
-                tally.add(position, value, false);
+                let liquidation = venue.liquidation(reading, place);
+                tally.add(liquidation, value, false);
                 if value.abs() >= min_notional {
-                    rows.push((value, entry, reading, position));
+                    rows.push((value, entry, reading, position, liquidation));
                 } else {
                     rest.add(value);
                     rest.count += 1;
@@ -414,8 +415,9 @@ impl Positions {
             market: wanted,
             columns: COLUMNS,
             positions: (rows.into_iter())
-                .map(|(_, entry, reading, position)| {
-                    PositionRow::new(&entry.account, position, venue.read_at(reading))
+                .map(|(_, entry, reading, position, liquidation)| {
+                    let read_at = venue.read_at(reading);
+                    PositionRow::new(&entry.account, position, liquidation, read_at)
                 })
                 .collect(),
             rest: Rest {

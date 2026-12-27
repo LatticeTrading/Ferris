@@ -142,8 +142,9 @@ pub(super) struct Twap {
     /// It becomes `order.filled` when all are in.
     #[serde(skip)]
     counting: Option<Filled>,
-    /// Slices were missed, or never read.
-    #[serde(skip, default = "yes")]
+    /// Slices were missed, or never read. In the file for whoever follows it;
+    /// after a restart all are.
+    #[serde(default = "yes")]
     behind: bool,
     #[serde(skip)]
     recent: VecDeque<Slice>,
@@ -172,6 +173,11 @@ impl Twap {
 
     fn key(&self) -> Key {
         (self.wallet, is_builder(&self.order.coin))
+    }
+
+    /// What was filled, unless slices of it may be missing.
+    pub fn filled(&self) -> Option<&Filled> {
+        self.order.filled.as_ref().filter(|_| !self.behind)
     }
 
     /// What it trades in all, dollars.
@@ -308,14 +314,16 @@ pub(super) struct Book {
 impl Book {
     pub fn new(saved: Saved, now: i64) -> Self {
         let is_short = now - saved.at < SHORT;
-        Self {
+        let mut book = Self {
             twaps: saved.twaps,
             groups: HashMap::new(),
             asked: HashMap::new(),
             watching_since: saved.watching_since.filter(|_| is_short),
             is_watching: false,
             seen_at: saved.at,
-        }
+        };
+        book.missed();
+        book
     }
 
     /// The socket went down, or came up again at `since`.

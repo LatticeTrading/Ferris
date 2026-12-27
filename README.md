@@ -2505,7 +2505,7 @@ Who holds which positions on an exchange that lets anybody ask. Ferris reads the
 
 | Setting | Effect |
 |---|---|
-| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to a file beside it first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours (Lighter's: 48) are dropped. A file that cannot be read, also one of another version, is logged and renamed to `<file>.unreadable-<time>`, of which the newest two stay, and the census starts empty. Only one process per IP address should do this. |
+| `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to a file beside it first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours (Lighter's: 48) are dropped. A file that cannot be read, also one of another version, is logged and renamed to `<file>.unreadable-<time>`, of which the newest two stay, and the census starts empty. Lighter's own notes, where only those cannot be read, are kept as `<file>.lighterxyz.unreadable-<time>`. Only one process per IP address should do this. |
 | `CENSUS_READ=<file>` | Reads the file of another process on this machine whenever it changes, within 10 seconds, and asks nobody. `503 CENSUS_OFF` until it could be read once. |
 | `CENSUS_LIGHTER_DAYS` (default 90, 1 to 365) | Days of Lighter's trades to begin with. Asking for more days than were read reads all of them again. |
 | `SOLANA_RPC_URL=<address>` | Where Jupiter's positions are read, by default the public `https://api.mainnet-beta.solana.com`. It has to answer `getProgramAccounts`. |
@@ -2521,9 +2521,9 @@ Setting both of the first two stops the start. Dollar values are at the current 
 - `pnl30d` is that of the address, all its accounts together, for the 2,000 addresses with the largest account value, read once a day.
 - While no trades are missing, each new one is compared with the positions known before it. The log says when they differ, and when a market's longs or shorts add up to over 101% of its open interest.
 - `liquidated` marks the account whose position a liquidation reduced or closed, not the one on the other side.
-**Hyperliquid** (`hyperliquid`): up to 5,000 wallets of the main exchange, read one after the other, 115 a minute for a request weight of 230. They are HLP's own wallets, everybody known to hold a position, everybody who traded $250,000 or more today or yesterday (UTC), and then the richest of the leaderboard that traded this month. The 600 with the largest positions are read every 10 minutes, the next 1,600 every 40, the others with what is left. A wallet that traded $100,000 or more since is read sooner, once a minute at most; a quarter of the readings may go to these. After an empty start the first pass takes about 45 minutes. When the process's total would pass `HYPERLIQUID_WEIGHT`, the census waits. Names, account values (of the whole account) and 30-day profits are the leaderboard's and the vault list's, read again every hour; a wallet in neither has `null`. Markets of builder exchanges (`xyz:…`) are not followed. One more connection to Hyperliquid carries all trades of the main exchange and `xyz` with buyer and seller.
+**Hyperliquid** (`hyperliquid`): up to 5,000 wallets of the main exchange, read one after the other, 115 a minute for a request weight of 230. They are HLP's own wallets, everybody known to hold a position, everybody who traded $250,000 or more today or yesterday (UTC), and then the richest of the leaderboard that traded this month. The 600 with the largest positions are read every 10 minutes, the next 1,600 every 40, the others with what is left. First of all come wallets with a position whose liquidation price the mark has passed. A wallet that traded $100,000 or more since is read sooner, once a minute at most, by how much that is of what it held; a quarter of the readings may go to these. After an empty start the first pass takes about 45 minutes. When the process's total would pass `HYPERLIQUID_WEIGHT`, the census waits. Names, account values (of the whole account) and 30-day profits are the leaderboard's and the vault list's, read again every hour; a wallet in neither has `null`. Markets of builder exchanges (`xyz:…`) are not followed. One more connection to Hyperliquid carries all trades of the main exchange and `xyz` with buyer and seller.
 
-**Jupiter** (`jupiter`): every open position on Jupiter Perps: `SOL`, `BTC` and `ETH`, read from Solana every 28 minutes (41 MB each time, 2 GB a day), and marks and open interest every minute.
+**Jupiter** (`jupiter`): every open position on Jupiter Perps: `SOL`, `BTC` and `ETH`, read from Solana every 28 minutes (41 MB each time, 2 GB a day), and marks and open interest every 40 seconds.
 
 - Traders there trade against a pool, so longs and shorts are not equal: `openInterest` is the larger side, and each share in `coverage` is of its own side.
 - Jupiter publishes no list of liquidation prices. Ferris works them out from size, collateral, entry, the borrow fee so far and the fee for closing; they were within 0.02% of the ones Jupiter's own API gives for 145 positions.
@@ -2558,7 +2558,7 @@ No parameters. Per venue and per market: the dollars the followed wallets are lo
 
 - `coverage.long` and `short` count every position, `mappedLong` and `mappedShort` those with a liquidation price. Accounts are read some minutes before the open interest, so in a small market they can add up to more than all of it; a share stops at 1.
 - `wallets` are those with a position. In a venue's own `lean` each counts once.
-- `state` is `filling` until every account to follow was read once, then `ready`. `stale` is true when nothing was read for 30 minutes. `fetchedAt` is the last reading, `null` before the first.
+- `state` is `filling` until every account to follow was read once, then `ready`. `stale` is true when nothing was read for 30 minutes, or the marks are over 90 seconds old (with `CENSUS_READ`, seven and a half minutes: the file is written every five). `fetchedAt` is the last reading, `null` before the first.
 - `hyperliquidWeight` is what the process that takes the census spent of Hyperliquid's request weight in the last 60 seconds, all of it and the census alone; `limit` is its `HYPERLIQUID_WEIGHT`.
 
 #### `GET /v1/census/{exchange}/positions`
@@ -2580,7 +2580,7 @@ curl 'http://127.0.0.1:8787/v1/census/hyperliquid/positions?market=BTC&limit=1'
 }
 ```
 
-- `liquidation` is `price`, `none` (the exchange says the position has none) or `notRead` (nobody asked). A cross-margin price moves with the wallet's other positions.
+- `liquidation` is `price`, `none` (the exchange says the position has none) or `notRead`: nobody asked, or the mark has passed the price since. Such a position may have been liquidated, so its price is withheld and it counts in no `mapped…` until its account is read again, also if the mark comes back. A cross-margin price moves with the wallet's other positions.
 - `rest` adds up what `minNotional` and `limit` left out.
 - Without `market`, `markPrice` and `coverage` are `null`. A market the census does not follow answers with `tracked: false`.
 
@@ -2620,7 +2620,7 @@ Every large TWAP running on Hyperliquid's main exchange and on `xyz`, whoever's 
 ```
 
 - Hyperliquid has no list of them. Each slice trades in public with the wallet's address, and a wallet whose slices of one market reach $1,000 within five minutes is asked what it runs. A smaller TWAP is listed only if its wallet has a larger one too.
-- `size` and `filledSize` are in the coin, `notional` is `size` at the last price. `filledSize` and `averagePrice` are `null` until they were read: at once on the main exchange, while on `xyz` thousands of slices may have to be added up first, which can take minutes. Of two alike of one wallet they are up to five minutes old.
+- `size` and `filledSize` are in the coin, `notional` is `size` at the last price. `filledSize` and `averagePrice` are `null` until they were read: at once on the main exchange, while on `xyz` thousands of slices may have to be added up first, which can take minutes. Of two alike of one wallet they are up to five minutes old. After a restart or an interruption they are `null` again until what was missed is read.
 - `watchingSince` is since when the trades are read, interruptions of under ten minutes not counted. `stale` is true while the socket is down.
 - It takes at most 240 of Hyperliquid's request weight a minute, beside the census's 230. A TWAP leaves the list when Hyperliquid no longer has it: it is asked when time is up, everything is filled, or no slice came for three minutes.
 

@@ -141,11 +141,18 @@ impl Lighter {
             return;
         };
         let shown = restored.accounts.iter().filter_map(|it| it.account.id);
-        match Book::restore(self.config.seed_days, memory, shown, now()) {
+        match Book::restore(self.config.seed_days, &memory, shown, now()) {
             Ok(book) => *self.book.lock() = book,
-            Err(error) => {
-                tracing::error!(%error, "Lighter's census starts anew: its memory cannot be read");
-            }
+            Err(error) => match census.set_aside(&memory) {
+                Ok(kept) => tracing::error!(
+                    %error, kept = %kept.display(),
+                    "Lighter's census starts anew: its memory cannot be read and is kept in a file"
+                ),
+                Err(refused) => tracing::error!(
+                    %error, %refused,
+                    "Lighter's census starts anew: its memory can be neither read nor kept"
+                ),
+            },
         }
     }
 
