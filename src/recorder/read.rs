@@ -116,6 +116,13 @@ impl Recorder {
         live.markets.find(market_id).cloned()
     }
 
+    /// Whether the newest round is older than it should be.
+    pub(crate) fn is_behind(&self, now: i64) -> bool {
+        self.recorded().map_or(true, |recorded| {
+            super::routes::is_stale(recorded.live.read().recorded_at, now)
+        })
+    }
+
     /// One market, one field. `None` for a market never recorded.
     pub async fn history(
         &self,

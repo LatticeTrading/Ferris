@@ -671,11 +671,52 @@ pub struct ExchangeCapabilities {
     pub exchange: String,
     pub features: ExchangeDataCapabilities,
     pub market_stats: MarketStatsCapabilities,
-    pub funding_rate_history: FeatureCapability,
+    /// What `GET /v1/market-history` has, by metric.
+    pub history: BTreeMap<HistoryMetric, HistoryCapability>,
     /// Admission limits of the shared realtime acquisition. `null` for an
     /// adapter that manages its own upstream connections.
     #[serde(default)]
     pub realtime_limits: Option<RealtimeLimits>,
+}
+
+/// The figures of `GET /v1/market-history`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryMetric {
+    Funding,
+    OpenInterest,
+    Premium,
+    LongShortAccounts,
+    LongShortTopAccounts,
+    LongShortTopPositions,
+    MarginPositions,
+    Liquidations,
+}
+
+impl HistoryMetric {
+    pub const ALL: [Self; 8] = [
+        Self::Funding,
+        Self::OpenInterest,
+        Self::Premium,
+        Self::LongShortAccounts,
+        Self::LongShortTopAccounts,
+        Self::LongShortTopPositions,
+        Self::MarginPositions,
+        Self::Liquidations,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCapability {
+    pub state: CapabilityState,
+    pub reason: Option<String>,
+    /// The exchange's or the recorder's earliest time, ms. A market may begin
+    /// later.
+    pub from: Option<i64>,
+    /// Only those the source fills. Empty for funding, which takes none.
+    pub intervals: Vec<String>,
+    pub products: Vec<UnifiedMarketType>,
 }
 
 /// How much realtime acquisition one venue may hold for all clients together.

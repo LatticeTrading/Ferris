@@ -925,7 +925,7 @@ Delivery contract:
 4. Each update includes catalog identity/display columns. Present field objects replace prior objects atomically (including null value); absent fields are unchanged. New rows and identity/active changes include all requested fields. Remove only IDs in `removedMarketIds`.
 5. Complete source states coalesce before delta construction, at most once per second. Coverage and new receipt timestamps are changes even if rates are unchanged. Slow-client queue failure closes the connection; reconnect/resubscribe starts a new generation/full snapshot. There is no durable replay.
 
-The original integrated pass exercised `marketstats` over `/v1/ws` for all six original venues and observed ordered snapshot→delta delivery, including a zero/null numeric update at revision 2. Phase acceptance and exercised verification are recorded in [FERRIS_V2_PLAN.md](FERRIS_V2_PLAN.md#phase-tracker). No frontend implementation or funding-history endpoint is included.
+The original integrated pass exercised `marketstats` over `/v1/ws` for all six original venues and observed ordered snapshot→delta delivery, including a zero/null numeric update at revision 2. Phase acceptance and exercised verification are recorded in [FERRIS_V2_PLAN.md](FERRIS_V2_PLAN.md#phase-tracker). No frontend implementation is included.
 
 ### Numeric Statistics Units
 
@@ -1610,6 +1610,69 @@ curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### Market history
+
+#### `GET /v1/market-history`
+
+The past of one figure of one market. An exchange's own past is asked in pages that everybody shares; what it lacks comes from the [recorder](#recorder), where that is on. Without a recorder the exchanges' own past is served all the same.
+
+| Parameter | Meaning |
+|---|---|
+| `exchange`, `marketId` | As `fetchMarkets` gives them. |
+| `metric` | `funding`, `openInterest`, `premium`. `longShortAccounts`, `longShortTopAccounts`, `longShortTopPositions`, `marginPositions` and `liquidations` are known names that answer `501` so far. |
+| `interval` | `5m`, `15m`, `1h`, `4h` or `1d`. Required, except for `funding`, which refuses it. |
+| `until` | ms, exclusive. Default: now. |
+| `limit` | 1 to 1,500, default 500. |
+
+```json
+{
+  "source": "bybit", "sourceUrl": "https://www.bybit.com", "fetchedAt": 1798359733810, "stale": false,
+  "exchange": "bybit", "marketId": "[\"bybit\",\"perp\",\"linear\",null,\"BTCUSDT\"]",
+  "metric": "openInterest", "interval": "1h", "method": null,
+  "availableFrom": 1596412800000, "partial": false, "note": null,
+  "segments": [{"from": 1798351200000, "until": 1798358400000, "by": "venue"},
+               {"from": 1798358400000, "until": 1798362000000, "by": "recorder"}],
+  "columns": ["time", "amount", "value"],
+  "points": [[1798351200000, 35870.902, null], [1798354800000, 35682.767, null], [1798358400000, 35625.8, null]],
+  "older": 1798351200000
+}
+```
+
+- Points are oldest first, one per time. **`time` is the start of a bucket and the value the last one in it,** as the close of a candle. A snapshot an exchange takes at 13:00 is therefore the point of 12:00 at `1h`. A bucket nothing is known of is left out.
+- `older` is the `until` of the next page back, `null` at the beginning. A page can hold fewer points than `limit`, or none, and still have an `older`: one request reads at most four pages of the exchange.
+- `segments` say where each stretch comes from: `venue` or `recorder`. A bucket never mixes the two, and the exchange's own value wins.
+- `availableFrom` is the earliest known time, `null` if it is not known. `stale` is true when an exchange did not answer and an older page is served.
+
+| `metric` | `columns` after `time` | Meaning |
+|---|---|---|
+| `funding` | `ratePercent`, `intervalMs`, `annualizedPercent` | What was settled at that time, percent of the position, positive when longs pay. The interval is the time since the settlement before, `null` for the first one; the rate a year is simple. |
+| `openInterest` | `amount`, `value` | One side, in the base, and in the quote. An exchange that gives only one of them leaves the other `null`. |
+| `premium` | `premiumPercent` | `method` says over what: `mark` is the mark price over the index, as in the statistics; `markOverSpot` the mark over the spot price (Bitfinex, Phoenix); `impact` the price of a larger order over the oracle's, averaged over the hour (Hyperliquid). |
+
+| Exchange | Funding since | Open interest | Premium |
+|---|---|---|---|
+| Binance | 2019-09-10 | 30 days, then the recorder; COIN-M: the recorder only | candles since 2019-12-23 |
+| Bybit | 2018-11-14 | since 2020-08-03 | candles since 2018-11-14; a dated future over its perpetual's index |
+| Hyperliquid | 2023-05-12 | the recorder | since 2023-05-12, `1h` and longer |
+| Lighter | 2025-01-17 | the recorder | the recorder |
+| Aster | 2021-08-27 | the recorder | candles since 2021-08-27; the running bucket from the recorder |
+| Extended | 2025-07-18 | since 2025-07-30 at `1h`, `4h`, `1d`; finer: the recorder | candles since 2024-07-26 |
+| Apex | 2024-07-22 | the recorder | the recorder |
+| Bitfinex | 2019-08-22 | since 2019-08-22, 12 days a request | the same |
+| KuCoin | 2020-03-30 | 7 days, `1d` 88 days, then the recorder | the recorder |
+| Nado | the recorder | since 2025-11-17 | the recorder |
+| Phoenix | 2025-11-18 | since 2025-11-18 | since 2025-11-18 |
+| TxFlow | the recorder | the recorder | the recorder |
+| Variational | the recorder | the recorder | none |
+
+A market begins later where it was listed later. Nado, Variational and TxFlow publish no settled rates: theirs are the rates the recorder saw in the ten minutes before each settlement, and `note` says so. Bybit's `singleOpenInterest` is exactly half of its `openInterest` in the whole past since August 2020, so there is no jump in it. Binance's own history of COIN-M counts 4 to 13% more contracts than its live figure of the same market, which is why it is not used.
+
+A page whose last bucket has ended is kept for 24 hours, the newest one until its next bucket, 60 seconds at least; at most 2,000 pages in all. Each exchange gets at most a fifth of its published limit from this route. Binance's `/futures/data` shares the budget of the recorder, and Hyperliquid's requests count as background work in `HYPERLIQUID_WEIGHT`.
+
+Errors are `{code, message}`: `400 VALIDATION_ERROR` and `BAD_SYMBOL`, `422 INVALID_EXCHANGE`, `501 UNSUPPORTED_FEATURE` with one sentence when neither the exchange nor the recorder will have it (also for an exchange named in `SOURCES_OFF`), `502 UPSTREAM_REQUEST_FAILED` and `UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, and `503 RECORDER_OFF` where only the recorder has it.
+
+`GET /v1/capabilities` lists the same for each exchange under `history`, by metric: `{state, reason, from, intervals, products}`. `from` is the earliest time of the exchange or the recorder, not of a market. `intervals` has only those that are really filled and is empty for `funding`.
+
 ### Recorder
 
 Ferris can keep the past of every perpetual and dated future: open interest, mark price, index price, funding and 24h volume, one value a minute, in one SQLite file. It is off unless a setting names a folder; `GET /v1/recorder…` then answers `503 RECORDER_OFF`. Neither route asks an exchange for anything.
@@ -1827,7 +1890,7 @@ Defaults:
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)
 - `MEMPOOL_REQUESTS_PER_MINUTE` (default: `60`; upstream budget across all `/v1/bitcoin` routes)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
-- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. So far the recorder skips an exchange named here)
+- `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)
 - `LIGHTER_REST_BASE_URL` (default: `https://mainnet.zklighter.elliot.ai`; CCXT catalog, snapshots, and statistics polling)
