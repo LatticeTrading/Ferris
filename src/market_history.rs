@@ -55,9 +55,10 @@ mod open_interest;
 mod phoenix;
 mod premium;
 mod settled;
-mod upstream;
+pub(crate) mod upstream;
 
 pub use long_short::Ratios;
+pub(crate) use market::Listing;
 pub(crate) use offer::{about, capabilities};
 pub use settled::Settlements;
 
@@ -82,7 +83,7 @@ const INTERVALS: [(&str, i64); 5] = [
 ];
 
 /// Without the noise of a calculation: twelve digits.
-fn tidy(value: f64) -> f64 {
+pub(crate) fn tidy(value: f64) -> f64 {
     format!("{value:.11e}").parse().unwrap_or(value)
 }
 
@@ -248,6 +249,23 @@ impl MarketHistory {
                 settled,
             }),
         })
+    }
+
+    /// The clients and budgets, for the other routes about one market.
+    pub(crate) fn upstream(&self) -> &Upstream {
+        &self.inner.upstream
+    }
+
+    /// An exchange's id as the registry has it, unless it is switched off.
+    pub(crate) fn exchange(&self, name: &str) -> Result<String, HistoryError> {
+        let exchange = name.trim().to_ascii_lowercase();
+        if !self.inner.downloads.contains_key(&exchange) {
+            return Err(HistoryError::InvalidExchange(exchange));
+        }
+        if (self.inner.is_off)(&exchange) {
+            return Err(HistoryError::SourceOff(about(&exchange).0));
+        }
+        Ok(exchange)
     }
 
     fn slot(&self, key: &str) -> Arc<Slot> {

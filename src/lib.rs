@@ -2,6 +2,7 @@ pub mod breadth;
 pub mod census;
 pub mod coins;
 pub mod config;
+pub mod contract;
 pub mod correlations;
 pub mod daily_closes;
 pub mod defillama;
