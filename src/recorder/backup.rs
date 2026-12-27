@@ -6,14 +6,14 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::{
     log::{date, dated_files},
-    store::{create_tables, open_writable, transact, StoreError, PAGE_SIZE},
+    store::{create_tables, open_writable, or_empty, transact, StoreError, PAGE_SIZE},
     FIELDS,
 };
 
 pub(super) const FOLDER: &str = "backup";
 /// The tables of a file. The first two are whole in each, the others hold the
 /// rows of its day.
-const TABLES: [&str; 6] = ["market", "backfill", "block", "hourly", "total", "depth"];
+const TABLES: [&str; 6] = ["market", "backfill", "block", "hourly", "total", "book"];
 
 /// Copies what the database holds of `day` into `backup/<date>.sqlite`.
 pub(super) fn write(conn: &mut Connection, folder: &Path, day: i64) -> Result<(), StoreError> {
@@ -70,10 +70,10 @@ fn copy_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
         }
         let hours = (day * 24, day * 24 + 23);
         db.execute(
-            "INSERT INTO backup.depth
-             SELECT depth.* FROM main.market CROSS JOIN main.depth AS depth
-             ON depth.market = market.id AND depth.hour BETWEEN ?1 AND ?2",
-            hours,
+            "INSERT INTO backup.book
+             SELECT book.* FROM main.market CROSS JOIN main.book AS book
+             ON book.market = market.id AND book.minute BETWEEN ?1 AND ?2",
+            (day * 1_440, day * 1_440 + 1_439),
         )?;
         db.execute(
             "INSERT INTO backup.hourly SELECT * FROM main.hourly WHERE hour BETWEEN ?1 AND ?2",
@@ -146,9 +146,10 @@ fn take_day(conn: &mut Connection, day: i64) -> Result<(), StoreError> {
     }
     transact(conn, |db| {
         for table in TABLES {
-            db.execute_batch(&format!(
+            // Older files lack the tables that came later.
+            or_empty(db.execute_batch(&format!(
                 "INSERT OR REPLACE INTO main.{table} SELECT * FROM backup.{table}"
-            ))?;
+            )))?;
         }
         db.execute(
             "INSERT OR REPLACE INTO day (day, hours_due, backup_due) VALUES (?1, 0, 0)",

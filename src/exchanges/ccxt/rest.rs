@@ -212,9 +212,12 @@ pub(super) async fn fetch_snapshot(
                     let duration = provider.timeframe_millis(timeframe).ok_or_else(|| {
                         ExchangeError::UpstreamData("invalid stock candle duration".into())
                     })?;
+                    // Apex answers with the newest candles up to and including the
+                    // end: one more would push out the first.
+                    let steps = limit as i64 - i64::from(venue == Venue::Apex);
                     until = Some(
                         duration
-                            .checked_mul(limit as i64)
+                            .checked_mul(steps)
                             .and_then(|span| since.checked_add(span))
                             .ok_or_else(|| {
                                 ExchangeError::BadSymbol("candle time range is too large".into())

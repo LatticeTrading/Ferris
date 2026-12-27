@@ -21,7 +21,7 @@ use ferris_market_data_backend::{
     impact,
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
-    recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
+    recorder::{self, books::Books, past::Past, rounds::Rounds, Recorder, RecorderConfig},
     sources, us_close,
     web::{self, AppState},
 };
@@ -108,6 +108,7 @@ async fn main() -> anyhow::Result<()> {
     if !off.is_empty() {
         info!(?off, "sources switched off");
     }
+    let books = Books::start(&recorder, &registry);
     let rounds = Rounds::start(&recorder, &registry, state.market_stats());
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
@@ -176,6 +177,7 @@ async fn main() -> anyhow::Result<()> {
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
     past.stop().await;
+    books.stop().await;
     rounds.stop().await;
     recorder.stop().await;
     state

@@ -166,7 +166,7 @@ impl Rounds {
 }
 
 /// The next round `offset` ms into a minute: its slot, and how long until it.
-fn next_round(now: i64, offset: i64) -> (i64, Duration) {
+pub(super) fn next_round(now: i64, offset: i64) -> (i64, Duration) {
     let slot = (now - offset).div_euclid(MINUTE) * MINUTE + MINUTE;
     let wait = slot + offset - now;
     (slot, Duration::from_millis(wait as u64))
@@ -337,7 +337,7 @@ fn is_due(every: i64, slow: bool, fresh: bool, slot: i64) -> bool {
 
 /// Whether an exchange refused a request for its rate. A failed part of an
 /// answer is only a message; stock CCXT puts the kind of error in it.
-fn is_refusal(message: &str) -> bool {
+pub(super) fn is_refusal(message: &str) -> bool {
     [
         "[RateLimitExceeded]",
         "[DDoSProtection]",

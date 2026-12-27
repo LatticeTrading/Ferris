@@ -410,6 +410,9 @@ async fn apex_http_snapshots_aliases_limits_and_bulk_statistics() {
     assert_eq!(trades[0]["cost"], Value::Null); // stock's minimum-size multiplier is invalid
     let candles = h.post("fetchOHLCV", json!({"symbol":"BTC","timeframe":"1m","since":TIME,"limit":500,"params":{"endTime":TIME+60000}}), StatusCode::OK).await;
     assert_eq!(candles.as_array().unwrap().len(), 2);
+    // Without an end Apex would answer with its newest candles.
+    let since = json!({"symbol":"BTC","timeframe":"1m","since":TIME,"limit":200});
+    h.post("fetchOHLCV", since, StatusCode::OK).await;
     h.post(
         "fetchOHLCV",
         json!({"symbol":"BTC","timeframe":"M"}),
@@ -552,7 +555,13 @@ async fn apex_http_snapshots_aliases_limits_and_bulk_statistics() {
             && candles[0].contains("end=1700000060")
             && candles[0].contains("limit=200")
     );
-    assert!(candles[1].contains("interval=M"));
+    // 200 candles, the last one included: 199 minutes after the first.
+    assert!(
+        candles[1].contains("start=1700000000") && candles[1].contains("end=1700011940"),
+        "{}",
+        candles[1]
+    );
+    assert!(candles[2].contains("interval=M"));
     h.stop().await;
 }
 
