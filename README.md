@@ -1678,6 +1678,7 @@ Published figures over time, from many sources in one shape. Nothing is asked be
 | Series | Source | Kept |
 |---|---|---|
 | `protocol.{slug}.tvl`, any DefiLlama slug | DefiLlama | as [`/v1/defillama/protocol/{slug}`](#get-v1defillamaprotocolslug) |
+| `stablecoins.supply`, `stablecoins.` with `usdt.supply`, `usdc.supply`, `chain.{name}.supply` for `ethereum`, `tron`, `solana`, `bsc`, `base`, `arbitrum`, `hyperliquid`. Dollar coins only | DefiLlama | 1 h |
 | `market.fear-greed` | alternative.me | as [`/v1/fear-greed`](#fear--greed-index) |
 | `asset.btc.` with `hashrate`, `difficulty`, `block-reward`, `block-fees` | mempool.space | 1 h |
 | `market.open-interest`, `exchange.{id}.open-interest`; for coins that had $10M open since the start `asset.{coin}.` with `open-interest`, `open-interest-share`, `funding`. Hourly | the [recorder](#recorder); without it they are not listed | 1 min |

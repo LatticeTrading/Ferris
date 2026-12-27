@@ -3,6 +3,10 @@
 //!
 //! `protocol.{slug}.…` takes any of its thousands of slugs, so those series are
 //! found by a search and not listed. A slug may have dots: `pump.fun`.
+//!
+//! A dataset is named `{kind}/{what}`. One file per kind beyond value locked.
+
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -13,6 +17,8 @@ use crate::{
         Shape, Source, Step, Unit,
     },
 };
+
+mod stablecoins;
 
 pub struct DefiLlama(DefiLlamaService);
 
@@ -76,7 +82,7 @@ impl Provider for DefiLlama {
     }
 
     fn series(&self) -> Vec<SeriesInfo> {
-        Vec::new()
+        stablecoins::series()
     }
 
     /// By name, slug or token, largest value locked first.
@@ -113,13 +119,18 @@ impl Provider for DefiLlama {
         Ok(is_known.then(|| tvl(slug, name)))
     }
 
-    fn refresh(&self, _: &str) -> Refresh {
-        Refresh::AT_HAND
+    fn refresh(&self, dataset: &str) -> Refresh {
+        match dataset.split_once('/') {
+            // From the service's own cache.
+            Some(("tvl", _)) => Refresh::AT_HAND,
+            _ => Refresh::daily(Duration::from_secs(3600)),
+        }
     }
 
     async fn load(&self, dataset: &str, _: &Context) -> Result<Loaded, SeriesError> {
         match dataset.split_once('/') {
             Some(("tvl", slug)) => self.tvl(slug).await,
+            Some(("stablecoins", which)) => stablecoins::load(&self.0, which).await,
             _ => Err(SeriesError::NotFound(dataset.into())),
         }
     }
