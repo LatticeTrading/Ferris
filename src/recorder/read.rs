@@ -155,6 +155,29 @@ impl Recorder {
             .await
     }
 
+    /// Every market of one exchange, as stored. It unpacks a block of each for
+    /// every day of the span: for minutes of one day, not for months.
+    pub async fn exchange_history(
+        &self,
+        exchange: &str,
+        field: Field,
+        span: Span,
+    ) -> Result<Vec<History>, StoreError> {
+        let recorded = self.recorded()?;
+        let live = recorded.live.clone();
+        let markets = live
+            .read()
+            .markets
+            .iter()
+            .filter(|market| market.identity.exchange == exchange)
+            .cloned()
+            .collect();
+        recorded
+            .readers
+            .read(move |conn| histories(&live, conn, markets, field, In::Stored, span))
+            .await
+    }
+
     /// All markets at one instant, as stored: the last value at most 10
     /// minutes old. Cheap for the running day and for a full hour of any day.
     /// Any other minute unpacks a block of every market, about 0.2 s: never on

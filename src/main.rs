@@ -21,7 +21,7 @@ use ferris_market_data_backend::{
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
     recorder::{self, rounds::Rounds, Recorder, RecorderConfig},
-    sources,
+    sources, us_close,
     web::{self, AppState},
 };
 use tokio::signal;
@@ -125,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare
         // compresses towards browsers, but the way to it, and clients that go
