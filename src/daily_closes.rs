@@ -14,7 +14,7 @@ use std::{
 };
 
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::{sync::Notify, task::JoinHandle, time::Instant};
 
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     hyperliquid,
     models::{CapabilityState, FetchOhlcvParams},
     proxy_cache::now_ms,
-    recorder::{read::Closes, Job, Recorder, StoreError, DAY, HOUR, MINUTE},
+    recorder::{read::Closes, Identity, Job, Recorder, StoreError, DAY, HOUR, MINUTE},
 };
 
 /// A day's candle is taken for final this long after it ended.
@@ -73,6 +73,19 @@ fn page(exchange: &str) -> i64 {
         "apex" | "kucoin" => 200,
         "lighterxyz" | "nado" => 500,
         _ => 1_000,
+    }
+}
+
+/// How the exchange is asked for a market: symbol and parameters.
+fn request(market: &Identity) -> (&str, Value) {
+    match market.exchange.as_str() {
+        // These know their own ids only.
+        "phoenix" | "txflow" => (&market.native_id, json!({})),
+        // Contracts settled in the coin are a catalog of their own.
+        "binance" | "bybit" if market.settle.as_ref() == Some(&market.base) => {
+            (&market.market_id, json!({"category": "inverse"}))
+        }
+        _ => (&market.market_id, json!({})),
     }
 }
 
@@ -392,6 +405,9 @@ impl Fetcher {
 
     async fn fetch(&mut self, load: &Load) -> Result<Vec<(i64, f64)>, Failure> {
         let page = page(self.exchange.id());
+        let market = self.recorder.market(&load.market_id);
+        let market = market.ok_or_else(|| Failure::Failed("never recorded".into(), HOUR))?;
+        let (symbol, params) = request(&market.identity);
         let mut closes = Vec::new();
         let mut from = load.from;
         while from < load.until {
@@ -404,11 +420,11 @@ impl Fetcher {
             let limit = ((until - from) / DAY).min(page);
             self.turn(limit as usize).await?;
             let answer = self.exchange.fetch_ohlcv(FetchOhlcvParams {
-                symbol: load.market_id.clone(),
+                symbol: symbol.into(),
                 timeframe: Some("1d".into()),
                 since: Some(from as u64),
                 limit: Some(limit as usize),
-                params: json!({}),
+                params: params.clone(),
             });
             let Ok(answer) = tokio::time::timeout(TIMEOUT, answer).await else {
                 return Err(Failure::Failed("no answer in time".into(), HOUR));

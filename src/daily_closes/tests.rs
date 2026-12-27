@@ -183,3 +183,20 @@ fn a_new_day_is_asked_for_ten_minutes_after_midnight() {
     assert_eq!(missing(recent, from, midnight), Some((from, from + DAY)));
     assert_eq!(missing(Some((from - DAY, midnight)), from, midnight), None);
 }
+
+#[test]
+fn a_market_is_asked_for_by_the_name_its_exchange_knows() {
+    let mut market = row("id", 0).identity;
+    let mut ask = |exchange: &str, native_id: &str, settle: &str| {
+        market.exchange = exchange.into();
+        market.native_id = native_id.into();
+        market.base = "BTC".into();
+        market.settle = Some(settle.into());
+        let (symbol, params) = request(&market);
+        (symbol.to_string(), params)
+    };
+    assert_eq!(ask("bybit", "BTCUSDT", "USDT"), ("id".into(), json!({})));
+    let inverse = json!({"category": "inverse"});
+    assert_eq!(ask("bybit", "BTCUSD", "BTC"), ("id".into(), inverse));
+    assert_eq!(ask("txflow", "35", "USDC"), ("35".into(), json!({})));
+}
