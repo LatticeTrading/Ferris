@@ -1,3 +1,4 @@
+pub mod census;
 pub mod coins;
 pub mod config;
 pub mod defillama;

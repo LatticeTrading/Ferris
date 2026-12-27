@@ -470,10 +470,7 @@ impl HyperliquidStats {
 
         let (chunks, arriving) = mpsc::channel(CHUNKS_AHEAD);
         let parser = tokio::task::spawn_blocking(move || {
-            serde_json::from_reader(BufReader::new(Arriving {
-                chunks: arriving,
-                current: Bytes::new(),
-            }))
+            serde_json::from_reader(BufReader::new(Arriving::new(arriving)))
         });
         let mut length = 0;
         while let Some(chunk) = response.chunk().await.map_err(request_error)? {
@@ -504,9 +501,18 @@ fn request_error(error: reqwest::Error) -> HyperliquidStatsError {
 }
 
 /// The body of a response, read on a blocking thread while it arrives.
-struct Arriving {
+pub(crate) struct Arriving {
     chunks: mpsc::Receiver<Bytes>,
     current: Bytes,
+}
+
+impl Arriving {
+    pub(crate) fn new(chunks: mpsc::Receiver<Bytes>) -> Self {
+        Self {
+            chunks,
+            current: Bytes::new(),
+        }
+    }
 }
 
 impl Read for Arriving {

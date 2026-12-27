@@ -6,6 +6,13 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
+    census::{
+        self,
+        hyperliquid::HyperliquidWallets,
+        jupiter::{Jupiter, JupiterConfig},
+        trades::Trades,
+        Census, CensusConfig,
+    },
     config::Config,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
@@ -77,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let census_config = CensusConfig::from_env().context("invalid census settings")?;
     let config = Config::from_env().context("failed to load configuration")?;
     let addr: SocketAddr = format!("{}:{}", config.host, config.port)
         .parse()
@@ -157,6 +165,28 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
+    let jupiter = Jupiter::new(JupiterConfig::from_env().context("invalid Jupiter settings")?)
+        .context("failed to start Jupiter's census")?;
+    let trades = Trades::new(
+        &config.hyperliquid_base_url,
+        ccxt.hyperliquid_contexts().clone(),
+        hyperliquid::budget().clone(),
+    )
+    .context("failed to prepare Hyperliquid's trades")?;
+    let wallets = HyperliquidWallets::new(
+        &config.hyperliquid_base_url,
+        hyperliquid::budget().clone(),
+        ccxt.hyperliquid_contexts().clone(),
+        trades,
+        hyperliquid_stats.clone(),
+    )
+    .context("failed to prepare Hyperliquid's census")?;
+    let census = Census::start(
+        census_config,
+        vec![Arc::new(wallets), Arc::new(jupiter)],
+        hyperliquid::budget().clone(),
+    )
+    .await;
     let apps = AppsConfig::from_env(&config.hyperliquid_base_url);
     apps::job::start(&recorder, apps.clone(), hyperliquid::budget().clone())
         .context("failed to start reading Hyperliquid's apps")?;
@@ -198,6 +228,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(mempool_space::router(mempool_space))
         .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(series::router(series))
+        .merge(census::router(census.clone()))
         .merge(events::router(events.clone()))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(liquidation_history::router(
@@ -247,6 +278,7 @@ async fn main() -> anyhow::Result<()> {
     // Cancel acquisition before awaiting Axum's in-flight HTTP drain. Upgraded
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
+    census.stop().await;
     past.stop().await;
     settlements.stop().await;
     rounds.stop().await;
