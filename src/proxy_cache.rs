@@ -1,5 +1,5 @@
 //! Cache slot behind the read-through proxies (DefiLlama, Ethos, Fear & Greed,
-//! mempool.space).
+//! mempool.space, Hyperliquid's statistics files).
 //!
 //! A slot has at most one refresh at a time. It runs as its own task, so it
 //! can fill the cache after the caller that started it disconnected. A caller

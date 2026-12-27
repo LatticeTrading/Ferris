@@ -47,6 +47,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Browsers may remember a CORS preflight answer for two hours (`Access-Control-Max-Age: 7200`).
 - DefiLlama TVL proxy: `GET /v1/defillama/protocols`, `GET /v1/defillama/protocol/{slug}`; see [DefiLlama TVL](#defillama-tvl)
 - Crypto Fear & Greed Index: `GET /v1/fear-greed`; see [Fear & Greed Index](#fear--greed-index)
+- Hyperliquid's traders and vaults ranked, and the names they chose: `GET /v1/hyperliquid/traders`, `GET /v1/hyperliquid/vaults`, `GET /v1/hyperliquid/names`; see [Hyperliquid traders and vaults](#hyperliquid-traders-and-vaults)
 - What an exchange's markets cost at New York's last stock market close: `GET /v1/us-close`; see [Recorder](#recorder)
 - The recorder's state and every recorded market in dollars with its changes: `GET /v1/recorder`, `GET /v1/recorder/markets`; the same added up by exchange and by coin: `GET /v1/market-totals`; see [Recorder](#recorder)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
@@ -1624,6 +1625,56 @@ curl 'http://127.0.0.1:8787/v1/fear-greed?days=3'
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, `503 UPSTREAM_RATE_LIMITED`.
 
+### Hyperliquid traders and vaults
+
+Who earns on [Hyperliquid](https://app.hyperliquid.xyz/leaderboard): about 49,000 wallets of its leaderboard and 9,500 vaults, from the two files behind its own pages (40 MB and 14 MB). Ferris downloads a file when somebody asks and its rows are older than 30 minutes, one file at a time, and keeps the served fields in memory. Hyperliquid rewrites the files about once an hour. An expired table is served with `stale: true` while a new one downloads, and for up to 6 hours if that fails. The files cost nothing of Hyperliquid's request weight.
+
+Ratios are fractions: `0.0127` is 1.27%. Amounts are US dollars, addresses lower case, and `null` is unknown. Names are chosen by the wallets and vaults themselves and prove nothing; characters that are invisible or turn text around are removed.
+
+#### `GET /v1/hyperliquid/traders`
+
+| Parameter | Meaning |
+|---|---|
+| `period` | `day`, `week`, `month` (default) or `allTime`, for `pnl`, `roi` and `volume` |
+| `sort` | `pnl` (default), `roi`, `volume` or `accountValue`. Unknown values come last in either order |
+| `order` | `desc` (default) or `asc` |
+| `minAccountValue` | Least account value |
+| `search` | Text contained in the name or address. Case-insensitive |
+| `limit` | 1 to 1,000, default 500 |
+
+```bash
+curl 'http://127.0.0.1:8787/v1/hyperliquid/traders?limit=5'
+```
+
+```json
+{
+  "source": "hyperliquid",
+  "sourceUrl": "https://app.hyperliquid.xyz/leaderboard",
+  "fetchedAt": 1798364400000,
+  "stale": false,
+  "period": "month",
+  "total": 48875,
+  "traders": [
+    {
+      "address": "0x85ecf584f25db6f146718b86d493e33c5af72052", "name": null,
+      "accountValue": 53033399.74, "pnl": 2308289.97, "roi": 0.0346719886, "volume": 35924370192.51
+    }
+  ]
+}
+```
+
+`total` counts the matches before `limit`.
+
+#### `GET /v1/hyperliquid/vaults`
+
+`period`, `order`, `search` and `limit` as above, `sort` by `tvl` (default), `apr`, `pnl` or `createdAt`, `minTvl`, and `closed=true` to add closed vaults. Rows have `address`, `name`, `leader`, `relationship` (`normal`, `parent` or `child`), `tvl`, `apr`, `pnl`, `createdAt` and `closed`. Children, such as the strategies of HLP, appear only when `search` finds them, because their money is part of the parent's `tvl`.
+
+#### `GET /v1/hyperliquid/names`
+
+Every name of an open vault or a wallet, about 4,500, as rows of `[address, name, kind]` with the kind `vault` or `wallet`. Names are cut at 40 characters. `fetchedAt` is the older of the two files'. If one of them cannot be had, the names of the other are the answer, with `stale: true`. No parameters.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, and `503 SOURCE_OFF` if `SOURCES_OFF` names `hyperliquid`.
+
 ### Market history
 
 #### `GET /v1/market-history`
@@ -1899,6 +1950,7 @@ Defaults:
 - `DEFILLAMA_CACHE_TTL_SECONDS` (default: `1800`; how long the protocol list and each protocol's TVL are reused before DefiLlama is asked again)
 - `FEAR_GREED_BASE_URL` (default: `https://api.alternative.me`; `/fng/` is appended)
 - `FEAR_GREED_CACHE_TTL_SECONDS` (default: `3600`; longest the Fear & Greed history is reused; it is also refreshed shortly after each daily update)
+- `HYPERLIQUID_STATS_BASE_URL` (default: `https://stats-data.hyperliquid.xyz/Mainnet`; the folder of the files `leaderboard` and `vaults`)
 - `MEMPOOL_BASE_URL` (default: `https://mempool.space/api`; a self-hosted mempool instance serves the same paths)
 - `MEMPOOL_LIVE_TTL_SECONDS` (default: `30`; cache TTL for fees, mempool, latest blocks, the current epoch and `2h`/`24h` series)
 - `MEMPOOL_CHART_TTL_SECONDS` (default: `600`; cache TTL for longer chart periods)

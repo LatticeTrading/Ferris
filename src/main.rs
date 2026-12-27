@@ -18,6 +18,7 @@ use ferris_market_data_backend::{
     },
     fear_greed::{self, FearGreedService},
     hyperliquid::{self, budget::Limits},
+    hyperliquid_stats::{self, HyperliquidStats},
     impact,
     market_history::{self, MarketHistory},
     mempool_space::{self, MempoolSpaceService},
@@ -125,6 +126,8 @@ async fn main() -> anyhow::Result<()> {
     let defillama = DefiLlamaService::from_env().context("failed to start DefiLlama client")?;
     let ethos = EthosService::from_env().context("failed to start Ethos client")?;
     let fear_greed = FearGreedService::from_env().context("failed to start Fear & Greed client")?;
+    let hyperliquid_stats =
+        HyperliquidStats::from_env().context("failed to start Hyperliquid statistics client")?;
     let mempool_space =
         MempoolSpaceService::from_env().context("failed to start mempool.space client")?;
 
@@ -145,6 +148,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(fear_greed::router(fear_greed))
         .merge(ethos::router(ethos))
         .merge(mempool_space::router(mempool_space))
+        .merge(hyperliquid_stats::router(hyperliquid_stats))
         .merge(us_close::router(recorder.clone(), exchanges.clone()))
         .merge(recorder::router(recorder.clone(), exchanges))
         // Snapshots run to 1.2 MB of JSON, the DefiLlama list to 3 MB. Cloudflare

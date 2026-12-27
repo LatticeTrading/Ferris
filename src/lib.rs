@@ -6,6 +6,7 @@ pub mod ethos;
 pub mod exchanges;
 pub mod fear_greed;
 pub mod hyperliquid;
+pub mod hyperliquid_stats;
 pub mod impact;
 pub mod market_history;
 pub mod market_stats;
