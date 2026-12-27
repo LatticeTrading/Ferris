@@ -135,6 +135,7 @@ fn earnings(path: &str) -> Option<Value> {
         "/overview/fees?dataType=dailyFees" => overview(&["hyperliquid-perps"]),
         "/overview/fees?dataType=dailyRevenue" => overview(&["hyperliquid-perps"]),
         "/overview/fees?dataType=dailyHoldersRevenue" => overview(&[]),
+        "/overview/dexs?dataType=dailyVolume" => overview(&["hyperliquid-perps"]),
         "/summary/fees/hyperliquid?dataType=dailyFees" => by_day(10.0),
         "/summary/fees/hyperliquid?dataType=dailyRevenue" => by_day(4.0),
         "/coins/hyperliquid/market_chart?vs_currency=usd&days=365&interval=daily" => json!({
@@ -304,6 +305,105 @@ async fn a_venues_share_is_of_the_perpetuals_that_were_open() {
     let options = "/v1/series/perp-dex.derive-v3-options.open-interest";
     assert_eq!(harness.get(options).await.0, StatusCode::NOT_FOUND);
     assert_eq!(upstream.calls().len(), 2);
+}
+
+fn activity(path: &str) -> Option<Value> {
+    let protocol = |name: &str, category: &str, doublecounted: bool| {
+        json!({"name": name, "displayName": name, "category": category,
+               "doublecounted": doublecounted})
+    };
+    let protocols = json!([
+        protocol("pump.fun", "Launchpad", false),
+        protocol("Flap \"sh\"", "Launchpad", false),
+        protocol("Bags", "Launchpad", true),
+        protocol("Uniswap V4", "Dexs", false),
+        protocol("Curve DEX", "Dexs", false),
+        protocol("EulerSwap", "Dexs", true),
+        protocol("Polymarket", "Prediction Market", false),
+    ]);
+    Some(match path {
+        "/overview/dexs?excludeTotalDataChart=true" => json!({
+            "totalDataChart": [],
+            "totalDataChartBreakdown": [
+                [ago(4), {"Curve DEX": 30, "Polymarket": 5e9}],
+                [ago(3), {"Curve DEX": 30, "Uniswap V4": 70, "pump.fun": 90, "Flap \"sh\"": 10,
+                          "Bags": 7, "EulerSwap": 7}],
+                [ago(2), {"Curve DEX": 0.5, "Uniswap V4": 99.5, "pump.fun": 80, "Flap \"sh\"": 20}],
+                // pump.fun is a day behind. That Curve is, makes no difference.
+                [ago(1), {"Uniswap V4": 120, "Flap \"sh\"": 20}],
+                [ago(0), {"Uniswap V4": 3, "Flap \"sh\"": 2}],
+            ],
+            "total24h": 1, "protocols": protocols,
+        }),
+        "/overview/fees?excludeTotalDataChart=true" => json!({
+            "totalDataChartBreakdown": [
+                [ago(1), {"pump.fun": 2, "Flap \"sh\"": null, "Uniswap V4": 9}],
+            ],
+            "protocols": protocols,
+        }),
+        "/protocols" => json!([{"slug": "pump.fun", "name": "pump.fun", "tvl": null}]),
+        "/summary/dexs/pump.fun?dataType=dailyVolume" => json!({
+            "name": "pump.fun", "totalDataChart": [[ago(2), 80]],
+        }),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn launchpads_and_dexs_are_added_up_to_the_last_complete_day() {
+    let (upstream, harness) = start(activity).await;
+    let listed = harness.ids("?group=dexs%20and%20launchpads").await;
+    assert_eq!(listed, ["dex.volume", "launchpad.volume", "launchpad.fees"]);
+
+    let body = harness.body("/v1/series/launchpad.volume").await;
+    assert_eq!(days(&body), [(3, 100.0), (2, 100.0)]);
+    assert_eq!(
+        body["parts"],
+        json!([{"name": "pump.fun", "value": 80.0}, {"name": "Flap \"sh\"", "value": 20.0}])
+    );
+    assert_eq!(
+        (&body["shape"], &body["partial"]),
+        (&json!("flow"), &json!(false))
+    );
+    let body = harness.body("/v1/series/dex.volume").await;
+    assert_eq!(days(&body), [(4, 30.0), (3, 100.0), (2, 100.0), (1, 120.0)]);
+    assert_eq!(upstream.calls().len(), 1);
+    let body = harness.body("/v1/series/launchpad.fees").await;
+    assert_eq!(days(&body), [(1, 2.0)]);
+    let body = harness.body("/v1/series/protocol.pump.fun.volume").await;
+    assert_eq!(
+        (days(&body), &body["name"]),
+        (vec![(2, 80.0)], &json!("pump.fun volume"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "calls DefiLlama"]
+async fn live_activity() {
+    let mut setup = Setup::new();
+    setup.defillama = Default::default();
+    let harness = setup.start().await;
+    for id in [
+        "launchpad.fees",
+        "launchpad.volume",
+        "dex.volume",
+        "protocol.flap-sh.volume",
+        "protocol.pump.fun.fees",
+    ] {
+        let started = std::time::Instant::now();
+        let body = harness.body(&format!("/v1/series/{id}")).await;
+        let december = points(&body).into_iter();
+        let december = december.filter(|point| point.0 >= 1_796_083_200_000);
+        let december: Vec<f64> = december.map(|point| point.1).collect();
+        println!(
+            "{id}: {:?}, December 2026 {} over {} days, last {:?}, {}",
+            started.elapsed(),
+            december.iter().sum::<f64>() / december.len() as f64,
+            december.len(),
+            points(&body).last(),
+            body["parts"]
+        );
+    }
 }
 
 #[tokio::test]
