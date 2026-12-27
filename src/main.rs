@@ -6,7 +6,11 @@ use axum::{
     Router,
 };
 use ferris_market_data_backend::{
-    census::{self, Census, CensusConfig},
+    census::{
+        self,
+        jupiter::{Jupiter, JupiterConfig},
+        Census, CensusConfig,
+    },
     config::Config,
     defillama::{self, DefiLlamaService},
     dex_pools::{self, DexPoolsService},
@@ -158,7 +162,14 @@ async fn main() -> anyhow::Result<()> {
     )
     .context("failed to start Hyperliquid's own figures")?;
     network::record::start(&recorder, &network);
-    let census = Census::start(census_config, Vec::new(), hyperliquid::budget().clone()).await;
+    let jupiter = Jupiter::new(JupiterConfig::from_env().context("invalid Jupiter settings")?)
+        .context("failed to start Jupiter's census")?;
+    let census = Census::start(
+        census_config,
+        vec![Arc::new(jupiter)],
+        hyperliquid::budget().clone(),
+    )
+    .await;
 
     let app = Router::new()
         .route("/healthz", get(web::health))

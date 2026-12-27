@@ -24,6 +24,7 @@ use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
 use crate::{hyperliquid::budget::Budget, proxy_cache::now_ms, sources};
 
+pub mod jupiter;
 mod routes;
 mod state;
 #[cfg(test)]
@@ -133,11 +134,32 @@ impl Handle {
 
     /// `open_interest_usd` is one side.
     pub fn market(&self, id: &str, base: &str, mark: f64, open_interest_usd: f64) {
-        let market = Market {
-            base: base.into(),
-            mark,
-            open_interest: open_interest_usd,
-        };
+        self.set_market(
+            id,
+            Market {
+                base: base.into(),
+                mark,
+                open_interest: open_interest_usd,
+                sides: None,
+            },
+        );
+    }
+
+    /// The same where a pool takes the other side of everybody, so that longs
+    /// and shorts are not equal: the open interest served is the larger one.
+    pub fn market_sides(&self, id: &str, base: &str, mark: f64, long_usd: f64, short_usd: f64) {
+        self.set_market(
+            id,
+            Market {
+                base: base.into(),
+                mark,
+                open_interest: long_usd.max(short_usd),
+                sides: Some((long_usd, short_usd)),
+            },
+        );
+    }
+
+    fn set_market(&self, id: &str, market: Market) {
         self.with(|venue| match venue.markets.get_mut(id) {
             Some(known) => *known = market,
             None => {

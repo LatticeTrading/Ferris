@@ -158,18 +158,20 @@ struct Coverage {
 }
 
 impl Coverage {
-    fn new(tally: &Tally, open_interest: f64) -> Self {
+    fn new(tally: &Tally, market: &Market) -> Self {
+        let one_side = market.open_interest;
+        let (longs, shorts) = market.sides.unwrap_or((one_side, one_side));
         // Positions were read some minutes before the open interest: in a small
         // market they can add up to more than there is by now.
-        let share = |part: f64| {
+        let share = |part: f64, open_interest: f64| {
             let share = (part / open_interest).min(1.0);
             (open_interest > 0.0).then(|| (share * 10_000.0).round() / 10_000.0)
         };
         Self {
-            long: share(tally.all.long),
-            short: share(tally.all.short),
-            mapped_long: share(tally.mapped.long),
-            mapped_short: share(tally.mapped.short),
+            long: share(tally.all.long, longs),
+            short: share(tally.all.short, shorts),
+            mapped_long: share(tally.mapped.long, longs),
+            mapped_short: share(tally.mapped.short, shorts),
         }
     }
 }
@@ -241,7 +243,7 @@ impl VenueRow {
                     base: market.base.clone(),
                     mark_price: market.mark,
                     open_interest: cents(market.open_interest),
-                    coverage: Coverage::new(&tally, market.open_interest),
+                    coverage: Coverage::new(&tally, market),
                     lean: Lean::from(&tally),
                 })
             })
@@ -404,7 +406,7 @@ impl Positions {
             head: Head::new(exchange, venue, now()),
             tracked: wanted.is_none() || market.is_some(),
             mark_price: market.map(|market| market.mark),
-            coverage: market.map(|market| Coverage::new(&tally, market.open_interest)),
+            coverage: market.map(|market| Coverage::new(&tally, market)),
             market: wanted,
             columns: COLUMNS,
             positions: (rows.into_iter())

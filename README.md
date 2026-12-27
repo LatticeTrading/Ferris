@@ -2075,7 +2075,16 @@ Who holds which positions on an exchange that lets anybody ask. Ferris reads the
 | `CENSUS_STATE_PATH=<file>` | Takes the census and writes all of it to this file every 5 minutes and at shutdown, to `<file>.tmp` first, which then replaces it. After a restart the file is served at once, with the times at which each account was really read; positions nobody confirmed for 24 hours are dropped. A file that cannot be read is logged, and the census starts empty. Only one process per IP address should do this. |
 | `CENSUS_READ=<file>` | Reads the file of another process on this machine whenever it changes, within 10 seconds, and asks nobody. `503 CENSUS_OFF` until it could be read once. |
 
-Setting both stops the start. Dollar values are at the current mark, sizes in the base asset with shorts negative, shares fractions of one-sided open interest (`0.3` is 30%), and `null` is not known.
+| `SOLANA_RPC_URL=<address>` | Where Jupiter's positions are read, by default the public `https://api.mainnet-beta.solana.com`. It has to answer `getProgramAccounts`. |
+
+Setting both of the first two stops the start. Dollar values are at the current mark, sizes in the base asset with shorts negative, shares fractions of one-sided open interest (`0.3` is 30%), and `null` is not known.
+
+`jupiter` is every open position on Jupiter Perps: `SOL`, `BTC` and `ETH`, read from Solana every 28 minutes (41 MB each time, 2 GB a day), and marks and open interest every minute.
+
+- Traders there trade against a pool, so longs and shorts are not equal: `openInterest` is the larger side, and each share in `coverage` is of its own side.
+- Jupiter publishes no list of liquidation prices. Ferris works them out from size, collateral, entry, the borrow fee so far and the fee for closing; they were within 0.02% of the ones Jupiter's own API gives for 145 positions.
+- `leverage` is the size at entry over the collateral. `accountValue`, `pnl30d` and `name` are `null`. One wallet can be long and short in one market, as two rows; its changes are of what is left of the two.
+- A failed sweep, or one whose positions are over 10% off what the pool counts, changes nothing: the last one stays, and is `stale` after 30 minutes.
 
 #### `GET /v1/census`
 
@@ -2194,6 +2203,7 @@ Defaults:
 - `HYPERLIQUID_CATALOG_TTL_MS` (default: `300000`; how old loaded Hyperliquid market metadata gets before a request refreshes it in the background. For every other venue this is 30 seconds)
 - `HYPERLIQUID_WEIGHT` (default: `1000`; request weight a minute above which this process sends no background requests to Hyperliquid, 1 to 1200. Hyperliquid allows 1,200 per IP address)
 - `HYPERLIQUID_CONNECTIONS` (default: `7`; Hyperliquid connections this process may hold, 3 to 10, of which two are kept for its own sockets. Hyperliquid allows 10 per IP address)
+- `SOLANA_RPC_URL` (default: `https://api.mainnet-beta.solana.com`; asked only with `CENSUS_STATE_PATH`); see [Census](#census)
 - `CENSUS_STATE_PATH`, `CENSUS_READ` (default: unset, no census is taken); see [Census](#census). Like `RECORDER_PATH`, the first keeps the socket of Hyperliquid's perpetuals open without viewers
 - `BINANCE_BASE_URL` (default: `https://fapi.binance.com`; default leaves other stock product hosts intact, custom gateways override all public product paths)
 - `BYBIT_BASE_URL` (default: `https://api.bybit.com`)

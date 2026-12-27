@@ -49,10 +49,10 @@ fn made_up(feed: impl Fn(&Handle) + Send + Sync + 'static) -> MadeUp {
     }
 }
 
-struct File(PathBuf);
+pub(super) struct File(pub PathBuf);
 
 impl File {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let name = format!("ferris-census-{}-{name}", std::process::id());
         Self(std::env::temp_dir().join(name).join("census.json"))
     }
@@ -64,7 +64,7 @@ impl Drop for File {
     }
 }
 
-fn budget() -> Budget {
+pub(super) fn budget() -> Budget {
     Budget::new(Limits {
         weight: 500,
         connections: 3,
@@ -91,7 +91,7 @@ async fn follow(file: &File) -> Census {
     Census::start(config, Vec::new(), budget()).await
 }
 
-async fn get(census: &Census, path: &str) -> (u16, Value) {
+pub(super) async fn get(census: &Census, path: &str) -> (u16, Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}{path}", listener.local_addr().unwrap());
     let app = router(census.clone());
@@ -435,6 +435,7 @@ fn readings_become_changes() {
         base: "BTC".into(),
         mark,
         open_interest: 1e9,
+        sides: None,
     };
     venue.markets.insert("BTC".into(), mark(100.0));
     let mut read = |minute: i64, size: f64| {
