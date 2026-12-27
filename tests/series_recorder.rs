@@ -121,7 +121,10 @@ async fn recorded_totals_become_hourly_series() {
     recorder.stop().await;
 
     let mut setup = Setup::new();
-    setup.recorder = Some(folder.recorder().await);
+    let recorder = folder.recorder().await;
+    // A start works them out behind the first requests.
+    recorder.figures().await.unwrap();
+    setup.recorder = Some(recorder);
     let harness = setup.start().await;
     let group = "?group=open%20interest%20and%20funding";
     assert_eq!(
