@@ -389,7 +389,8 @@ impl Inner {
     }
 }
 
-fn number(value: &Value) -> Option<f64> {
+/// A number or its text, not negative.
+pub(crate) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::String(text) => text.parse().ok(),
         value => value.as_f64(),

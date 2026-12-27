@@ -21,7 +21,7 @@ use ferris_market_data_backend::{
     impact,
     mempool_space::{self, MempoolSpaceService},
     realtime::RealtimeService,
-    recorder::{self, rounds::Rounds, Recorder, RecorderConfig},
+    recorder::{self, past::Past, rounds::Rounds, Recorder, RecorderConfig},
     sources, us_close,
     web::{self, AppState},
 };
@@ -100,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
         .with_native(txflow);
 
     let recorder = Recorder::start(recorder_config).await;
+    let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
     let state = AppState::new(registry.clone(), realtime);
@@ -174,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
     // Cancel acquisition before awaiting Axum's in-flight HTTP drain. Upgraded
     // websockets are separate tasks and must be closed/joined explicitly.
     state.shutdown_websockets().await;
+    past.stop().await;
     rounds.stop().await;
     recorder.stop().await;
     state
