@@ -133,7 +133,7 @@ pub(super) fn bybit(rows: &[Value]) -> Table {
 }
 
 /// Rows of `/api/v1/contracts/risk-limit`, for isolated margin. Their limits
-/// are in the quote, on inverse contracts in the coin.
+/// are in the quote. Not for inverse contracts, whose unit is not documented.
 pub(super) fn kucoin(rows: &[Value]) -> Table {
     let tiers = rows.iter().map(|row| {
         Some(Tier {
@@ -267,17 +267,4 @@ pub(super) fn phoenix(market: &Value) -> Table {
         Some(tiers)
     };
     whole("Phoenix", tiers())
-}
-
-/// Sizes in the base. A tier begins one step above the end of the one before.
-pub(super) fn txflow(rows: &[Value]) -> Table {
-    let mut from = 0.0;
-    let tiers = rows.iter().map(|row| {
-        let to = number(&row["maxSize"])?;
-        let initial = 1.0 / number(&row["maxLeverage"])?;
-        let tier = flat(from, Some(to), initial, number(&row["mmr"])?);
-        from = to;
-        Some(tier)
-    });
-    whole("TxFlow", tiers.collect())
 }

@@ -204,21 +204,6 @@ fn phoenix_leaves_out_the_tiers_of_one_lot() {
     );
 }
 
-#[test]
-fn txflow_joins_tiers_that_begin_one_step_further() {
-    let table = json!([
-        {"tier": 1, "minSize": "0.1", "maxSize": "4000", "maxLeverage": 50, "mmr": "0.0065"},
-        {"tier": 2, "minSize": "4000.1", "maxSize": "8000", "maxLeverage": 40, "mmr": "0.01"}
-    ]);
-    assert_eq!(
-        rows(tiers::txflow(&list(table))),
-        [
-            (0.0, Some(4_000.0), 50.0, 0.02, 0.0065, 0.0),
-            (4_000.0, Some(8_000.0), 40.0, 0.025, 0.01, 0.0),
-        ]
-    );
-}
-
 /// A wrong table would show people a wrong liquidation price.
 #[test]
 fn a_table_that_does_not_hang_together_is_an_error() {

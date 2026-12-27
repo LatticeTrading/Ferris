@@ -2,9 +2,13 @@
 
 use serde_json::{json, Value};
 
-use super::{is_contract, tiers, Balance, Contracts, Facts, Fund, Part, Unit};
+use super::{
+    is_contract,
+    tiers::{self, Tier},
+    Balance, Contracts, Facts, Fund, Part, Unit,
+};
 use crate::{
-    exchanges::{open_interest::number, txflow},
+    exchanges::open_interest::number,
     market_history::{
         tidy,
         upstream::{Upstream, Verdict},
@@ -88,7 +92,7 @@ pub(super) async fn facts(contracts: &Contracts, exchange: &str, listing: Listin
         "bitfinex" => bitfinex(contracts, upstream, &listing, &mut facts).await,
         "nado" => nado(contracts, upstream, &listing, &mut facts).await,
         "phoenix" => phoenix(upstream, &listing, &mut facts).await,
-        "txflow" => txflow(upstream, &listing, &mut facts).await,
+        "txflow" => txflow(&mut facts),
         "variational" => variational(contracts, &listing, &mut facts).await,
         _ => {}
     }
@@ -319,6 +323,9 @@ async fn bybit(contracts: &Contracts, upstream: &Upstream, listing: &Listing, fa
 async fn kucoin(upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
     let (id, info) = (native_id(listing), &listing.info);
     let table = async {
+        if listing.is_inverse {
+            return Ok(None);
+        }
         let base = &upstream.kucoin_futures_url;
         let url = format!("{base}/api/v1/contracts/risk-limit/{id}");
         let rows = upstream.ask_kucoin(upstream.client.get(url)).await?;
@@ -338,6 +345,13 @@ async fn kucoin(upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
     };
     let (table, fund) = tokio::join!(table, fund);
     facts.tiers = facts.part(&["tiers"], table);
+    if listing.is_inverse {
+        // The docs know only limits in USDT, which these cannot be.
+        facts.reasons.insert(
+            "tiers",
+            "KuCoin does not say what the limits of its coin-margined contracts are measured in",
+        );
+    }
     facts.insurance_fund = facts.part(&["insuranceFund"], fund);
     let sources = info["sourceExchanges"].as_array();
     facts.index = sources.map(|names| {
@@ -420,6 +434,13 @@ async fn bitfinex(
     let table = tiers::bitfinex(info, &tables[1]["conf"], pair);
     facts.tiers = facts.part(&["tiers"], table);
     facts.tier_unit = Unit::Base;
+    let is_cut = |tiers: &Vec<Tier>| tiers.last().is_some_and(|tier| tier.to.is_some());
+    if facts.tiers.as_ref().is_some_and(is_cut) {
+        facts.reasons.insert(
+            "tiers",
+            "Beyond the first tier Bitfinex's rates rise by a rule it does not publish",
+        );
+    }
 }
 
 async fn nado(contracts: &Contracts, upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
@@ -466,39 +487,12 @@ async fn phoenix(upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
     facts.tier_unit = Unit::Base;
 }
 
-async fn txflow(upstream: &Upstream, listing: &Listing, facts: &mut Facts) {
+fn txflow(facts: &mut Facts) {
     facts.funding_interval_ms = Some(HOUR);
-    facts.tier_unit = Unit::Base;
-    let meta = &listing.info["perpMeta"];
-    if meta["useNotionalMargin"] != false {
-        // Its tiers go by value, but the table it gives out is often one of
-        // sizes, with another leverage than the market has.
-        facts.reasons.insert(
-            "tiers",
-            "TxFlow does not say whether the table it gives out is the one in force for this market",
-        );
-        return;
-    }
-    let request = upstream
-        .client
-        .post(format!("{}/info", upstream.txflow_url))
-        .header("x-api-version", txflow::API_VERSION)
-        .json(&json!({"type": "perpMetaDetail", "assetName": meta["baseCurrency"]}));
-    let verdict = |body: &Value| match body["success"].as_bool() {
-        Some(true) => Verdict::Fine,
-        _ => Verdict::Failed(body["code"].to_string()),
-    };
-    let answer = upstream.ask(&upstream.txflow, request, verdict).await;
-    let table = answer.and_then(|body: Value| {
-        let markets = body["data"]["instruments"].as_array();
-        let market = markets.and_then(|markets| {
-            let is_it = |market: &&Value| market["perp"]["name"] == meta["name"];
-            markets.iter().find(is_it)
-        });
-        let rows = market.and_then(|market| market["marginTable"]["tiers"].as_array());
-        tiers::txflow(rows.map(Vec::as_slice).unwrap_or_default())
-    });
-    facts.tiers = facts.part(&["tiers"], table);
+    facts.reasons.insert(
+        "tiers",
+        "TxFlow does not say what the limits of its leverage tiers are measured in",
+    );
 }
 
 async fn variational(contracts: &Contracts, listing: &Listing, facts: &mut Facts) {

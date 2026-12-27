@@ -15,7 +15,7 @@ use crate::{
     config::Config,
     exchanges::{
         budget::{Budget, BINANCE_FUTURES_DATA},
-        phoenix, txflow,
+        phoenix,
     },
     hyperliquid::{self, budget::Refused},
 };
@@ -93,8 +93,6 @@ pub(crate) struct Upstream {
     pub nado_gateway: Lane,
     pub phoenix_url: String,
     pub phoenix: Lane,
-    pub txflow_url: String,
-    pub txflow: Lane,
 }
 
 impl Upstream {
@@ -155,9 +153,6 @@ impl Upstream {
             phoenix_url: url(&phoenix::api_url()),
             // Its limit is not published; the recorder keeps to 120 a minute.
             phoenix: Lane::new("Phoenix", 24, 60),
-            txflow_url: url(&txflow::api_url()),
-            // Its limit is not published either.
-            txflow: Lane::new("TxFlow", 24, 60),
         })
     }
 

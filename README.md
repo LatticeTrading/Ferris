@@ -2124,24 +2124,24 @@ The terms of one market: smallest order, funding, leverage tiers with their main
 ```
 
 - **Rates are fractions here:** `0.0125` is 1.25%. `fundingCap` is a fraction per funding interval.
-- `from` and `to` are position values in the quote (`tierUnit` `quote`) or sizes in the base (`base`: inverse contracts, Bitfinex, Phoenix, TxFlow). `to` is `null` when a tier has no end. A last tier with an end is where the exchange's table stops: beyond it nothing is known.
-- The maintenance margin of a position of value `N` is `N × maintenanceRate − deduction`. On Hyperliquid and Bybit each part of a position pays the rate of its own tier, which the deduction accounts for. The others charge the whole position the rate of the tier it is in, and the deduction is 0. TxFlow liquidates a little earlier: it also keeps the taker fee in reserve.
+- `from` and `to` are position values in the quote (`tierUnit` `quote`) or sizes in the base (`base`: inverse contracts, Bitfinex, Phoenix). `to` is `null` when a tier has no end. A last tier with an end is where the exchange's table stops: beyond it nothing is known.
+- The maintenance margin of a position of value `N` is `N × maintenanceRate − deduction`. On Hyperliquid and Bybit each part of a position pays the rate of its own tier, which the deduction accounts for. The others charge the whole position the rate of the tier it is in, and the deduction is 0.
 - `index` is a list of `{exchange, symbol, weight}`; KuCoin only names the exchanges. `insuranceFund` covers the exchange or a pool of markets, not this one.
-- `null` means nobody publishes it, unless the part is named in `failed`: then a request failed. `reasons` says more about some of them, by the name of the part. Spot markets have only what the catalog has.
+- `null` means nobody publishes it, unless the part is named in `failed`: then a request failed. `reasons` says more about some of them, by the name of the part, and why Bitfinex's `tiers` end after the first. Spot markets have only what the catalog has.
 
 | Exchange | Tiers | Index | Insurance fund | Funding cap |
 |---|---|---|---|---|
 | Hyperliquid | from `meta`; maintenance is half the initial rate | | | 0.5% an hour, not on builders' exchanges |
 | Binance | only for an account's key | with weights | USD-M | where Binance changed it |
 | Bybit | yes | with weights | yes | yes |
-| KuCoin | for isolated margin | names | yes | yes |
+| KuCoin | for isolated margin; `null` for coin-margined contracts, whose limits have no documented unit | names | yes | yes |
 | Aster | only for an account's key | with weights | | yes |
 | Extended | yes; maintenance is half the initial rate, and 100% past the end | | | yes |
 | Lighter, Nado | one tier | | Nado | yes |
 | Apex | yes | | | yes |
 | Bitfinex | the first; how the rates rise after it is not documented | | | yes |
 | Phoenix | yes | | | yes |
-| TxFlow | not for markets with `useNotionalMargin`, whose table may not be the one in force | | | |
+| TxFlow | `null`: it does not say what the limits are measured in | | | |
 | Variational | only as a page of text | | | 2% an hour |
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `404 BAD_SYMBOL` for a market the exchange does not have, `422 INVALID_EXCHANGE`, `503 SOURCE_OFF`, and `502` or `503` when the exchange's list of markets cannot be read.

@@ -112,8 +112,8 @@ struct Facts {
     insurance_fund: Option<Fund>,
     /// The parts that are `None` because a request failed.
     failed: Vec<&'static str>,
-    /// Why a part is `None`, where there is more to say than that nobody
-    /// publishes it.
+    /// Why a part is `None`, or ends early, where there is more to say than
+    /// that nobody publishes it.
     reasons: BTreeMap<&'static str, &'static str>,
     /// Of the market's own page, or of the exchange.
     #[serde(skip)]
