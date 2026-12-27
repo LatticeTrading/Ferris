@@ -97,6 +97,50 @@ fn rates_compare_by_the_year_when_the_interval_changes() {
     assert_eq!(means[10], None);
 }
 
+/// As Binance pays them: a second after the regular settlement.
+#[test]
+fn a_dividend_is_paid_but_is_no_settlement_of_its_own() {
+    const EVERY: i64 = 8 * HOUR;
+    let regular = (0..60).rev().map(|back| own(T - back * EVERY + 1, 0.01));
+    let mut rows: Vec<_> = regular.collect();
+    let before = summary(&rows, T + MINUTE).unwrap();
+    rows.push(own(T + 1_002, -3.0));
+    let after = summary(&rows, T + MINUTE).unwrap();
+    assert_eq!((after.last_rate, after.interval), (0.01, Some(EVERY)));
+    assert_eq!(after.percentile, before.percentile);
+    assert_eq!(after.percentile, Some(100.0));
+    assert_eq!((before.paid[0], after.paid[0]), (Some(0.21), Some(-2.79)));
+    // Sixteen hours later it is still paid, and the next interval is whole.
+    rows.extend([own(T + EVERY, 0.01), own(T + 2 * EVERY, 0.01)]);
+    let later = summary(&rows, T + 2 * EVERY + MINUTE).unwrap();
+    assert_eq!((later.interval, later.paid[0]), (Some(EVERY), Some(-2.79)));
+
+    // 0.03 and the dividend for one day; the day before only 0.03.
+    let days = means(&rows, T - DAY, DAY, 2);
+    assert!((days[0].unwrap() - 0.03 * 365.0).abs() < 1e-9);
+    assert!((days[1].unwrap() - (0.03 - 3.0) * 365.0).abs() < 1e-9);
+
+    // The first settlement a market has, with a dividend, covers the window.
+    let mut young: Vec<_> = (0..21).map(|n| own(T + n * EVERY, 0.01)).collect();
+    young.insert(1, own(T + 1_001, 1.0));
+    let young = summary(&young, T + 20 * EVERY + MINUTE).unwrap();
+    assert_eq!(young.paid, [Some(1.21), None, None]);
+}
+
+#[test]
+fn a_mean_weighs_settlements_by_the_time_they_are_for() {
+    // Two of 8 hours, then eight of one: a day.
+    let mut rows = vec![own(T - 16 * HOUR, 0.0), own(T - 8 * HOUR, 0.0)];
+    rows.extend([own(T, 0.08), own(T + 8 * HOUR, 0.08)]);
+    rows.extend((9..=16).map(|hour| own(T + hour * HOUR, -1.0)));
+    let day = means(&rows, T, DAY, 1)[0].unwrap();
+    assert!((day - (0.16 - 8.0) * 365.0).abs() < 1e-9, "{day}");
+    // A sample after a hole is for its own hour, not for the hole.
+    let samples = [sample(T, 1.0), sample(T + 6 * HOUR, 0.01)];
+    let after = means(&samples, T + HOUR, DAY, 1)[0].unwrap();
+    assert!((after - 0.01 * 24.0 * 365.0).abs() < 1e-9, "{after}");
+}
+
 fn table() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
@@ -226,6 +270,33 @@ fn entry(fill: Option<(i64, i64, bool)>, last: Option<i64>) -> Entry {
         last: last.map(|last| (last, Some(8 * HOUR))),
         failures: 0,
         wait_until: 0,
+        past_waits_until: 0,
+    }
+}
+
+/// Five failures do not make a market one without a past.
+#[test]
+fn a_past_that_failed_is_asked_for_again_a_day_later() {
+    let page = 20 * DAY;
+    let go = |entry: &Entry, now| next(std::slice::from_ref(entry), false, false, page, now);
+    for fill in [None, Some((T - page, T, false))] {
+        let mut entry = entry(fill, None);
+        let mut now = T;
+        for _ in 0..4 {
+            assert_eq!(go(&entry, now), Ok(Step::Older(0)));
+            entry.failed(now);
+            assert_eq!(go(&entry, now), Err(now + HOUR));
+            now += HOUR;
+        }
+        entry.failed(now);
+        // What is new does not wait as long, and does not end the wait.
+        let new = entry.due(false).unwrap();
+        assert!(new < now + DAY);
+        assert_eq!(go(&entry, new), Ok(Step::Newer(0)));
+        entry.failures = 0;
+        entry.fill.as_mut().unwrap().until = now + DAY - HOUR;
+        assert_eq!(go(&entry, now + DAY - 1), Err(now + DAY));
+        assert_eq!(go(&entry, now + DAY), Ok(Step::Older(0)));
     }
 }
 

@@ -77,8 +77,8 @@ const PUBLISHED_AFTER: i64 = 2 * MINUTE;
 const OVERLAP: i64 = 90 * MINUTE;
 const LIST_EVERY: i64 = 10 * MINUTE;
 const RETRY: i64 = HOUR;
-/// So many failures of a market in a row, and it counts as having no past.
-const GIVE_UP: u32 = 5;
+/// So many failures of a market in a row, and its past waits for a day.
+const MAX_FAILURES: u32 = 5;
 /// So many of an exchange in a row, and all of it waits.
 const FAILURES: u32 = 5;
 /// From so many markets on, one request for all is cheaper than one for each.
@@ -179,6 +179,8 @@ pub(super) struct Entry {
     pub failures: u32,
     /// Not to be asked for before that, ms.
     pub wait_until: i64,
+    /// Nor its past before that. What is new does not wait for it.
+    pub past_waits_until: i64,
 }
 
 impl Entry {
@@ -201,6 +203,27 @@ impl Entry {
             None => until + 8 * HOUR,
         };
         Some(due.max(self.wait_until))
+    }
+
+    /// When its past may be asked for. `None` once all of it is there.
+    fn past_due(&self) -> Option<i64> {
+        let is_done = self.fill.is_some_and(|fill| fill.done);
+        (!is_done).then(|| self.wait_until.max(self.past_waits_until))
+    }
+
+    /// Notes that a request for it failed.
+    pub fn failed(&mut self, now: i64) {
+        self.failures += 1;
+        self.wait_until = now + RETRY;
+        if self.failures >= MAX_FAILURES {
+            self.past_waits_until = now + DAY;
+            // From here on its new settlements are asked for all the same.
+            self.fill.get_or_insert(Fill {
+                reached: now,
+                until: now,
+                done: false,
+            });
+        }
     }
 }
 
@@ -244,20 +267,19 @@ pub(super) fn next(
     let older = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.wait_until <= now)
-        .filter_map(|(place, entry)| match entry.fill {
-            None => Some((0, place)),
-            Some(fill) if !fill.done => Some(((fill.until - fill.reached) / page + 1, place)),
-            Some(_) => None,
+        .filter(|(_, entry)| entry.past_due().is_some_and(|due| due <= now))
+        .map(|(place, entry)| match entry.fill {
+            None => (0, place),
+            Some(fill) => ((fill.until - fill.reached) / page + 1, place),
         })
         .min();
     if let Some((_, place)) = older {
         return Ok(Step::Older(place));
     }
-    let later = entries.iter().filter_map(|entry| match entry.fill {
-        Some(fill) if fill.done => entry.due(is_daily),
-        _ => Some(entry.wait_until),
-    });
+    let later = entries
+        .iter()
+        .flat_map(|entry| [entry.due(is_daily), entry.past_due()])
+        .flatten();
     Err(later.min().unwrap_or(i64::MAX))
 }
 
@@ -363,25 +385,7 @@ impl Keeper {
             "no settled funding"
         );
         if let Some(entry) = entry {
-            entry.failures += 1;
-            entry.wait_until = now() + RETRY;
-            if entry.failures >= GIVE_UP {
-                // Its new settlements are asked for all the same.
-                let fill = Fill {
-                    done: true,
-                    ..entry.fill.unwrap_or(Fill {
-                        reached: now(),
-                        until: now(),
-                        done: true,
-                    })
-                };
-                entry.fill = Some(fill);
-                let id = entry.id;
-                let noted = self.store.write(move |db| write_own(db, id, 0, &[], fill));
-                if let Err(error) = noted.await {
-                    tracing::error!(exchange = self.exchange, %error, "settled funding");
-                }
-            }
+            entry.failed(now());
         }
         if self.failures >= FAILURES || place.is_none() {
             sleep_ms(10 * MINUTE).await;
@@ -421,6 +425,7 @@ impl Keeper {
                     last: None,
                     failures: 0,
                     wait_until: 0,
+                    past_waits_until: 0,
                 }
             });
             self.entries.push(entry);
