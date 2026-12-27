@@ -1,6 +1,6 @@
 //! Panic-isolated stock calls and source-indexed acquisition results.
 
-use std::{collections::HashMap, panic::AssertUnwindSafe};
+use std::{collections::HashMap, panic::AssertUnwindSafe, time::Duration};
 
 use ccxt::{Params, Value};
 use futures_util::FutureExt;
@@ -148,7 +148,30 @@ fn lookup<'a>(
         .and_then(|raw| map.get(raw))
 }
 
+/// How soon a call fails whose connection was closed under it. A timeout
+/// arrives in the same words, but later.
+const BROKEN_WITHIN: Duration = Duration::from_secs(3);
+
+/// Calls stock. A connection that broke is no answer, so the call is sent once
+/// more: Extended closes one after 60 idle seconds, which is just when the
+/// recorder's next round uses it, and most exchanges never show that minute
+/// again.
 pub(in crate::exchanges::ccxt) async fn run_call(
+    provider: &mut Provider,
+    venue: Venue,
+    method: &str,
+    args: Vec<Value>,
+) -> Result<Value, ExchangeError> {
+    let started = Instant::now();
+    match call_once(provider, venue, method, args.clone()).await {
+        Err(ExchangeError::UpstreamConnection(_)) if started.elapsed() < BROKEN_WITHIN => {
+            call_once(provider, venue, method, args).await
+        }
+        result => result,
+    }
+}
+
+async fn call_once(
     provider: &mut Provider,
     venue: Venue,
     method: &str,
