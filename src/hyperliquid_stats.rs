@@ -155,6 +155,15 @@ impl<T: Copy + Default> ByPeriod<T> {
     }
 }
 
+impl Performance {
+    /// Whether trading can have made it: something was traded, and for no less
+    /// than the profit or loss.
+    fn is_traded(&self) -> bool {
+        self.volume
+            .is_some_and(|volume| volume > 0.0 && self.pnl.is_none_or(|pnl| pnl.abs() <= volume))
+    }
+}
+
 /// What a wallet made in one period. `None` is unknown.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Performance {
@@ -559,7 +568,18 @@ struct TradersQuery {
     order: Order,
     min_account_value: Option<f64>,
     search: Option<String>,
+    holders: Holders,
     limit: Option<usize>,
+}
+
+/// Wallets whose result comes from what they hold, not from trading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+enum Holders {
+    #[default]
+    #[serde(rename = "0", alias = "false")]
+    LeftOut,
+    #[serde(rename = "1", alias = "true")]
+    Included,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -590,10 +610,13 @@ struct Envelope<R> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Traders<'a> {
     period: Period,
     /// Matches before `limit`.
     total: usize,
+    /// Would match too, but only hold.
+    holders_left_out: usize,
     traders: Vec<TraderRow<'a>>,
 }
 
@@ -727,7 +750,14 @@ async fn list_traders(
                 .as_deref()
                 .is_none_or(|text| found(text, &row.address, row.name.as_deref()))
     };
-    let matched: Vec<&Trader> = table.rows().iter().filter(matching).collect();
+    let mut matched: Vec<&Trader> = table.rows().iter().filter(matching).collect();
+    let with_holders = matched.len();
+    if query.holders == Holders::LeftOut {
+        matched.retain(|row| {
+            // Who asks for one wallet gets it.
+            row.performance.of(period).is_traded() || search.as_deref() == Some(&*row.address)
+        });
+    }
     let total = matched.len();
     let key = |row: &Trader| {
         let made = row.performance.of(period);
@@ -760,6 +790,7 @@ async fn list_traders(
         rows: Traders {
             period,
             total,
+            holders_left_out: with_holders - total,
             traders,
         },
     };

@@ -1816,6 +1816,7 @@ Ratios are fractions: `0.0127` is 1.27%. Amounts are US dollars, addresses lower
 | `order` | `desc` (default) or `asc` |
 | `minAccountValue` | Least account value |
 | `search` | Text contained in the name or address. Case-insensitive |
+| `holders` | `1` adds wallets that only hold; default `0` |
 | `limit` | 1 to 1,000, default 500 |
 
 ```bash
@@ -1829,12 +1830,29 @@ curl 'http://127.0.0.1:8787/v1/hyperliquid/traders?limit=5'
   "fetchedAt": 1798364400000,
   "stale": false,
   "period": "month",
-  "total": 48875,
+  "total": 18134,
+  "holdersLeftOut": 30736,
   "traders": [
     {
-      "address": "0x85ecf584f25db6f146718b86d493e33c5af72052", "name": null,
-      "accountValue": 53033399.74, "pnl": 2308289.97, "roi": 0.0346719886, "volume": 35924370192.51
+      "address": "0x87f9cd15f5050a9283b8896300f7c8cf69ece2cf", "name": null,
+      "accountValue": 98384898.97, "pnl": 21180928.26, "roi": 0.1321210519, "volume": 21396021233.29
     }
+  ]
+}
+```
+
+`total` counts the matches before `limit`. A wallet that traded nothing in the period, or whose profit or loss is larger than everything it traded in it, did not make it by trading but by holding coins. Such wallets are left out, and `holdersLeftOut` says how many would have matched. With `holders=1` they are in the list and the count is 0. A search for a whole address finds the wallet in any case.
+
+#### `GET /v1/hyperliquid/vaults`
+
+`period`, `order`, `search` and `limit` as above, `sort` by `tvl` (default), `apr`, `pnl` or `createdAt`, `minTvl`, and `closed=true` to add closed vaults. Rows have `address`, `name`, `leader`, `relationship` (`normal`, `parent` or `child`), `tvl`, `apr`, `pnl`, `createdAt` and `closed`. Children, such as the strategies of HLP, appear only when `search` finds them, because their money is part of the parent's `tvl`.
+
+#### `GET /v1/hyperliquid/names`
+
+Every name of an open vault or a wallet, about 4,500, as rows of `[address, name, kind]` with the kind `vault` or `wallet`. Names are cut at 40 characters. `fetchedAt` is the older of the two files'. If one of them cannot be had, the names of the other are the answer, with `stale: true`. No parameters.
+
+Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, and `503 SOURCE_OFF` if `SOURCES_OFF` names `hyperliquid`.
+
 ### Series
 
 Published figures over time, from many sources in one shape. Nothing is asked before somebody looks; a reply of a source (a dataset, which can hold many series) is then kept for as long as the source needs to change, and served with `stale: true` for up to 48 hours (weekly figures 8 days) while the source fails.
@@ -1885,6 +1903,7 @@ curl 'http://127.0.0.1:8787/v1/series/market.fear-greed?since=1797638400000'
 The newest values of `ids` (1 to 40, comma-separated), each with the one before (`previous`) and the last one at or before `ago` days earlier (up to 5 numbers from 1 to 3,650). One that fails has `null` values and the code in `error`; the reply is a 200 all the same.
 
 Errors: `404 SERIES_NOT_FOUND`, also for a series that has never been anything but zero; `400 VALIDATION_ERROR`; `422 INVALID_EXCHANGE`; `503 UPSTREAM_RATE_LIMITED` with `Retry-After`, also when a source takes longer than 30 seconds (it goes on, ask again); `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`.
+
 ### DEX pools
 
 A coin's largest pools on decentralized exchanges, from [GeckoTerminal](https://www.geckoterminal.com), with the coin's contracts from CoinGecko. **Show the source with a link beside the data**; both ask for it.
@@ -1912,17 +1931,6 @@ A coin's largest pools on decentralized exchanges, from [GeckoTerminal](https://
 }
 ```
 
-`total` counts the matches before `limit`.
-
-#### `GET /v1/hyperliquid/vaults`
-
-`period`, `order`, `search` and `limit` as above, `sort` by `tvl` (default), `apr`, `pnl` or `createdAt`, `minTvl`, and `closed=true` to add closed vaults. Rows have `address`, `name`, `leader`, `relationship` (`normal`, `parent` or `child`), `tvl`, `apr`, `pnl`, `createdAt` and `closed`. Children, such as the strategies of HLP, appear only when `search` finds them, because their money is part of the parent's `tvl`.
-
-#### `GET /v1/hyperliquid/names`
-
-Every name of an open vault or a wallet, about 4,500, as rows of `[address, name, kind]` with the kind `vault` or `wallet`. Names are cut at 40 characters. `fetchedAt` is the older of the two files'. If one of them cannot be had, the names of the other are the answer, with `stale: true`. No parameters.
-
-Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR`, `502 UPSTREAM_REQUEST_FAILED`, `502 UPSTREAM_DATA_INVALID`, and `503 SOURCE_OFF` if `SOURCES_OFF` names `hyperliquid`.
 - Sorted by `liquidityUsd`, largest first: what both sides of the pool are worth, not what can be traded at the price. These are top pools from the 20 busiest of each chain, never all of them, so they have no total.
 - `priceUsd` is what one coin costs, whichever side of the pool it is on. `multiplier` is how many coins one unit of the market is: 1000 for `kPEPE` and `1000PEPE`.
 - A pool counts only if its other token is a known dollar coin, or a wrapped or staked major (`src/dex_pools/contracts.rs`). GeckoTerminal's busiest SOL pools include some that claim a billion dollars of a token somebody made up. Pools of three tokens are left out, because the third is not named.
