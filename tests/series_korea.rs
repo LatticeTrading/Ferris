@@ -70,6 +70,8 @@ fn frankfurter(asked: &str) -> Option<String> {
     Some(json!({"amount": 1.0, "base": "USD", "rates": rates}).to_string())
 }
 
+type IsOff = fn(&str) -> bool;
+
 struct Mocks {
     upbit: Arc<Upstream>,
     frankfurter: Arc<Upstream>,
@@ -147,7 +149,7 @@ async fn only_the_newest_page_is_read_again() {
 #[tokio::test]
 async fn it_is_listed_as_long_as_its_sources_are_on() {
     let all = ["btc", "eth", "xrp", "usdt"];
-    let cases: [(fn(&str) -> bool, &[&str]); 4] = [
+    let cases: [(IsOff, &[&str]); 4] = [
         (|_| false, &all),
         (|source| source == "binance", &["usdt"]),
         (|source| source == "frankfurter", &[]),
