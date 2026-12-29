@@ -601,6 +601,17 @@ fn a_signature_stands_for_this_layout_by_this_wallet_within_the_hour() {
     }
 }
 
+/// Made by Lattice's side with alloy, which shares no code with this one. If
+/// this fails, what released copies of Lattice sign is refused.
+#[test]
+fn what_lattice_signs_is_what_is_checked_here() {
+    let sent = include_bytes!("../../tests/fixtures/layouts/signed_by_alloy.json");
+    let document = document::read(sent, 1_798_560_000_000).unwrap();
+    let address = "0xD608D69109809E934e298285EA969efD74fC08dF";
+    assert_eq!(document.signed_by.as_deref(), Some(address));
+    assert_eq!(document.name, "Desk \"Früh\" 1");
+}
+
 #[test]
 fn the_twin_of_a_signature_is_refused() {
     let mut sent = body("Desk");
