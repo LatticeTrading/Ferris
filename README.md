@@ -63,6 +63,7 @@ Frontend apps (including Electron and web frontends) often cannot directly use s
 - Positions of the largest wallets on a venue, what share of the open interest they are, and what they changed in 24 hours: `GET /v1/census`, `GET /v1/census/{exchange}/positions`, `GET /v1/census/{exchange}/changes`; see [Census](#census)
 - Large TWAPs running on Hyperliquid: `GET /v1/hyperliquid/twaps`; see [Census](#census)
 - Dated events, and what each exchange says of its own state: `GET /v1/events`, `GET /v1/exchange-status`; see [Events](#events)
+- Layouts that Lattice's users share, by code or by name, and ranked by how often they were opened: `/v1/layouts`; see [Shared layouts](#shared-layouts)
 - Hyperliquid's buybacks, supply and revenue, and the apps built on it: `GET /v1/hyperliquid/network`, `GET /v1/hyperliquid/apps`; see [Hyperliquid as a business](#hyperliquid-as-a-business)
 - Hyperliquid's outcome markets, the Fed's next decision among them: `GET /v1/outcomes`, `GET /v1/outcomes/{id}/history`; see [Outcome markets](#outcome-markets)
 - Bitcoin network data from mempool.space (difficulty, hashrate, mining pools, block fees/sizes, fee estimates, mempool history; no price data): `GET /v1/bitcoin/*`, cached and rate-limited like DefiLlama; see [Bitcoin network data](#bitcoin-network-data-mempoolspace)
@@ -2239,7 +2240,7 @@ Each exchange has its place in the first 40 seconds of every minute. Its round t
 
 The folder holds `recorder.sqlite`, `recorder.lock`, one log for each day that is not packed yet (`2026-12-28.log`) and `backup/2026-12-28.sqlite`, a copy of each day. Ten minutes after midnight UTC the day before is packed into the database and copied, and its log is deleted. A kill loses at most the round that was being written. What a start cuts off a damaged log is kept beside it as `2026-12-28.log.torn`. On Sundays SQLite checks the whole file; the result is in the log.
 
-A day's file also holds what other modules keep of that day and cannot fetch again: the liquidations, their markets and the times they were read. Rows that are added to a day after its file was written, such as Bitfinex's past, are not in it; they are fetched again.
+A day's file also holds what other modules keep of that day and cannot fetch again: the liquidations, their markets and the times they were read. [Shared layouts](#shared-layouts) are in the file of the day they were shared; how often each was opened, and which were removed, is in every file, and a restore goes by the newest. Rows that are added to a day after its file was written, such as Bitfinex's past, are not in it; they are fetched again.
 
 **The exchanges' own past** (job `past`). Seven exchanges publish the open interest of the time before. A background task per exchange fetches it once, after that whatever the rounds missed for more than 10 minutes, a time the server was down included. It goes back from now, the most traded markets first, and writes only into minutes that have no value: on 5-minute marks, or on full hours where the exchange has nothing finer. A restart goes on where it stopped. What it fetched shows in `openInterestSince`.
 
@@ -2503,6 +2504,48 @@ The exchanges side by side: volume, open interest, and how BTC, ETH or SOL trade
 The books are read by the recorder's job `books`: every market with at least $5M of open interest once an hour, spread over the hour, and BTC, ETH and SOL every 5 minutes on every exchange. Markets that an exchange only quotes on request are left out. Hyperliquid's 20 levels end early, so wider ones (`nSigFigs` 4, then 3) are added until 1% is reached. Of a wider level that the band's edge cuts, the part inside counts, as if it lay evenly. Lighter and TxFlow give few levels over REST: there the first book of the live feed is read. KuCoin gives 100 levels, which on its largest markets end before 1%.
 
 Errors use `{ "code", "message" }`: `400 VALIDATION_ERROR` (unknown or malformed parameter), `422 INVALID_EXCHANGE`, `503 RECORDER_OFF`.
+
+### Shared layouts
+
+Layouts of Lattice that people share. They live in the [recorder](#recorder)'s database and in its backups, whatever `RECORDER_JOBS` names. A server without `RECORDER_PATH` answers `503 RECORDER_OFF`, one that only follows another with `RECORDER_READ` too.
+
+A layout has a code of 6 characters (`K7QX2M`) and a slug for links (`scalping-desk`), made of its name; a taken one gets a number. `{id}` is either, in any case. Neither is ever given to another layout, not even after a removal.
+
+| Route | |
+|---|---|
+| `POST /v1/layouts` | Shares one. `201` with its summary and `key`, the secret that removes it, which is shown this once |
+| `GET /v1/layouts/{id}` | The summary, and `layout` as it was sent. Also for layouts that are not public |
+| `POST /v1/layouts/{id}/use` | Counts that it was opened: once a day (UTC) for an address. `{"code", "uses"}` |
+| `DELETE /v1/layouts/{id}` | With `Authorization: Bearer <key>`, the layout's own or `LAYOUTS_ADMIN_KEY`. `204` |
+| `GET /v1/layouts` | The public ones. `sort` (`popular`, the default, or `new`), `period` of `popular` (`day`, `week`, `month`, or `all`, the default), `q`, `offset`, `limit` (1 to 50, default 24) |
+
+```json
+{"name": "Scalping Desk", "author": "krishna", "description": null, "public": true,
+ "layout": {"version": 1, "active_page_id": 1, "next_page_id": 2, "pages": []}}
+```
+
+- `name` has 1 to 48 characters, `author` up to 32, `description` up to 280. Line breaks and control characters become spaces; what is invisible or turns the direction of the text is dropped. `public` is false when it is missing. Other members are refused.
+- `layout` is a workspace as Lattice saves it, 256 KB at most, with 1 to 10 pages. Each has five lists of panes, for 8, 16, 24, 40 and 48 columns, of 60 panes at most with 20 tabs each. A pane must lie within its columns and above row 5,000. A layout without a widget is refused, and one nested deeper than 64 levels.
+- One address shares 10 an hour and 30 a day, all together 2,000 a day. What was refused does not count, and a restart forgets it.
+
+```json
+{
+  "layouts": [{
+    "code": "K7QX2M", "slug": "scalping-desk", "name": "Scalping Desk", "author": "krishna",
+    "description": null, "public": true, "createdAt": 1798552800000, "uses": 12, "usesInPeriod": 3,
+    "pages": 1, "widgets": ["chart", "webgl-orderbook"], "widgetCount": 4,
+    "preview": {"columns": 48, "rows": 42, "panes": [{"x": 0, "y": 0, "w": 24, "h": 28, "kind": "chart"}]}
+  }],
+  "total": 132, "sort": "popular", "period": "day", "fetchedAt": 1798560000000
+}
+```
+
+- Periods roll: the running hour and the 24, 168 or 720 before it. With one, `usesInPeriod` stands beside `uses`, and layouts without a use in it come last. Equal ones: the newest first. `sort=new` ignores `period` and answers `null` for it.
+- `q` looks in name, author, slug, code and the kinds of widgets. Each of its words has to be found.
+- `widgets` and `widgetCount` are of the lists with 48 columns, which hold the same widgets as the others. `preview` is the first page with a widget, each pane with the kind of its active tab; panes without a tab are left out.
+- A list is worked out at most every 5 seconds, and anew when a public layout is added or any is removed. Lists and single layouts may be kept for 5 seconds (`Cache-Control`), nothing else may.
+- An address is what `CF-Connecting-IP` says, else the last one in `X-Forwarded-For`, else the connection's; of IPv6 its /64. So the server must be reachable only through the proxy that sets them. No address is stored or logged: for the uses of a day there is a hash with a random secret, and both are deleted when the day ends.
+- Errors: `400 VALIDATION_ERROR`, `403 WRONG_KEY`, `404 LAYOUT_NOT_FOUND`, `413 LAYOUT_TOO_LARGE`, `429 RATE_LIMITED` with `Retry-After`, `503 RECORDER_OFF`.
 
 ### Census
 
@@ -2815,6 +2858,7 @@ Defaults:
 - `COINMETRICS_BASE_URL` (default: `https://community-api.coinmetrics.io/v4`; exchange flows of BTC and ETH in `/v1/series`. The licence is CC BY-NC: name `coinmetrics` in `SOURCES_OFF` before charging for anything that shows them)
 - `SERIES_CACHE_TTL_SECONDS` (default: unset; replaces how long each dataset of `/v1/series` is kept)
 - `RECORDER_PATH`, `RECORDER_READ`, `RECORDER_JOBS` (default: unset, nothing is recorded); see [Recorder](#recorder)
+- `LAYOUTS_ADMIN_KEY` (default: unset; a key of 24 characters or more that removes any [shared layout](#shared-layouts). A shorter one stops the start)
 - `SOURCES_OFF` (default: empty; exchanges and sources to leave out, by id and separated by commas, such as `binance,coingecko`. The recorder skips an exchange named here, and its market history answers `501`; the routes of `defillama` and `ethos` answer `503 SOURCE_OFF`)
 - `REQUEST_TIMEOUT_MS` (default: `10000`)
 - `RUST_LOG` (default: `info`)

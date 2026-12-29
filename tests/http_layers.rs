@@ -68,6 +68,20 @@ async fn market_routes_are_compressed_the_websocket_is_not_and_preflights_are_re
         .await
         .unwrap();
     assert_eq!(preflight.headers()["access-control-max-age"], "7200");
+    // `*` does not stand for this header, so a browser needs it by name.
+    let preflight = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("http://{addr}/v1/layouts/scalping-desk"),
+        )
+        .header("origin", "https://app.example")
+        .header("access-control-request-method", "DELETE")
+        .header("access-control-request-headers", "authorization")
+        .send()
+        .await
+        .unwrap();
+    let allowed = &preflight.headers()["access-control-allow-headers"];
+    assert_eq!(allowed, "authorization");
 
     let mut request = format!("ws://{addr}/v1/ws").into_client_request().unwrap();
     request
