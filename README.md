@@ -2520,19 +2520,31 @@ A layout has a code of 6 characters (`K7QX2M`) and a slug for links (`scalping-d
 | `GET /v1/layouts` | The public ones. `sort` (`popular`, the default, or `new`), `period` of `popular` (`day`, `week`, `month`, or `all`, the default), `q`, `offset`, `limit` (1 to 50, default 24) |
 
 ```json
-{"name": "Scalping Desk", "author": "krishna", "description": null, "public": true,
- "layout": {"version": 1, "active_page_id": 1, "next_page_id": 2, "pages": []}}
+{"name": "Scalping Desk", "description": null, "public": true,
+ "layout": {"version": 1, "active_page_id": 1, "next_page_id": 2, "pages": []},
+ "signed": {"address": "0x…", "time": 1798560000000, "signature": "0x…"}}
 ```
 
-- `name` has 1 to 48 characters, `author` up to 32, `description` up to 280. Line breaks and control characters become spaces; what is invisible or turns the direction of the text is dropped. `public` is false when it is missing. Other members are refused.
+- `name` has 1 to 48 characters, `description` up to 280. Line breaks and control characters become spaces; what is invisible or turns the direction of the text is dropped. `public` is false when it is missing. Other members are refused.
+- `signed` may be missing. With it the summary has the wallet in `signedBy` (EIP-55), else `null`. The signature is a `personal_sign` (EIP-191), 65 bytes, of the text below, without a line break at its end. `Name` is `name` as it was sent, the second line says `yes` or `no` for `public`, `Layout` is the Keccak-256 of the bytes of `layout` as they stand in the body, `Time` is `signed.time` in ms. `400 BAD_SIGNATURE` when it cannot be read or is not that address's, has a high `s`, or `time` is more than an hour from now. A contract's wallet cannot sign: Ferris asks no chain. The signature is not stored.
+
+  ```
+  Share this layout on Lattice
+
+  Name: Scalping Desk
+  Listed in Community: yes
+  Layout: 0x<64 small hex digits>
+  Time: 1798560000000
+  ```
+
 - `layout` is a workspace as Lattice saves it, 256 KB at most, with 1 to 10 pages. Each has five lists of panes, for 8, 16, 24, 40 and 48 columns, of 60 panes at most with 20 tabs each. A pane must lie within its columns and above row 5,000. A layout without a widget is refused, and one nested deeper than 64 levels.
 - One address shares 10 an hour and 30 a day, all together 2,000 a day. What was refused does not count, and a restart forgets it.
 
 ```json
 {
   "layouts": [{
-    "code": "K7QX2M", "slug": "scalping-desk", "name": "Scalping Desk", "author": "krishna",
-    "description": null, "public": true, "createdAt": 1798552800000, "uses": 12, "usesInPeriod": 3,
+    "code": "K7QX2M", "slug": "scalping-desk", "name": "Scalping Desk", "description": null,
+    "signedBy": "0x52908400098527886E0F7030069857D2E4169EE7", "public": true, "createdAt": 1798552800000, "uses": 12, "usesInPeriod": 3,
     "pages": 1, "widgets": ["chart", "webgl-orderbook"], "widgetCount": 4,
     "preview": {"columns": 48, "rows": 42, "panes": [{"x": 0, "y": 0, "w": 24, "h": 28, "kind": "chart"}]}
   }],
@@ -2541,11 +2553,11 @@ A layout has a code of 6 characters (`K7QX2M`) and a slug for links (`scalping-d
 ```
 
 - Periods roll: the running hour and the 24, 168 or 720 before it. With one, `usesInPeriod` stands beside `uses`, and layouts without a use in it come last. Equal ones: the newest first. `sort=new` ignores `period` and answers `null` for it.
-- `q` looks in name, author, slug, code and the kinds of widgets. Each of its words has to be found.
+- `q` looks in name, slug, code, the kinds of widgets and the address that signed. Each of its words has to be found.
 - `widgets` and `widgetCount` are of the lists with 48 columns, which hold the same widgets as the others. `preview` is the first page with a widget, each pane with the kind of its active tab; panes without a tab are left out.
 - A list is worked out at most every 5 seconds, and anew when a public layout is added or any is removed. Lists and single layouts may be kept for 5 seconds (`Cache-Control`), nothing else may.
-- An address is what `CF-Connecting-IP` says, else the last one in `X-Forwarded-For`, else the connection's; of IPv6 its /64. So the server must be reachable only through the proxy that sets them. No address is stored or logged: for the uses of a day there is a hash with a random secret, and both are deleted when the day ends.
-- Errors: `400 VALIDATION_ERROR`, `403 WRONG_KEY`, `404 LAYOUT_NOT_FOUND`, `413 LAYOUT_TOO_LARGE`, `429 RATE_LIMITED` with `Retry-After`, `503 RECORDER_OFF`.
+- Who asks is the last address in `X-Forwarded-For`, which the proxy before Ferris has to write; without that header, the connection's; of IPv6 its /64. `CF-Connecting-IP` is believed only when that last address is one of Cloudflare's (`src/layouts/cloudflare.rs`), or when there is no `X-Forwarded-For` and the connection comes from this machine. No address is stored or logged: for the uses of a day there is a hash with a random secret, and both are deleted when the day ends.
+- Errors: `400 VALIDATION_ERROR` and `BAD_SIGNATURE`, `403 WRONG_KEY`, `404 LAYOUT_NOT_FOUND`, `413 LAYOUT_TOO_LARGE`, `429 RATE_LIMITED` with `Retry-After`, `503 RECORDER_OFF`.
 
 ### Census
 

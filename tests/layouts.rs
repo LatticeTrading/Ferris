@@ -11,9 +11,11 @@ use ferris_market_data_backend::{
     layouts::{self, Layouts, LayoutsConfig},
     recorder::{self, Recorder, RecorderConfig, DAY, HOUR},
 };
+use k256::ecdsa::SigningKey;
 use reqwest::{header::HeaderMap, Method};
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use sha3::{Digest, Keccak256};
 
 const ADMIN_KEY: &str = "the-admin-key-of-these-tests";
 
@@ -191,13 +193,71 @@ fn named(name: &str) -> Value {
     json!({"name": name, "public": true, "layout": layout("chart")})
 }
 
+/// The first of the well-known keys that local chains hand out, and its
+/// address.
+const WALLET_KEY: &[u8; 32] = b"\xac\x09\x74\xbe\xc3\x9a\x17\xe3\x6b\xa4\xa6\xb4\xd2\x38\xff\x94\
+      \x4b\xac\xb4\x78\xcb\xed\x5e\xfc\xae\x78\x4d\x7b\xf4\xf2\xff\x80";
+const WALLET: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The member `signed` of a public layout, as a wallet makes it now. The text
+/// is written out here as the contract has it.
+fn signed(sent: &Value) -> Value {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let time = time.as_millis() as i64;
+    let layout = hex(&Keccak256::digest(sent["layout"].to_string()));
+    let name = text(sent, "name");
+    let text = format!(
+        "Share this layout on Lattice\n\nName: {name}\nListed in Community: yes\n\
+         Layout: 0x{layout}\nTime: {time}"
+    );
+    let text = format!("\x19Ethereum Signed Message:\n{}{text}", text.len());
+    let key = SigningKey::from_slice(WALLET_KEY).unwrap();
+    let hash = Keccak256::digest(text);
+    let (numbers, parity) = key.sign_prehash_recoverable(&hash).unwrap();
+    let signature = format!(
+        "0x{}{:02x}",
+        hex(&numbers.to_bytes()),
+        27 + parity.to_byte()
+    );
+    json!({"address": WALLET, "time": time, "signature": signature})
+}
+
+#[tokio::test]
+async fn a_wallet_signs_a_layout_and_a_wrong_signature_shares_nothing() {
+    let folder = Folder::new("signed");
+    let server = Server::start(&folder.0).await;
+    let mut sent = named("Desk");
+    sent["signed"] = signed(&sent);
+    let good = sent.to_string();
+    // Of another name. More often than an address may share.
+    sent["name"] = "Desk 2".into();
+    for _ in 0..11 {
+        let answer = server.ask(Method::POST, "", &[], &sent.to_string()).await;
+        assert_eq!(answer.error(), (400, "BAD_SIGNATURE".into()));
+    }
+    assert_eq!(server.list("").await, (vec![], 0));
+    let answer = server.ask(Method::POST, "", &[], &good).await;
+    assert_eq!(
+        (answer.status, &answer.json()["signedBy"]),
+        (201, &WALLET.into())
+    );
+    let read = server.get("/desk").await;
+    assert_eq!(read.json()["signedBy"], WALLET);
+    // The signature is good for an hour, so it is told to nobody.
+    assert!(!read.text.contains("signature") && !answer.text.contains("signature"));
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn a_shared_layout_is_read_by_its_code_and_by_its_name_in_any_case() {
     let folder = Folder::new("read");
     let server = Server::start(&folder.0).await;
     // Text that a reader and writer of JSON would change.
     let mut sent = named(" Scalping\n Desk\u{202e} ");
-    sent["author"] = "krishna".into();
     sent["description"] = " ".into();
     let raw = layout("order-book").to_string();
     let raw = raw.replacen(
@@ -216,8 +276,8 @@ async fn a_shared_layout_is_read_by_its_code_and_by_its_name_in_any_case() {
     assert_eq!(
         shared,
         json!({
-            "code": code, "slug": "scalping-desk", "name": "Scalping Desk", "author": "krishna",
-            "description": null, "public": true, "createdAt": shared["createdAt"], "uses": 0,
+            "code": code, "slug": "scalping-desk", "name": "Scalping Desk",
+            "description": null, "signedBy": null, "public": true, "createdAt": shared["createdAt"], "uses": 0,
             "pages": 1, "widgets": ["order-book", "market-screener"], "widgetCount": 3,
             "preview": {"columns": 48, "rows": 42, "panes": [
                 {"x": 0, "y": 0, "w": 24, "h": 28, "kind": "order-book"},
@@ -339,7 +399,7 @@ async fn what_the_contract_refuses_is_refused_and_stores_nothing() {
         assert_eq!(refused(&sent).await, invalid, "{what}");
     }
     for (member, value) in [
-        ("author", json!("a".repeat(33))),
+        ("author", json!("krishna")),
         ("description", json!("a".repeat(281))),
         ("key", json!("mine")),
         ("public", json!("yes")),
@@ -402,12 +462,10 @@ async fn an_address_counts_once_a_day_whichever_way_it_came() {
     // Only the last address is one that our own proxy saw.
     assert_eq!(opened(&[(forwarded, "198.51.100.1, 203.0.113.7")]).await, 1);
     assert_eq!(opened(&[(forwarded, "203.0.113.7, 198.51.100.1")]).await, 2);
-    // Cloudflare's word goes before it.
-    let both = [
-        ("cf-connecting-ip", "203.0.113.7"),
-        (forwarded, "172.68.0.1"),
-    ];
-    assert_eq!(opened(&both).await, 2);
+    // Cloudflare's word goes before its own address, anybody else's does not.
+    let through = |last| [("cf-connecting-ip", "203.0.113.7"), (forwarded, last)];
+    assert_eq!(opened(&through("172.68.0.1")).await, 2);
+    assert_eq!(opened(&through("172.68.0.1, 198.51.100.1")).await, 2);
     // Nobody but the connection itself: here loopback.
     assert_eq!(opened(&[]).await, 3);
     assert_eq!(opened(&[(forwarded, "127.0.0.1")]).await, 3);
@@ -449,8 +507,8 @@ async fn lists_go_by_uses_in_the_period_and_a_restart_keeps_everything() {
         ("Delta", "chart"),
     ] {
         let mut sent = named(name);
-        sent["author"] = "Krishna".into();
         sent["layout"] = layout(kind);
+        sent["signed"] = signed(&sent);
         codes.push(text(&server.share(&sent, "10.0.0.1").await, "code"));
     }
     for (slug, uses) in [("alpha", 3), ("beta-desk", 2), ("gamma", 1)] {
@@ -499,17 +557,20 @@ async fn lists_go_by_uses_in_the_period_and_a_restart_keeps_everything() {
     );
     assert_eq!(server.slugs("?offset=4000000000").await, [""; 0]);
 
-    // By name, author, slug, code and kind; every word has to be there.
+    // By name, slug, code, kind and wallet; every word has to be there.
     for (query, found) in [
         ("?q=BETA", &["beta-desk"][..]),
         ("?q=beta-desk", &["beta-desk"]),
-        ("?q=%20desk%20%20krishna", &["beta-desk"]),
+        ("?q=%20desk%20%200xF39FD6E51", &["beta-desk"]),
         ("?q=order-book", &["beta-desk"]),
         (
-            "?q=kris&period=day",
+            "?q=f39fd6e51aad88f6f4ce6ab8827279cfffb92266&period=day",
             &["gamma", "delta", "beta-desk", "alpha"],
         ),
-        ("?q=kris&limit=1&offset=1", &["beta-desk"]),
+        (
+            "?q=f39fd6e51aad88f6f4ce6ab8827279cfffb92266&limit=1&offset=1",
+            &["beta-desk"],
+        ),
         ("?q=chart+alpha", &["alpha"]),
         (&format!("?q={}", codes[2]), &["gamma"]),
         ("?q=%25", &[]),
@@ -517,7 +578,13 @@ async fn lists_go_by_uses_in_the_period_and_a_restart_keeps_everything() {
     ] {
         assert_eq!(server.slugs(query).await, found, "{query}");
     }
-    assert_eq!(server.list("?q=kris&limit=1").await.1, 4);
+    assert_eq!(
+        server
+            .list("?q=f39fd6e51aad88f6f4ce6ab8827279cfffb92266&limit=1")
+            .await
+            .1,
+        4
+    );
     let answer = server.get("?period=day&limit=1").await;
     assert_eq!(answer.cache(), "public, max-age=5");
     let body = answer.json();
@@ -530,6 +597,7 @@ async fn lists_go_by_uses_in_the_period_and_a_restart_keeps_everything() {
         (&gamma["uses"], &gamma["usesInPeriod"]),
         (&json!(1), &json!(1))
     );
+    assert_eq!(gamma["signedBy"], WALLET);
     assert!(body["fetchedAt"].is_u64() && gamma.get("layout").is_none());
     // What is shared now shows at once.
     server.share(&named("Epsilon"), "10.0.0.2").await;

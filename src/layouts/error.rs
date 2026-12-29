@@ -15,6 +15,8 @@ use crate::{proxy_cache::RefreshError, recorder::StoreError};
 pub(super) enum LayoutError {
     #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    BadSignature(&'static str),
     #[error("a layout may have {} KB at most", super::document::MAX_BYTES / 1024)]
     TooLarge,
     #[error("there is no such layout")]
@@ -50,6 +52,7 @@ impl IntoResponse for LayoutError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
+            Self::BadSignature(_) => (StatusCode::BAD_REQUEST, "BAD_SIGNATURE"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "LAYOUT_TOO_LARGE"),
             Self::NotFound => (StatusCode::NOT_FOUND, "LAYOUT_NOT_FOUND"),
             Self::WrongKey => (StatusCode::FORBIDDEN, "WRONG_KEY"),

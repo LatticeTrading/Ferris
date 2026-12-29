@@ -53,8 +53,8 @@ CREATE TABLE IF NOT EXISTS shared_layout_about (
     created_at INTEGER NOT NULL,
     layout INTEGER NOT NULL,
     name TEXT NOT NULL,
-    author TEXT,
     description TEXT,
+    signed_by TEXT,                -- an address, as in the answers
     pages INTEGER NOT NULL,
     widget_count INTEGER NOT NULL,
     widgets TEXT NOT NULL,         -- JSON, as in the answers
@@ -275,17 +275,17 @@ pub(super) fn share(
     let id = db.last_insert_rowid();
     let search = format!("{}\n{slug}\n{lower}", document.search);
     db.prepare_cached(
-        "INSERT INTO shared_layout_about (created_at, layout, name, author, description, pages,
+        "INSERT INTO shared_layout_about (created_at, layout, name, description, signed_by, pages,
                                           widget_count, widgets, preview, key_hash, search)
-         VALUES (:created_at, :layout, :name, :author, :description, :pages, :widget_count,
+         VALUES (:created_at, :layout, :name, :description, :signed_by, :pages, :widget_count,
                  :widgets, :preview, :key_hash, :search)",
     )?
     .execute(named_params! {
         ":created_at": now,
         ":layout": id,
         ":name": document.name,
-        ":author": document.author,
         ":description": document.description,
+        ":signed_by": document.signed_by,
         ":pages": document.pages,
         ":widget_count": document.widget_count,
         ":widgets": document.widgets,
@@ -307,8 +307,8 @@ pub(super) struct Summary {
     pub code: String,
     pub slug: String,
     pub name: String,
-    pub author: Option<String>,
     pub description: Option<String>,
+    pub signed_by: Option<String>,
     pub public: bool,
     pub created_at: i64,
     pub uses: i64,
@@ -320,7 +320,7 @@ pub(super) struct Summary {
     pub preview: Box<RawValue>,
 }
 
-const SUMMARY: &str = "shared.code, shared.slug, about.name, about.author, about.description,
+const SUMMARY: &str = "shared.code, shared.slug, about.name, about.description, about.signed_by,
     shared.listed, shared.created_at, shared.uses, about.pages, about.widgets,
     about.widget_count, about.preview";
 const WITH_ABOUT: &str = "shared_layout AS shared JOIN shared_layout_about AS about
@@ -343,8 +343,8 @@ fn read_summary(row: &Row, has_period: bool) -> rusqlite::Result<Summary> {
         code: row.get(0)?,
         slug: row.get(1)?,
         name: row.get(2)?,
-        author: row.get(3)?,
-        description: row.get(4)?,
+        description: row.get(3)?,
+        signed_by: row.get(4)?,
         public: row.get(5)?,
         created_at: row.get(6)?,
         uses: row.get(7)?,

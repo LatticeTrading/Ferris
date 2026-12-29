@@ -7,6 +7,7 @@
 //!
 //! - [`document`] says what a layout has to be, and works out once what lists
 //!   show of it. [`names`] makes codes and the names in links.
+//! - [`signed`] finds the wallet that signed a layout, if one did.
 //! - [`store`] keeps everything in the recorder's database, see there for what
 //!   the daily backup takes along. Without a recorder of its own the server
 //!   answers `503 RECORDER_OFF`.
@@ -25,12 +26,14 @@ use crate::{
 };
 
 mod asker;
+mod cloudflare;
 mod document;
 mod error;
 mod kept;
 mod names;
 mod routes;
 mod secret;
+mod signed;
 mod store;
 #[cfg(test)]
 mod tests;

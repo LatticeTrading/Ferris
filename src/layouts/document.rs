@@ -5,11 +5,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::{error::LayoutError, names::one_line};
+use super::{error::LayoutError, names::one_line, signed};
 
 pub(super) const MAX_BYTES: usize = 256 * 1024;
 const MAX_NAME: usize = 48;
-const MAX_AUTHOR: usize = 32;
 const MAX_DESCRIPTION: usize = 280;
 
 const VERSION: u64 = 1;
@@ -34,12 +33,14 @@ const UNNAMED: &str = "market-screener";
 #[serde(deny_unknown_fields)]
 struct Sent<'a> {
     name: String,
-    author: Option<String>,
     description: Option<String>,
     #[serde(default)]
     public: bool,
     #[serde(borrow)]
     layout: &'a RawValue,
+    /// Read on its own, see [`signed`].
+    #[serde(borrow)]
+    signed: Option<&'a RawValue>,
 }
 
 // Numbers of 32 bits: that is what Lattice reads on the web.
@@ -120,8 +121,9 @@ struct PreviewPane<'a> {
 #[derive(Debug)]
 pub(super) struct Document {
     pub name: String,
-    pub author: Option<String>,
     pub description: Option<String>,
+    /// The address of the wallet that signed it.
+    pub signed_by: Option<String>,
     pub public: bool,
     pub pages: u32,
     pub widget_count: u32,
@@ -148,26 +150,26 @@ fn internal(error: impl std::fmt::Display) -> LayoutError {
 }
 
 /// `None` for a text with nothing to see in it.
-fn text(what: &str, sent: Option<String>, most: usize) -> Result<Option<String>, LayoutError> {
-    let line = one_line(sent.as_deref().unwrap_or_default());
+fn text(what: &str, sent: Option<&str>, most: usize) -> Result<Option<String>, LayoutError> {
+    let line = one_line(sent.unwrap_or_default());
     if line.chars().count() > most {
         return refused(format!("`{what}` may have {most} characters at most"));
     }
     Ok((!line.is_empty()).then_some(line))
 }
 
-/// Checks and packs what was sent. Takes a few milliseconds for the largest.
-pub(super) fn read(body: &[u8]) -> Result<Document, LayoutError> {
+/// Checks and packs what was sent at `now`. Takes a few milliseconds for the
+/// largest.
+pub(super) fn read(body: &[u8], now: i64) -> Result<Document, LayoutError> {
     let sent: Sent = serde_json::from_slice(body).map_err(unreadable)?;
     let raw = sent.layout.get();
     if raw.len() > MAX_BYTES {
         return Err(LayoutError::TooLarge);
     }
-    let Some(name) = text("name", Some(sent.name), MAX_NAME)? else {
+    let Some(name) = text("name", Some(&sent.name), MAX_NAME)? else {
         return refused("`name` must have 1 to 48 characters");
     };
-    let author = text("author", sent.author, MAX_AUTHOR)?;
-    let description = text("description", sent.description, MAX_DESCRIPTION)?;
+    let description = text("description", sent.description.as_deref(), MAX_DESCRIPTION)?;
 
     // All of it, with the settings: what one reader of JSON refuses would
     // make the whole answer unreadable to whoever opens the layout.
@@ -202,9 +204,13 @@ pub(super) fn read(body: &[u8]) -> Result<Document, LayoutError> {
             ));
         }
     }
+    let signed_by = sent
+        .signed
+        .map(|signed| signed::signer(signed, &sent.name, sent.public, raw, now))
+        .transpose()?;
     let search = [
         &name,
-        author.as_deref().unwrap_or_default(),
+        signed_by.as_deref().unwrap_or_default(),
         &kinds.join(" "),
     ]
     .join("\n");
@@ -218,8 +224,8 @@ pub(super) fn read(body: &[u8]) -> Result<Document, LayoutError> {
         packed: zstd::bulk::compress(raw.as_bytes(), zstd::DEFAULT_COMPRESSION_LEVEL)
             .map_err(internal)?,
         name,
-        author,
         description,
+        signed_by,
     })
 }
 

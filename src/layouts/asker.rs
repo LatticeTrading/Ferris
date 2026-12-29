@@ -1,10 +1,11 @@
 //! Who asks, as far as it is needed to count an opening once a day and to
 //! limit sharing.
 //!
-//! Cloudflare and Caddy stand before Ferris. Cloudflare names the address in
-//! `CF-Connecting-IP`; Caddy adds the one it sees at the end of
-//! `X-Forwarded-For`. What comes before that last one the client may have
-//! written itself.
+//! Caddy stands before Ferris and writes the address of the connection it got
+//! at the end of `X-Forwarded-For`. For most that is Cloudflare's, which names
+//! its visitor in `CF-Connecting-IP`. But Caddy can be reached without
+//! Cloudflare, and then anybody may have written that header, as well as all of
+//! `X-Forwarded-For` before the last address.
 
 use std::{
     collections::VecDeque,
@@ -20,7 +21,7 @@ use axum::{
 };
 use parking_lot::Mutex;
 
-use super::error::LayoutError;
+use super::{cloudflare::is_cloudflare, error::LayoutError};
 
 /// An IPv4 address, or the /64 an IPv6 address is in: one customer has at
 /// least that many. It cannot be printed, so it gets into no log.
@@ -40,14 +41,26 @@ impl From<IpAddr> for Asker {
     }
 }
 
-fn from_headers(headers: &HeaderMap) -> Option<IpAddr> {
-    let cloudflare = headers.get("cf-connecting-ip");
-    let cloudflare = cloudflare.and_then(|value| value.to_str().ok()?.trim().parse().ok());
-    cloudflare.or_else(|| {
-        let forwarded = headers.get_all("x-forwarded-for").iter().next_back()?;
-        let last = forwarded.to_str().ok()?.rsplit(',').next()?;
+/// The address of who asks, as far as somebody we trust says it. `peer` is the
+/// other end of the connection.
+pub(super) fn address(headers: &HeaderMap, peer: Option<IpAddr>) -> Option<IpAddr> {
+    let visitor = || {
+        let named = headers.get("cf-connecting-ip")?.to_str().ok()?;
+        named.trim().parse().ok()
+    };
+    let Some(forwarded) = headers.get_all("x-forwarded-for").iter().next_back() else {
+        // No proxy: on this machine somebody tries things out, or a test does.
+        let is_local = peer.is_some_and(|peer| peer.to_canonical().is_loopback());
+        return visitor().filter(|_| is_local).or(peer);
+    };
+    let last = forwarded.to_str().ok().and_then(|all| {
+        let last = all.rsplit(',').next()?;
         last.trim().parse().ok()
-    })
+    });
+    let visitor = last
+        .filter(|last| is_cloudflare(*last))
+        .and_then(|_| visitor());
+    visitor.or(last).or(peer)
 }
 
 #[async_trait]
@@ -55,11 +68,9 @@ impl<S: Sync> FromRequestParts<S> for Asker {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        let peer = || {
-            let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-            peer.map(|ConnectInfo(peer)| peer.ip())
-        };
-        let address = from_headers(&parts.headers).or_else(peer);
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let peer = peer.map(|ConnectInfo(peer)| peer.ip());
+        let address = address(&parts.headers, peer);
         // All whose address is not known count as one.
         Ok(address.unwrap_or(Ipv6Addr::UNSPECIFIED.into()).into())
     }

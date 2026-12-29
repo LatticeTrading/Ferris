@@ -78,7 +78,7 @@ async fn post_layout(
         StatusCode::PAYLOAD_TOO_LARGE => LayoutError::TooLarge,
         _ => LayoutError::Validation(error.body_text()),
     })?;
-    let document = tokio::task::spawn_blocking(move || document::read(&body))
+    let document = tokio::task::spawn_blocking(move || document::read(&body, now_ms() as i64))
         .await
         .map_err(|error| LayoutError::Internal(error.to_string()))??;
     // What was refused counts nothing.

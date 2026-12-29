@@ -6,15 +6,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use axum::http::HeaderMap;
+use k256::ecdsa::SigningKey;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use super::{
-    asker::{Asker, Limits, ALL_PER_DAY, PER_DAY, PER_HOUR},
+    asker::{address, Asker, Limits, ALL_PER_DAY, PER_DAY, PER_HOUR},
     document,
     error::LayoutError,
     names::{free_slug, one_line, random_code, slug, wanted, MAX_SLUG},
-    secret,
+    secret, signed,
     store::{self, Listing, Order},
     LayoutsConfig,
 };
@@ -56,7 +58,7 @@ fn body(name: &str) -> Value {
 }
 
 fn share(conn: &mut Connection, name: &str, now: i64) -> store::Summary {
-    let document = document::read(body(name).to_string().as_bytes()).unwrap();
+    let document = document::read(body(name).to_string().as_bytes(), now).unwrap();
     transact(conn, |db| store::share(db, &document, &[0; 32], now)).unwrap()
 }
 
@@ -228,7 +230,7 @@ fn names_are_one_line_and_hide_nothing() {
 #[test]
 fn what_lists_show_is_worked_out_from_the_first_page_with_a_widget() {
     let sent = body("Büro");
-    let document = document::read(sent.to_string().as_bytes()).unwrap();
+    let document = document::read(sent.to_string().as_bytes(), MONDAY).unwrap();
     assert_eq!((document.pages, document.widget_count), (2, 2));
     assert_eq!(document.widgets, r#"["chart","market-screener"]"#);
     // The active tab has no kind, and the empty pane isn't shown.
@@ -245,7 +247,7 @@ fn hostile_documents_are_refused_and_never_panic() {
     let read = |change: &dyn Fn(&mut Value)| {
         let mut sent = body("x");
         change(&mut sent);
-        document::read(sent.to_string().as_bytes()).map(|_| ())
+        document::read(sent.to_string().as_bytes(), MONDAY).map(|_| ())
     };
     assert!(read(&|_| ()).is_ok());
     type Change = Box<dyn Fn(&mut Value)>;
@@ -286,9 +288,9 @@ fn hostile_documents_are_refused_and_never_panic() {
         "9".repeat(1_000) + "e9",
     ] {
         let text = text.replacen("[1.5]", &hostile, 1);
-        assert!(document::read(text.as_bytes()).is_err());
+        assert!(document::read(text.as_bytes(), MONDAY).is_err());
     }
-    assert!(document::read(b"\xff").is_err() && document::read(b"").is_err());
+    assert!(document::read(b"\xff", MONDAY).is_err() && document::read(b"", MONDAY).is_err());
 }
 
 #[test]
@@ -331,4 +333,287 @@ fn a_short_admin_key_stops_the_start_and_an_empty_one_opens_nothing() {
     let key = "k".repeat(24);
     let config = LayoutsConfig::new(&key).unwrap();
     assert_eq!(config.admin_key, Some(secret::hash(&key)));
+}
+
+#[test]
+fn only_what_cloudflare_or_this_machine_says_of_a_visitor_is_believed() {
+    let asker = |peer: &str, forwarded: &[&str], cloudflare: Option<&str>| {
+        let mut headers = HeaderMap::new();
+        for forwarded in forwarded {
+            headers.append("x-forwarded-for", forwarded.parse().unwrap());
+        }
+        if let Some(visitor) = cloudflare {
+            headers.insert("cf-connecting-ip", visitor.parse().unwrap());
+        }
+        let peer = (!peer.is_empty()).then(|| peer.parse().unwrap());
+        address(&headers, peer).map(|address| address.to_string())
+    };
+    let visitor = "203.0.113.7";
+    for (what, peer, forwarded, cloudflare, expected) in [
+        (
+            "Cloudflare",
+            "127.0.0.1",
+            &["172.71.9.9"][..],
+            Some(visitor),
+            visitor,
+        ),
+        (
+            "its first",
+            "127.0.0.1",
+            &["104.16.0.0"],
+            Some(visitor),
+            visitor,
+        ),
+        (
+            "its last",
+            "127.0.0.1",
+            &["131.0.75.255"],
+            Some(visitor),
+            visitor,
+        ),
+        (
+            "one after",
+            "127.0.0.1",
+            &["131.0.76.0"],
+            Some(visitor),
+            "131.0.76.0",
+        ),
+        (
+            "one before",
+            "127.0.0.1",
+            &["104.15.255.255"],
+            Some(visitor),
+            "104.15.255.255",
+        ),
+        (
+            "mapped",
+            "127.0.0.1",
+            &["::ffff:172.71.9.9"],
+            Some(visitor),
+            visitor,
+        ),
+        (
+            "IPv6",
+            "::1",
+            &["2606:4700:1::9"],
+            Some("2001:db8::7"),
+            "2001:db8::7",
+        ),
+        ("29 bits", "::1", &["2a06:98c7::1"], Some(visitor), visitor),
+        (
+            "30th bit",
+            "::1",
+            &["2a06:98c8::1"],
+            Some(visitor),
+            "2a06:98c8::1",
+        ),
+        (
+            "around it",
+            "127.0.0.1",
+            &["198.51.100.1"],
+            Some(visitor),
+            "198.51.100.1",
+        ),
+        (
+            "around it, IPv6",
+            "::1",
+            &["2001:db8::1"],
+            Some(visitor),
+            "2001:db8::1",
+        ),
+        // Before the last one the client wrote what it liked.
+        (
+            "invented",
+            "127.0.0.1",
+            &["172.71.9.9, 198.51.100.1"],
+            Some(visitor),
+            "198.51.100.1",
+        ),
+        (
+            "two headers",
+            "127.0.0.1",
+            &["172.71.9.9", "198.51.100.1"],
+            Some(visitor),
+            "198.51.100.1",
+        ),
+        (
+            "no visitor",
+            "127.0.0.1",
+            &["172.71.9.9"],
+            None,
+            "172.71.9.9",
+        ),
+        (
+            "no address",
+            "127.0.0.1",
+            &["172.71.9.9"],
+            Some("me"),
+            "172.71.9.9",
+        ),
+        (
+            "garbage",
+            "10.0.0.5",
+            &["unknown"],
+            Some(visitor),
+            "10.0.0.5",
+        ),
+        ("a local try", "127.0.0.1", &[], Some(visitor), visitor),
+        ("a local try, IPv6", "::1", &[], Some(visitor), visitor),
+        ("a local try, bare", "127.0.0.1", &[], None, "127.0.0.1"),
+        (
+            "straight",
+            "198.51.100.9",
+            &[],
+            Some(visitor),
+            "198.51.100.9",
+        ),
+        // Without Caddy's word not even Cloudflare's own address will do.
+        (
+            "straight, Cloudflare",
+            "172.71.9.9",
+            &[],
+            Some(visitor),
+            "172.71.9.9",
+        ),
+    ] {
+        assert_eq!(
+            asker(peer, forwarded, cloudflare).as_deref(),
+            Some(expected),
+            "{what}"
+        );
+    }
+    assert_eq!(asker("", &[], Some(visitor)), None);
+}
+
+/// The first of the well-known keys that local chains hand out.
+const WALLET: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+
+fn signing_key() -> SigningKey {
+    let key = *b"\xac\x09\x74\xbe\xc3\x9a\x17\xe3\x6b\xa4\xa6\xb4\xd2\x38\xff\x94\
+                     \x4b\xac\xb4\x78\xcb\xed\x5e\xfc\xae\x78\x4d\x7b\xf4\xf2\xff\x80";
+    SigningKey::from_slice(&key).unwrap()
+}
+
+/// `body` signed at `time`.
+fn sign(body: &Value, time: i64) -> Value {
+    let name = body["name"].as_str().unwrap();
+    let public = body["public"].as_bool().unwrap();
+    let text = signed::message(name, public, &body["layout"].to_string(), time);
+    let text = format!("\x19Ethereum Signed Message:\n{}{text}", text.len());
+    let hash = signed::keccak(text.as_bytes());
+    let (numbers, parity) = signing_key().sign_prehash_recoverable(&hash).unwrap();
+    let mut signature = numbers.to_bytes().to_vec();
+    signature.push(27 + parity.to_byte());
+    json!({"address": WALLET, "time": time, "signature": format!("0x{}", signed::hex(&signature))})
+}
+
+#[test]
+fn a_signature_stands_for_this_layout_by_this_wallet_within_the_hour() {
+    let read = |sent: &Value| document::read(sent.to_string().as_bytes(), MONDAY);
+    // A name that JSON escapes, and that is stored otherwise than signed.
+    let mut sent = body(" Büro\n\"1\" ");
+    assert_eq!(read(&sent).unwrap().signed_by, None);
+    sent["signed"] = Value::Null;
+    assert_eq!(read(&sent).unwrap().signed_by, None);
+    sent["signed"] = sign(&sent, MONDAY);
+    let document = read(&sent).unwrap();
+    assert_eq!(document.signed_by.as_deref(), Some(WALLET));
+    assert!(document.search.contains(&WALLET.to_lowercase()));
+
+    let is_bad = |sent: &Value| matches!(read(sent), Err(LayoutError::BadSignature(_)));
+    let changed = |path: &str, value: Value| {
+        let mut sent = sent.clone();
+        *sent.pointer_mut(path).unwrap() = value;
+        sent
+    };
+    // The address in any case, and what wallets write for the last byte.
+    let small = changed("/signed/address", WALLET.to_lowercase().into());
+    assert_eq!(read(&small).unwrap().signed_by.as_deref(), Some(WALLET));
+    let signature = sent["signed"]["signature"].as_str().unwrap();
+    let (numbers, parity) = signature.split_at(130);
+    let with_last = |last: &str| changed("/signed/signature", format!("{numbers}{last}").into());
+    let (same, other) = if parity == "1b" {
+        ("00", "01")
+    } else {
+        ("01", "00")
+    };
+    assert!(read(&with_last(same)).is_ok());
+
+    for (what, sent) in [
+        ("the other parity", with_last(other)),
+        ("no parity", with_last("02")),
+        ("chain's parity", with_last("25")),
+        ("64 bytes", with_last("")),
+        ("66 bytes", with_last("1b1b")),
+        ("no hex", with_last("zz")),
+        ("no 0x", changed("/signed/signature", signature[2..].into())),
+        ("nothing", changed("/signed/signature", "".into())),
+        (
+            "zeros",
+            changed("/signed/signature", format!("0x{}", "0".repeat(130)).into()),
+        ),
+        (
+            "ones",
+            changed(
+                "/signed/signature",
+                format!("0x{}1b", "f".repeat(128)).into(),
+            ),
+        ),
+        (
+            "not ASCII",
+            changed("/signed/signature", format!("0x{}", "é".repeat(65)).into()),
+        ),
+        (
+            "no address",
+            changed("/signed/address", "vitalik.eth".into()),
+        ),
+        (
+            "another address",
+            changed("/signed/address", format!("0x{}", "1".repeat(40)).into()),
+        ),
+        ("another name", changed("/name", "Büro".into())),
+        ("not public", changed("/public", false.into())),
+        ("another layout", changed("/layout/next_page_id", 4.into())),
+        ("another time", changed("/signed/time", (MONDAY + 1).into())),
+        ("no time", changed("/signed/time", "now".into())),
+        ("far time", changed("/signed/time", i64::MIN.into())),
+        ("not an object", changed("/signed", "0x".into())),
+        ("empty", changed("/signed", json!({}))),
+    ] {
+        assert!(is_bad(&sent), "{what}");
+    }
+    // One space more in the layout, which means the same.
+    let text = sent.to_string();
+    let spaced = text.replacen("\"version\":1", "\"version\": 1", 1);
+    assert_ne!(text, spaced);
+    let refused = document::read(spaced.as_bytes(), MONDAY);
+    assert!(matches!(refused, Err(LayoutError::BadSignature(_))));
+
+    for (away, is_good) in [
+        (HOUR, true),
+        (-HOUR, true),
+        (HOUR + 1, false),
+        (-HOUR - 1, false),
+    ] {
+        let mut sent = sent.clone();
+        sent["signed"] = sign(&sent, MONDAY + away);
+        assert_eq!(!is_bad(&sent), is_good, "{away} ms");
+    }
+}
+
+#[test]
+fn the_twin_of_a_signature_is_refused() {
+    let mut sent = body("Desk");
+    sent["signed"] = sign(&sent, MONDAY);
+    let signature = sent["signed"]["signature"].as_str().unwrap();
+    let byte = |index: usize| u8::from_str_radix(&signature[index..index + 2], 16).unwrap();
+    let bytes: Vec<u8> = (2..132).step_by(2).map(byte).collect();
+    let numbers = k256::ecdsa::Signature::from_slice(&bytes[..64]).unwrap();
+    let (r, s) = numbers.split_scalars();
+    let twin = k256::ecdsa::Signature::from_scalars(r, -s).unwrap();
+    let mut twin = twin.to_bytes().to_vec();
+    twin.push(if bytes[64] == 27 { 28 } else { 27 });
+    sent["signed"]["signature"] = format!("0x{}", signed::hex(&twin)).into();
+    let refused = document::read(sent.to_string().as_bytes(), MONDAY);
+    assert!(matches!(refused, Err(LayoutError::BadSignature(_))));
 }
