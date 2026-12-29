@@ -41,7 +41,9 @@ use ferris_market_data_backend::{
         outcomes::{self, OutcomesConfig, OutcomesService},
     },
     hyperliquid_stats::{self, HyperliquidStats},
-    impact, liquidation_history,
+    impact,
+    layouts::{self, Layouts, LayoutsConfig},
+    liquidation_history,
     market_history::{self, MarketHistory, Ratios, Settlements},
     mempool_space::{self, MempoolSpaceService},
     options::{self, OptionsConfig, OptionsService},
@@ -58,7 +60,7 @@ use tower_http::{
         predicate::{DefaultPredicate, Predicate, SizeAbove},
         CompressionLayer,
     },
-    cors::CorsLayer,
+    cors::{AllowHeaders, CorsLayer},
     trace::TraceLayer,
     CompressionLevel,
 };
@@ -94,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let census_config = CensusConfig::from_env().context("invalid census settings")?;
+    let layouts_config = LayoutsConfig::from_env().context("invalid settings of shared layouts")?;
     let config = Config::from_env().context("failed to load configuration")?;
     let addr: SocketAddr = format!("{}:{}", config.host, config.port)
         .parse()
@@ -129,6 +132,7 @@ async fn main() -> anyhow::Result<()> {
 
     let recorder = Recorder::start(recorder_config).await;
     liquidation_history::start(&recorder, &ccxt, &realtime, &config);
+    let layouts = Layouts::start(&recorder, layouts_config);
     let past = Past::start(&recorder, &registry, &config);
     let exchanges: Vec<_> = registry.ids().into_iter().map(String::from).collect();
     let registry = Arc::new(registry);
@@ -246,6 +250,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(correlations::router(registry.clone(), closes.clone()))
         .merge(sectors::router(registry.clone()))
         .merge(impact::router(registry.clone()))
+        .merge(layouts::router(layouts))
         .merge(contract::router(Contracts::new(
             market_history.clone(),
             state.market_stats().clone(),
@@ -290,7 +295,13 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         // Every JSON POST from a browser is preflighted. Without a lifetime the
         // answer is forgotten within seconds and each poll pays a round trip.
-        .layer(CorsLayer::permissive().max_age(PREFLIGHT_MAX_AGE));
+        // The headers asked for are allowed by name: `*` does not stand for
+        // `Authorization`, with which a shared layout is removed.
+        .layer(
+            CorsLayer::permissive()
+                .allow_headers(AllowHeaders::mirror_request())
+                .max_age(PREFLIGHT_MAX_AGE),
+        );
 
     info!(
         host = %config.host,
@@ -302,6 +313,9 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let (stop, stopping) = tokio::sync::oneshot::channel();
+    // Who opens a shared layout is told apart by address, and without a proxy
+    // before Ferris that is the connection's.
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
     let server = axum::serve(listener, app)
         // Realtime frames are small, frequent writes. With Nagle's algorithm a
         // frame waits for the peer's (delayed) ACK of the previous one.
